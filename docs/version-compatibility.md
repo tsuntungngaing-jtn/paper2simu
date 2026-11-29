@@ -1,6 +1,6 @@
 # COMSOL version and measurement compatibility
 
-The verified runtime is COMSOL 6.4 build 293, MPh 1.4.0 and JPype 1.7.1. The new checked MCP geometry workflows query `ModelUtil.getComsolVersion()` before executing. A different or unreadable major/minor version returns `BLOCKED / VERSION_MISMATCH`; offline schema validation remains independent. Legacy tools retain their existing scope and do not inherit blanket compatibility claims.
+The historical measured fixture was COMSOL 6.4 build 293, MPh 1.4.0 and JPype 1.7.1. Round 11 removes the release-number gate. Checked geometry binds its specific method to the live installation, runtime instance, provider code and operator-pinned method evidence; a missing or drifting binding is UNKNOWN/BLOCKED, including for 6.4. Offline schema validation remains independent. The historical observations below are retained, not automatically promoted to a live manifest.
 
 | Operation | 6.4 reference | Local finding / policy |
 |---|---|---|
@@ -17,6 +17,6 @@ Local documentation is under `<COMSOL_ROOT>/doc/help/wtpwebapps/ROOT/doc/` with 
 
 The cylinder strict-volume failure is consistent with the documented approximate measurement method. Geometry size/unit validation passed, but exact curved-volume validation needs an independently validated numerical integration or other suitable evaluator. The code reports this limitation; it does not adjust results or loosen supplied tolerances.
 
-For 6.2, 6.3 or a later release, obtain that installation's docs, inspect method/property availability and active physics options, rerun the fixtures and save/reopen checks, then deliberately extend the gate with version-specific evidence. Successful node creation alone is insufficient to change the policy.
+For any installed version of COMSOL or Fluent, obtain the matching manual, verify individual methods and run isolated native probe/readback fixtures before approving a method manifest. There is no release whitelist. For checked geometry, an operator may pin an absolute PAPER2SIMU_CAPABILITY_MANIFEST path and PAPER2SIMU_CAPABILITY_SHA256 after independent review. Do not let a model or tool argument supply that trust root. A manifest is local trusted configuration; its digests alone do not authenticate native observations. Fluent routing remains discovery-only until a verified actual provider adapter is enrolled.
 
 The laminar-flow manual, `com.comsol.help.cfd/cfd_ug_fluidflow_single.06.008.html`, documents default P1+P1 interpolation and higher-order alternatives. The tested fixture retains this default and its failing mass-balance result. No unverified mapping from integer `order_fluid` options to named discretizations is assumed; a future refinement study must confirm that mapping and retain streamline diffusion where required.

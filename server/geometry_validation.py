@@ -45,7 +45,7 @@ def accept_geometry(model, requirements, component='comp1', geometry='geom1', re
             metric = requirement['metric']
             try:
                 if requirement.get('require_exact') and metric in ('volume','area','length'):
-                    raise NotImplementedError('6.4 geometric measures use polygonal approximation; exact measurement requires a separately validated evaluator')
+                    raise NotImplementedError('Geometric measure exactness is not established; exact measurement requires a separately validated evaluator')
                 value = measure(geom, metric, requirement.get('dimension'), requirement.get('entities'))
                 check = compare(value, requirement, f'{component}/{geometry}:GeomInfo/measureFinal')
             except Exception as error:
@@ -55,7 +55,7 @@ def accept_geometry(model, requirements, component='comp1', geometry='geom1', re
             check['measurement_unit'] = (str(geom.lengthUnit()) + (f'^{power}' if power != 1 else '')) if power else 'dimensionless or label'
             if metric in ('volume','area','length'):
                 check['measurement_basis'] = 'Approximate polygonal/rendering mesh; not an analytic measure'
-                check['manual'] = 'com.comsol.help.comsol/comsol_api_geom.48.047.html'
+                check['manual'] = 'See installed-version method evidence; historical 6.4 manual is not a live version binding'
             checks.append(check)
         return {'success':aggregate(checks)=='PASS', 'status':aggregate(checks), 'checks':checks,
                 'snapshot_hash':digest(checks), 'rebuild':rebuild}

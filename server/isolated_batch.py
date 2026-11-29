@@ -25,7 +25,16 @@ def read_json(path):
 
 
 def batch_executable():
-    root = Path(os.environ.get("COMSOL_ROOT", r"D:\Program Files\COMSOL\COMSOL64\Multiphysics"))
+    # Do not silently select a different release from the active provider.
+    configured = os.environ.get("COMSOL_ROOT")
+    version = os.environ.get("COMSOL_VERSION")
+    if not configured or not version:
+        raise ValueError("Isolated batch requires explicit matching COMSOL_ROOT and COMSOL_VERSION")
+    root = Path(configured)
+    import mph
+    discovered = Path(mph.discovery.backend(version)["root"]).resolve()
+    if root.resolve() != discovered:
+        raise ValueError("Isolated COMSOL_ROOT differs from selected COMSOL_VERSION")
     if not root.is_absolute():
         raise ValueError("COMSOL_ROOT must specify an absolute installation path")
     executable = (root / "bin" / "win64" / "comsolbatch.exe").resolve()

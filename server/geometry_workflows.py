@@ -6,7 +6,6 @@ from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 from .contracts import aggregate, compare
-from .compatibility import geometry_version_policy
 from .geometry_validation import accept_geometry, validate_selection, measure
 from .runtime import inside
 
@@ -82,8 +81,10 @@ def import_cad(model, spec, output_root, environment):
     directory.mkdir(parents=True, exist_ok=False)
     created = []
     try:
-        if geometry_version_policy(environment['version'])['status'] != 'PASS':
-            report.update(status='BLOCKED', error='VERSION_MISMATCH: re-anchor CAD APIs to installed documentation')
+        # Private routine: the MCP facade supplies an operator-pinned method decision.
+        policy = environment.get('capability_policy', {})
+        if policy.get('status') != 'PASS' or policy.get('method') != 'import_cad' or policy.get('actual_version') != environment.get('version'):
+            report.update(status='BLOCKED', error='METHOD_EVIDENCE_REQUIRED: verify CAD import against selected installation')
             return report
         if not environment.get('products', {}).get('CADIMPORT'):
             report.update(status='BLOCKED', error='CADIMPORT entitlement unavailable or unverified')
