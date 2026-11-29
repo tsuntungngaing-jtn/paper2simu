@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import re
 
-HEX = re.compile(r"[0-9a-f]{64}\\Z")
+HEX = re.compile(r"[0-9a-f]{64}\Z")
 GEOMETRY_METHODS = frozenset(("accept_geometry","validate_selection","bind_selection","perturb","import_cad"))
 
 def capability_policy(binding, method, evidence=None):
@@ -25,7 +25,8 @@ def capability_policy(binding, method, evidence=None):
         return dict(result, reason="METHOD_EVIDENCE_REQUIRED")
     if evidence.get("binding") != binding:
         return dict(result, reason="INSTALLATION_OR_PROVIDER_DRIFT")
-    record = evidence.get("methods",{}).get(method)
+    methods = evidence.get("methods")
+    record = methods.get(method) if isinstance(methods,dict) else None
     if not isinstance(record,dict):
         return dict(result, reason="METHOD_EVIDENCE_REQUIRED")
     state = record.get("state")

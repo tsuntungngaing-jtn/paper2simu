@@ -99,13 +99,12 @@ class Round10(unittest.TestCase):
         r=dict(c,contract_sha256=content_digest(c),objective=310.33,baseline=310.33,
                constraint_values={"gamma":.5},fresh_solution=True,native_terminal=True,
                converged=True,independent_validation=True)
+        # Old boolean-only input is no longer eligible for numerical acceptance.
         x=evaluate(c,r,authority=authority())
-        self.assertLess(x["objective_relative_error"],.15)
-        self.assertEqual(x["status"],"FAIL_ADDITIONAL_CHECKS")
-        r["objective"]=308.97
-        x=evaluate(c,r,authority=authority())
-        self.assertEqual(x["status"],"PASS_ADDITIONAL_CHECKS")
+        self.assertEqual(x["status"],"BLOCKED_OR_INCOMPLETE")
         self.assertFalse(x["reproduction_pass"])
+        r["objective"]=308.97
+        self.assertEqual(evaluate(c,r,authority=authority())["reason"],"VERIFIED_LINEAGE_REQUIRED")
         r["objective_type"]="time_average"
         with self.assertRaises(ValueError):
             evaluate(c,r,authority=authority())
