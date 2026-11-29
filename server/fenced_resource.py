@@ -24,6 +24,7 @@ class FencedResource:
         self.domain=resource_domain
         with self._db() as c:
             c.execute("CREATE TABLE IF NOT EXISTS fences (domain TEXT PRIMARY KEY, binding TEXT NOT NULL, owner TEXT NOT NULL, epoch INTEGER NOT NULL, expires REAL NOT NULL)")
+            c.execute("CREATE TABLE IF NOT EXISTS transfers (domain TEXT, request_id TEXT, request_hash TEXT, token TEXT, PRIMARY KEY(domain,request_id))")
             c.execute("CREATE TABLE IF NOT EXISTS writes (domain TEXT, request_id TEXT, request TEXT, value TEXT, PRIMARY KEY(domain,request_id))")
 
     @contextmanager
@@ -61,7 +62,7 @@ class FencedResource:
             c.execute("INSERT INTO fences VALUES(?,?,?,?,?)",(self.domain,content_digest(b),owner,1,expires))
         return dict(binding=b,owner=owner,epoch=1,expires_at=expires)
 
-    def transfer(self,binding,*,previous_owner,previous_epoch,target_owner,expires,terminal_receipt):
+    def transfer(self,binding,*,previous_owner,previous_epoch,target_owner,expires,terminal_receipt,request_id=None):
         b=self._binding(binding)
         if previous_owner==target_owner or type(previous_epoch) is not int or previous_epoch<1:
             raise ValueError("invalid transfer identities")
@@ -70,18 +71,51 @@ class FencedResource:
                 or terminal_receipt.get("resource_released") is not True):
             raise ValueError("original terminal and release evidence required")
         require_verified(self.authority,"round12_fixture_terminal_receipt",terminal_receipt)
-        require_verified(self.authority,"round12_fixture_transfer",dict(binding=b,previous_owner=previous_owner,
-                         previous_epoch=previous_epoch,target_owner=target_owner,expires_at=expires,
-                         terminal_sha256=content_digest(terminal_receipt)))
+        request=dict(binding=b,previous_owner=previous_owner,previous_epoch=previous_epoch,target_owner=target_owner,
+                     expires_at=expires,terminal_sha256=content_digest(terminal_receipt),request_id=request_id)
+        if request_id is not None and (not isinstance(request_id,str) or not request_id):
+            raise ValueError("stable transfer request identity required")
+        require_verified(self.authority,"round12_fixture_transfer",request)
         with self._db() as c:
             c.execute("BEGIN IMMEDIATE")
+            if request_id is not None:
+                prior=c.execute("SELECT request_hash,token FROM transfers WHERE domain=? AND request_id=?",(self.domain,request_id)).fetchone()
+                if prior:
+                    if prior[0]!=content_digest(request):
+                        raise ValueError("transfer request identity conflict")
+                    # Historical result only. Resource writes recheck the current epoch.
+                    return json.loads(prior[1])
             self._lease(b,target_owner,expires)
             old=c.execute("SELECT binding,owner,epoch FROM fences WHERE domain=?",(self.domain,)).fetchone()
             if old!=(content_digest(b),previous_owner,previous_epoch):
                 raise PermissionError("stale owner or changed original binding")
             epoch=previous_epoch+1
             c.execute("UPDATE fences SET owner=?,epoch=?,expires=? WHERE domain=?",(target_owner,epoch,expires,self.domain))
-        return dict(binding=b,owner=target_owner,epoch=epoch,expires_at=expires)
+            token=dict(binding=b,owner=target_owner,epoch=epoch,expires_at=expires)
+            if request_id is not None:
+                c.execute("INSERT INTO transfers VALUES(?,?,?,?)",(self.domain,request_id,content_digest(request),json.dumps(token,sort_keys=True)))
+        return token
+
+    def observe_current(self,request):
+        b=self._binding(request)
+        require_verified(self.authority,"round13_fixture_current_observation",request)
+        with self._db() as c:
+            row=c.execute("SELECT binding,owner,epoch,expires FROM fences WHERE domain=?",(self.domain,)).fetchone()
+        if not row or row[0]!=content_digest(b):
+            raise ValueError("no original resource binding")
+        return {"binding":request,"owner":row[1],"epoch":row[2],"expires_at":row[3],"observed_at":time.time()}
+
+    def lookup_transfer(self,binding,request_id,*,actor):
+        b=self._binding(binding)
+        require_verified(self.authority,"round13_fixture_transfer_lookup",dict(binding=b,request_id=request_id,actor=actor))
+        with self._db() as c:
+            row=c.execute("SELECT token FROM transfers WHERE domain=? AND request_id=?",(self.domain,request_id)).fetchone()
+        if not row:
+            return {"status":"UNKNOWN","native_execution_authorized":False}
+        token=json.loads(row[0])
+        if token["binding"]!=b or token["owner"]!=actor:
+            raise PermissionError("original transfer lookup scope mismatch")
+        return {"status":"HISTORICAL_TRANSFER_OBSERVED","token":token,"native_execution_authorized":False}
 
     def write_fixture(self,token,*,actor,request_id,value):
         """Only a harmless synthetic value is written, no callback or native command."""
