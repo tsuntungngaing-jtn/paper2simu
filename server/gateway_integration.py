@@ -6,11 +6,15 @@ account/network/tool inventory, and private gateway store before launch.
 """
 from pathlib import Path
 import hashlib
+import json
+from .app_protocol import AppProtocol
+from .isolation_evidence import verify_isolation
 from .codex_app_server import AppServer
 from .host_gateway import HostGateway
 from .review_authority import content_digest,require_verified,ReviewAuthority
 
-def open_isolated_gateway(config,*,enrollment,roster,authority,environment,receipt_key):
+def open_isolated_gateway(config,*,enrollment,roster,authority,environment,receipt_key,
+                          isolated_launcher=None,evidence_root=None,evidence_index=None,isolation_approval_id=None):
     required=("executable","profile","workspace","gateway_db","schema_file")
     if any(not isinstance(config.get(k),str) or not Path(config[k]).is_absolute() for k in required):
         raise ValueError("explicit absolute isolated deployment paths required")
@@ -27,11 +31,27 @@ def open_isolated_gateway(config,*,enrollment,roster,authority,environment,recei
     require_verified(authority,"round12_app_server_launch",config)
     require_verified(authority,"round12_gateway_isolation",enrollment)
     require_verified(authority,"round12_gateway_roster",{"enrollment_sha256":content_digest(enrollment),"roster":roster})
-    client=AppServer.launch(paths["executable"],profile=paths["profile"],cwd=paths["workspace"],env=environment)
+    # The caller must provide an independently approved launcher that actually
+    # enforces external OS/tool isolation. Same-account Popen is not admission.
+    if not callable(isolated_launcher) or evidence_root is None or evidence_index is None or not isolation_approval_id:
+        raise PermissionError("BLOCKED_EXTERNAL_ISOLATION_AND_APPROVAL_REQUIRED")
+    raw_schema=paths["schema_file"].read_bytes()
+    if hashlib.sha256(raw_schema).hexdigest()!=config["schema_file_sha256"]:
+        raise ValueError("approved generated schema changed")
+    protocol=AppProtocol(json.loads(raw_schema),config.get("permission_mode"))
+    protocol.thread_start(paths["workspace"])
+    protocol.turn_start("preflight","preflight",paths["workspace"])
+    require_verified(authority,"round13_external_launcher",config)
+    client=isolated_launcher(paths,environment,protocol)
     try:
+        if not isinstance(client,AppServer) or client.protocol is not protocol:
+            raise ValueError("actual approved App Server client required")
+        observation={"pid":client.process.pid,"initialize":client.initialize_observation,
+                     "process_birth_id":config.get("process_birth_id"),"provider_instance":enrollment.get("provider_instance")}
         require_verified(authority,"round12_actual_app_server_instance",{
-            "configuration_sha256":content_digest(config),"pid":client.process.pid,
-            "initialize":client.initialize_observation,"enrollment_sha256":content_digest(enrollment)})
+            "configuration_sha256":content_digest(config),**observation,"enrollment_sha256":content_digest(enrollment)})
+        verify_isolation(config,enrollment,observation=observation,root=evidence_root,index=evidence_index,
+                         authority=authority,approval_id=isolation_approval_id)
         return HostGateway(paths["gateway_db"],enrollment=enrollment,roster=roster,
                            authority=authority,client=client,cwd=paths["workspace"],receipt_key=receipt_key)
     except Exception:

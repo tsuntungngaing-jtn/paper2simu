@@ -13,8 +13,10 @@ import time
 from pathlib import Path
 
 class AppServer:
-    def __init__(self, process, *, timeout=60):
+    def __init__(self, process, *, timeout=60, protocol=None):
         self.process=process
+        self.protocol=protocol
+        self.last_rpc_error=None
         self.timeout=timeout
         self.inbox=queue.Queue(maxsize=256)
         self.serial=threading.RLock()
@@ -28,7 +30,7 @@ class AppServer:
         self._send({"method":"initialized"})
 
     @classmethod
-    def launch(cls,executable,*,profile,cwd,env,timeout=60):
+    def launch(cls,executable,*,profile,cwd,env,timeout=60,protocol=None):
         """Launch only in separately approved isolated OS account/profile.
         The caller supplies a sanitized environment, not inherited credentials.
         """
@@ -47,7 +49,7 @@ class AppServer:
                                  stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL)
         try:
-            return cls(process,timeout=timeout)
+            return cls(process,timeout=timeout,protocol=protocol)
         except Exception:
             # Only the child we created; never terminate unrelated processes.
             process.terminate()
@@ -67,7 +69,7 @@ class AppServer:
             self.broken=True
 
     def _send(self,obj):
-        if self.broken:
+        if self.broken or self.process.poll() is not None:
             raise ConnectionError("app-server unavailable")
         self.process.stdin.write((json.dumps(obj,ensure_ascii=False)+"\n").encode())
         self.process.stdin.flush()
@@ -109,7 +111,9 @@ class AppServer:
                     msg=self._receive(deadline)
                     if msg.get("id")==ident:
                         if "error" in msg or not isinstance(msg.get("result"),dict):
-                            raise ValueError("app-server RPC rejected or unsupported")
+                            error=msg.get("error",{})
+                            self.last_rpc_error={"method":method,"code":error.get("code") if isinstance(error,dict) else None}
+                            raise ValueError("app-server RPC rejected or unsupported: "+str(self.last_rpc_error))
                         return msg["result"]
                     if "id" in msg:
                         raise ValueError("unmatched RPC response")
@@ -119,8 +123,11 @@ class AppServer:
                 raise
 
     def start_thread(self,cwd):
-        result=self.rpc("thread/start",{"cwd":str(cwd),"approvalPolicy":"never",
-                                         "sandbox":"read-only","ephemeral":False})
+        if self.protocol is None:
+            raise PermissionError("approved generated protocol required")
+        # Validate both request types before creating a persistent thread.
+        self.protocol.turn_start("preflight","preflight",cwd)
+        result=self.rpc("thread/start",self.protocol.thread_start(cwd))
         if result.get("approvalPolicy")!="never" or result.get("sandbox",{}).get("type")!="readOnly" or result.get("sandbox",{}).get("networkAccess") is True:
             raise PermissionError("effective read-only policy not confirmed")
         thread=result.get("thread",{})
@@ -130,30 +137,42 @@ class AppServer:
         return thread["id"]
 
     def start_turn(self,thread,prompt):
-        r=self.rpc("turn/start",{"threadId":thread,"input":[{"type":"text","text":prompt}],
-                                 "approvalPolicy":"never","sandboxPolicy":{"type":"readOnly","networkAccess":False,
-                                      "access":{"type":"restricted","includePlatformDefaults":True,
-                                                "readableRoots":[self.workspaces[thread]]}}})
+        if self.protocol is None or thread not in self.workspaces:
+            raise PermissionError("original approved thread required")
+        r=self.rpc("turn/start",self.protocol.turn_start(thread,prompt,self.workspaces[thread]))
         turn=r.get("turn",{})
         if not isinstance(turn.get("id"),str) or not turn["id"]:
             raise ValueError("actual turn ID absent")
         return turn["id"]
 
     def read_turn(self,thread,turn):
-        r=self.rpc("thread/read",{"threadId":thread,"includeTurns":True})
+        return self._read_unique_turn(thread,turn)
+
+    def discover_original_turn(self,thread):
+        """Read-only discovery: require a complete unique page, never start a turn."""
+        return self._read_unique_turn(thread,None)
+
+    def _read_unique_turn(self,thread,turn):
+        if self.protocol is None:
+            raise PermissionError("approved generated protocol required")
+        r=self.rpc("thread/read",self.protocol.read(thread))
         t=r.get("thread",{})
         if t.get("id")!=thread:
             raise ValueError("thread readback mismatch")
         turns=t.get("turns",[])
-        if not turns:
-            page=self.rpc("thread/turns/list",{"threadId":thread,"limit":2,"itemsView":"full"})
+        if not turns or turn is None:
+            page=self.rpc("thread/turns/list",self.protocol.turns(thread))
             if page.get("nextCursor") is not None:
                 raise ValueError("ambiguous multiple original turns")
-            turns=page.get("data",[])
+            page_turns=page.get("data",[])
+            if turns and (len(turns)!=1 or len(page_turns)!=1 or turns[0].get("id")!=page_turns[0].get("id")):
+                raise ValueError("thread read and page disagree")
+            turns=page_turns
         # Fresh threads have exactly one turn; any additional work is ambiguous.
-        if len(turns)!=1 or turns[0].get("id")!=turn:
+        if len(turns)!=1 or not isinstance(turns[0].get("id"),str) or not turns[0]["id"] or (turn is not None and turns[0]["id"]!=turn):
             raise ValueError("original turn not uniquely identified")
         v=turns[0]
+        turn=v["id"]
         outputs=[]
         inputs=[]
         for item in v.get("items",[]):

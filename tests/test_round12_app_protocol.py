@@ -4,6 +4,8 @@ import sys
 import hashlib
 import pytest
 from server.codex_app_server import AppServer
+from test_round13_protocol import fixture_schema
+from server.app_protocol import AppProtocol
 
 FAKE = r'''
 import sys,json
@@ -42,7 +44,7 @@ for line in sys.stdin:
 def test_stdio_protocol_and_exact_original_input(tmp_path):
     process=subprocess.Popen([sys.executable,"-u","-c",FAKE],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     try:
-        client=AppServer(process,timeout=5)
+        client=AppServer(process,timeout=5,protocol=AppProtocol(fixture_schema(True),"RESTRICTED_ACCESS"))
         t=client.start_thread(tmp_path)
         v=client.start_turn(t,"Read fixture")
         client.wait_terminal(t,v)
