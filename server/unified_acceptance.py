@@ -81,6 +81,9 @@ def verify_bundle(root,index_file,manifest_file,csv_file):
         data=path.read_bytes()
         if hashlib.sha256(data).hexdigest()!=expected or len(data)!=item["bytes"]:
             raise ValueError("artifact bytes changed: "+name)
+    for source,name in ((index_file,"15-final-verdict/acceptance-evidence-index.json"),(csv_file,"15-final-verdict/experiment-results.csv")):
+        if name not in entries or hashlib.sha256(Path(source).read_bytes()).hexdigest()!=entries[name]:
+            raise ValueError("supplied report not bound to manifest: "+name)
     for r in rows:
         name=r["evidence_path"]
         if name:

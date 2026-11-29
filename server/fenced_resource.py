@@ -72,7 +72,9 @@ class FencedResource:
             raise ValueError("original terminal and release evidence required")
         require_verified(self.authority,"round12_fixture_terminal_receipt",terminal_receipt)
         request=dict(binding=b,previous_owner=previous_owner,previous_epoch=previous_epoch,target_owner=target_owner,
-                     expires_at=expires,terminal_sha256=content_digest(terminal_receipt),request_id=request_id)
+                     expires_at=expires,terminal_sha256=content_digest(terminal_receipt))
+        if request_id is not None:
+            request["request_id"]=request_id
         if request_id is not None and (not isinstance(request_id,str) or not request_id):
             raise ValueError("stable transfer request identity required")
         require_verified(self.authority,"round12_fixture_transfer",request)

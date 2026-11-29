@@ -13,3 +13,5 @@ native_readonly_provider uses an already connected approved MCP ClientSession, a
 
 ## R13-07
 Canonical [unified four-in-one prompt](../prompts/unified-acceptance.md), U01–U15 split U10, device routing and evidence integrity CLI. Use exact central approved SHA as TARGET_COMMIT, not dynamic head. Integrity is not independent authentication; no auto merge. Keep all nine professional agents, strict original scientific thresholds and immutable cumulative 4h. Offline tests are synthetic only; no production/native/main action.
+
+An independently approved roster extension is additive and persisted in the private Gateway DB. `extend_roster(delta,new_authority=...)` binds new downstream inputs/revision to independent old/new authority, preserving all original prompt bytes for recovery. No worker may add its own task or approve its own inputs.

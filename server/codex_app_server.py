@@ -65,6 +65,9 @@ class AppServer:
                 obj=json.loads(raw)
                 if not isinstance(obj,dict):
                     raise ValueError("invalid JSONL message")
+                # Keep only lifecycle notifications, but never ignore a server request.
+                if "id" not in obj and obj.get("method") not in {"turn/started","turn/completed"}:
+                    continue
                 self.inbox.put(obj,timeout=2)
         except Exception:
             self.broken=True

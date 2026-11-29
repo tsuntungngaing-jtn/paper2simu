@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from .host_enrollment import EnrolledHost
 from .readonly_dispatch import READ_ROLES
-from .review_authority import content_digest,require_verified
+from .review_authority import content_digest,require_verified,ReviewAuthority
 
 TERMINAL={"completed","failed","interrupted"}
 
@@ -49,6 +49,14 @@ class HostGateway:
             c.execute("INSERT OR IGNORE INTO metadata VALUES(1,?)",(content_digest(self.enrollment),))
             if c.execute("SELECT enrollment FROM metadata WHERE id=1").fetchone()[0]!=content_digest(self.enrollment):
                 raise ValueError("gateway enrollment changed; original reconciliation required")
+            c.execute("CREATE TABLE IF NOT EXISTS roster_entries (k TEXT PRIMARY KEY, task BLOB NOT NULL)")
+            retained={k:json.loads(v) for k,v in c.execute("SELECT k,task FROM roster_entries")}
+            if retained and retained!=self.roster:
+                raise ValueError("durable roster changed; use approved additive extension")
+            if not retained and self.roster:
+                if c.execute("SELECT count(*) FROM calls").fetchone()[0]:
+                    require_verified(authority,"round13_legacy_roster_migration",{"enrollment_sha256":content_digest(self.enrollment),"roster":self.roster})
+                c.executemany("INSERT INTO roster_entries VALUES(?,?)",[(k,canonical(t)) for k,t in self.roster.items()])
 
     @contextmanager
     def _db(self):
@@ -62,6 +70,39 @@ class HostGateway:
 
     def as_host(self):
         return EnrolledHost(self.enrollment,self.invoke_readonly,self.lookup_original)
+
+    def extend_roster(self,delta,*,new_authority):
+        """Independently approved additive tasks; never change old inputs."""
+        if not isinstance(delta,dict) or not delta or set(delta)&set(self.roster) or not isinstance(new_authority,ReviewAuthority):
+            raise ValueError("additive roster and independent authority required")
+        addition=json.loads(canonical(delta))
+        for k,task in addition.items():
+            b=task.get("binding",{})
+            if (b.get("idempotency_key")!=k or b.get("host_id")!=self.enrollment["host_id"]
+                    or b.get("host_enrollment_sha256")!=content_digest(self.enrollment)
+                    or b.get("role") not in READ_ROLES or b.get("role") not in self.enrollment["roles"]
+                    or b.get("scope") not in {"read_only","independent_review"}
+                    or not isinstance(task.get("prompt"),str) or not task["prompt"].strip()
+                    or b.get("plan_sha256")!=new_authority.plan_sha256):
+                raise ValueError("unapproved new roster binding")
+            expected=content_digest({name:b[name] for name in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+            if k!=expected:
+                raise ValueError("new roster idempotency mismatch")
+        merged=dict(self.roster,**addition)
+        transition={"enrollment_sha256":content_digest(self.enrollment),"old_roster_sha256":content_digest(self.roster),
+                    "delta_sha256":content_digest(addition),"new_roster_sha256":content_digest(merged),
+                    "new_plan_sha256":new_authority.plan_sha256,"new_index_sha256":new_authority.index_sha256}
+        require_verified(self.authority,"round13_roster_extension",transition)
+        require_verified(new_authority,"round12_gateway_roster",{"enrollment_sha256":content_digest(self.enrollment),"roster":merged})
+        with self._db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            retained={k:json.loads(v) for k,v in c.execute("SELECT k,task FROM roster_entries")}
+            if retained!=self.roster:
+                raise ValueError("durable roster changed concurrently")
+            c.executemany("INSERT INTO roster_entries VALUES(?,?)",[(k,canonical(t)) for k,t in addition.items()])
+        self.roster=merged
+        self.authority=new_authority
+        return {"status":"APPROVED_ADDITIVE_ROSTER","native_execution_authorized":False}
 
     def _admit(self,binding,*,lookup=False):
         if binding.get("host_id")!=self.enrollment["host_id"] or binding.get("host_enrollment_sha256")!=content_digest(self.enrollment):
@@ -77,6 +118,10 @@ class HostGateway:
         task=self.roster.get(key)
         if not isinstance(task,dict) or task.get("binding")!=binding or not isinstance(task.get("prompt"),str) or not task["prompt"].strip():
             raise PermissionError("not in approved immutable roster")
+        with self._db() as c:
+            retained=c.execute("SELECT task FROM roster_entries WHERE k=?",(key,)).fetchone()
+        if retained is None or retained[0]!=canonical(task):
+            raise PermissionError("durable approved roster mismatch")
         require_verified(self.authority,"round12_gateway_lookup" if lookup else "round12_gateway_dispatch",task)
         return key,task
 
