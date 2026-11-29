@@ -110,6 +110,8 @@ class HostGateway:
         observed=self.client.read_turn(row[2],row[3])
         if observed.get("thread_id")!=row[2] or observed.get("turn_id")!=row[3] or observed.get("status") not in TERMINAL:
             raise ValueError("original turn not terminal")
+        if observed.get("input_sha256")!=hashlib.sha256(task["prompt"].encode()).hexdigest():
+            raise ValueError("provider input readback mismatch")
         actual=dict(provider_id=self.enrollment["provider_id"],provider_instance=self.enrollment["provider_instance"],
                     worker_id=row[2],thread_id=row[2],call_id=row[3])
         payload=dict(receipt_id="app-"+k,host_binding=binding,actual_identity=actual,call_id=row[3],
@@ -124,6 +126,12 @@ class HostGateway:
                 return existing
             c.execute("UPDATE calls SET receipt=?,state='TERMINAL' WHERE k=? AND state='RESERVED'",(data,k))
         return data
+
+    def prompt_contains(self,binding,text):
+        k,task=self._admit(binding,lookup=True)
+        row=self._row(k)
+        return bool(row and row[4] and text and text in task["prompt"]
+                    and self.verify_receipt(json.loads(row[4])))
 
     def verify_receipt(self,receipt):
         """Authentication by gateway key plus exact durable receipt bytes.

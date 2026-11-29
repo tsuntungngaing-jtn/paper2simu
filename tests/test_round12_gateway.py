@@ -1,5 +1,6 @@
 """Protocol/gateway fixtures; no actual login or commercial solver."""
 import json
+import hashlib
 import time
 from types import SimpleNamespace
 import pytest
@@ -36,7 +37,7 @@ def test_original_lookup_no_replay_and_authenticated_receipt(tmp_path):
         return "provider-turn"
     def read(t,v):
         calls.append("read")
-        return dict(thread_id=t,turn_id=v,status="completed" if terminal[0] else "inProgress",outputs=[])
+        return dict(thread_id=t,turn_id=v,status="completed" if terminal[0] else "inProgress",outputs=[],input_sha256=hashlib.sha256(b"Read isolated fixture").hexdigest())
     g,b=fixture(tmp_path,SimpleNamespace(start_thread=start,start_turn=turn,read_turn=read))
     with pytest.raises(ValueError,match="not terminal"):
         g.invoke_readonly(b[0])

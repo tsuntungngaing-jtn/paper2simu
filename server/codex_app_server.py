@@ -5,6 +5,7 @@ approvals, private reasoning capture or automatic turn replay. Protocol drift
 fails closed. Official reference: https://developers.openai.com/codex/app-server
 """
 import json
+import hashlib
 import queue
 import subprocess
 import threading
@@ -145,10 +146,19 @@ class AppServer:
             raise ValueError("original turn not uniquely identified")
         v=turns[0]
         outputs=[]
+        inputs=[]
         for item in v.get("items",[]):
+            if item.get("type")=="userMessage":
+                content=item.get("content")
+                if not isinstance(content,list) or len(content)!=1 or content[0].get("type")!="text" or not isinstance(content[0].get("text"),str):
+                    raise ValueError("original user input unavailable")
+                inputs.append(content[0]["text"])
             if item.get("type")=="agentMessage" and isinstance(item.get("text"),str):
                 outputs.append({"id":item.get("id"),"text":item["text"]})
-        return {"thread_id":thread,"turn_id":turn,"status":v.get("status"),"outputs":outputs}
+        if len(inputs)!=1:
+            raise ValueError("unique original user input required")
+        return {"thread_id":thread,"turn_id":turn,"status":v.get("status"),"outputs":outputs,
+                "input_sha256":hashlib.sha256(inputs[0].encode()).hexdigest()}
 
     def close(self):
         # Closing the connection is not proof of terminal outcome.
