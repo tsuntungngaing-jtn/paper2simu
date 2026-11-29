@@ -156,3 +156,7 @@ Round 8: opt-in pilot writes require externally approved monotonic JournalAnchor
 ## v0.6.4-dev local research transactions (opt-in)
 
 See [Round 9 integration contract](../docs/research-transaction-v064-dev.md). Use a separately administered checkpoint store, reviewed dependency manifests and additive evidence deltas. Candidate selection is read-only, at most three outstanding specialists; no automatic actual host calls or remote resource grant. A04 remains sole native writer. Keep all original acceptance, clock, budget, provenance and independent vetoes. No production migration or solver invocation under this pilot.
+
+## Round 10 integration candidate (v0.6.4-dev)
+
+For scheduled execution and optimization reproduction, read [Round 10 integration](../docs/round10-integration.md). Use the existing checkpoint-backed journal and independent authority. Shared and isolated capability observations are separate; preflight does not authorize native work. Use the enrolled host bridge only for actual read-only specialist dispatch; never infer deployment, worker execution, cross-host transfer, or consumption from offline fixtures. Additional optimization checks require a frozen approved contract; preserve existing QoI thresholds and case clock.
