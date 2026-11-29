@@ -88,11 +88,18 @@ class ContractTests(unittest.TestCase):
         report['status']='PASS'
         self.assertFalse(validate_document(report,'validation-report')['success'])
 
-    def test_version_gate_rejects_other_or_unknown_versions(self):
+    def test_version_gate_requires_method_evidence_for_every_version(self):
         from server.compatibility import geometry_version_policy
-        for version in ('6.2','6.3','6.40','unknown'):
+        for version in ('6.2','6.3','6.4','6.5','unknown'):
             self.assertEqual(geometry_version_policy(version)['status'],'BLOCKED')
-        self.assertEqual(geometry_version_policy('COMSOL Multiphysics 6.4 (Build 293)')['status'],'PASS')
+            binding = dict(solver_family="comsol",solver_build=version,instance_id="instance",
+                           provider_id="mcp",provider_build="hash",execution_mode="mphserver")
+            evidence = dict(binding=binding,methods={"accept_geometry":dict(state="SUPPORTED",
+                manual="installed manual",manual_sha256="a"*64,native_probe_sha256="b"*64,
+                readback_sha256="c"*64,native_probe="PASS",readback="PASS")})
+            self.assertEqual(geometry_version_policy(version,"accept_geometry",binding=binding,evidence=evidence)["status"],"PASS")
+            self.assertEqual(geometry_version_policy(version,"bind_selection",binding=binding,evidence=evidence)["status"],"BLOCKED")
+            self.assertEqual(geometry_version_policy(version,"accept_geometry",binding=dict(binding,instance_id="other"),evidence=evidence)["reason"],"INSTALLATION_OR_PROVIDER_DRIFT")
 
     def test_exact_measure_requirement_is_not_falsely_passed(self):
         model=Mock();geom=model.java.component.return_value.geom.return_value

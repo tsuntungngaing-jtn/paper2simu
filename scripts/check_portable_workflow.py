@@ -142,6 +142,13 @@ def _check_evidence(record: dict, errors: list[str]) -> None:
         errors.append(f"{FRESH_CHECK}: declared solves exceed task budget")
 
 
+def _reserved_windows_name(part):
+    # os.path.isreserved is Windows-specific; ntpath handles Windows names on Linux too.
+    import ntpath
+    checker = getattr(ntpath, "isreserved", None)
+    return checker(part) if checker is not None else PureWindowsPath(part).is_reserved()
+
+
 def _check_assets(assets: list[dict], root: Path | None) -> list[dict]:
     resolved_root = root.resolve(strict=True) if root is not None else None
     if resolved_root is not None and not resolved_root.is_dir():
@@ -155,7 +162,7 @@ def _check_assets(assets: list[dict], root: Path | None) -> list[dict]:
         try:
             if any(
                 part in {"", ".", ".."} or part.endswith((" ", "."))
-                or re.search(r'[\\\\:*?"<>|\x00-\x1f]', part) or PureWindowsPath(part).is_reserved()
+                or re.search(r'[\\\\:*?"<>|\x00-\x1f]', part) or _reserved_windows_name(part)
                 for part in parts
             ):
                 result["invalid_path"] = True
