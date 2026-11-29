@@ -31,6 +31,13 @@ def cross_thread_consumption(transaction,plan,*,root,index,authority,provider_re
         raise ValueError("TRACE revision history required")
     view=project(plan,events,require_bindings=True)
     intents={e["dispatch_id"]:e for e in events if e.get("event")=="dispatch_intent"}
+    unique_ops={}
+    for e in events:
+        if e.get("event") in KINDS:
+            op=e.get("operation_id")
+            if not isinstance(op,str) or not op or (op in unique_ops and unique_ops[op]!=e["event_id"]):
+                raise ValueError("reused TRACE operation identity")
+            unique_ops[op]=e["event_id"]
     for e in events:
         if e.get("event") in KINDS:
             verify_historical_dispatch(plan,e,root,index,authority)
@@ -68,6 +75,7 @@ def cross_thread_consumption(transaction,plan,*,root,index,authority,provider_re
             raise ValueError("not an independent cross-thread handoff")
         if pair[0]["call_id"]==pair[1]["call_id"] and pair[0]["provider_instance"]==pair[1]["provider_instance"]:
             raise ValueError("same provider call reused")
+        actual_reviewer=None
         for field in ("send_receipt_id","read_receipt_id","review_receipt_id"):
             ident=e[field]
             if ident in receipt_ids:
@@ -80,6 +88,9 @@ def cross_thread_consumption(transaction,plan,*,root,index,authority,provider_re
             if not isinstance(reviewer,dict) or any(not isinstance(reviewer.get(k),str) or not reviewer[k].strip()
                    for k in ("worker_id","thread_id","call_id","provider_instance")) or reviewer["worker_id"] in {p["worker_id"] for p in pair}:
                 raise ValueError("actual independent reviewer required")
+            if actual_reviewer is not None and reviewer!=actual_reviewer:
+                raise ValueError("inconsistent actual handoff reviewer")
+            actual_reviewer=reviewer
             require_verified(authority,"round11_cross_thread_"+field,r)
         used.append({"handoff_id":e["handoff_id"],"artifact_sha256":e["artifact_sha256"],
                      "producer":pair[0],"consumer":pair[1]})

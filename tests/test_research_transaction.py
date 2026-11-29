@@ -93,6 +93,13 @@ def test_integrated_checkpoint_append_and_truncation(tmp_path):
         calls.append(binding)
         return json.dumps({"host_binding":binding,"call_id":"call-1","receipt_id":"host-reply"}).encode()
     host=fixture_host(invoke)
+    from server.host_enrollment import EnrolledHost
+    original_replies=[]
+    def lookup(binding):
+        original_replies.append(binding)
+        from pathlib import Path
+        return next(Path(tmp_path).glob("staged-*.json")).read_bytes()
+    host=EnrolledHost(host.enrollment,host.invoke_readonly,lookup)
     e.update(host_id=host.host_id,host_enrollment_sha256=content_digest(host.enrollment))
     put("receipt",{"event_projection":e})
     binding={k:e[k] for k in ("event","event_id","task_id","node_id","revision_binding",
@@ -110,6 +117,10 @@ def test_integrated_checkpoint_append_and_truncation(tmp_path):
     assert not result["completion_verified"]
     again=tx.dispatch_readonly(p,e,host=host,**kw)
     assert again["status"]=="RECONCILE_ORIGINAL_INTENT" and len(calls)==1
+    recovered=tx.reconcile_host_dispatch(p,"d",host=host,root=tmp_path,index=idx,authority=auth)
+    assert recovered["status"]=="ORIGINAL_REPLY_REVIEW_REQUIRED"
+    assert len(original_replies)==1 and len(calls)==1
+    assert original_replies[0]==calls[0]
     assert tx.anchor().sequence==1
     assert tx.anchor().journal_sha256==hashlib.sha256(j.read_bytes()).hexdigest()
     assert tx.candidates(p,root=tmp_path,index=idx,authority=auth)["candidates"]==[]

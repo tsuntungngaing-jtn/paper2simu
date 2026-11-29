@@ -67,6 +67,7 @@ def active_segment(history,events,root,index,authority):
     revisions={n["id"]:{n["revision_binding"]} for n in plan["work_nodes"]}
     seen,attempts,retired,segment,carry={},{},[],[],[]
     operations=set()
+    pending_migration_gates=set()
     for e in events:
         kind=e.get("event")
         if kind not in KINDS|WORK|{ACTIVATION}:
@@ -107,6 +108,21 @@ def active_segment(history,events,root,index,authority):
         view=project(plan,segment,require_bindings=True)
         if any(v["state"] not in {"OUTPUT_RECORDED","FAILED"} for v in view["dispatches"].values()):
             raise ValueError("unresolved dispatch blocks revision activation")
+        # A subsequent revision cannot discard a previous unresolved A03 gate.
+        if pending_migration_gates:
+            from server.review_authority import ReviewAuthority
+            from scripts.research_resume import work_progress
+            old_authority=ReviewAuthority(current,content_digest(index),authority.verify)
+            for x in segment:
+                if x["event"]=="work_unblocked":
+                    r=load_receipt(root,index,x.get("source_receipt_id"))
+                    if r.get("event_projection")!=x:
+                        raise ValueError("unblock review scope mismatch")
+                    require_verified(authority,"work_unblocked",r)
+            state=work_progress(plan,segment,[],False,
+                                review_context=(root,index,old_authority),state_only=True)
+            if not pending_migration_gates.issubset(state["completed"]):
+                raise ValueError("previous migration A03 gate unresolved")
         from server.historical_review_migration import migrate_work
         migration=migrate_work(plan,new,segment,e,root=root,index=index,authority=authority)
         receipt=load_receipt(root,index,e.get("approval_receipt_id"))
@@ -137,6 +153,7 @@ def active_segment(history,events,root,index,authority):
             keys.add(key)
             carry.append(dict(item,from_plan_sha256=current,to_plan_sha256=next_sha,
                               status="CANDIDATE_NEW_REVIEW_REQUIRED"))
+        pending_migration_gates=set(migration["new_review_nodes"].values()) if migration else set()
         retired.append({"plan_sha256":current,"dispatch_view":view,"events":list(segment),
                         "work_migration":migration})
         current,plan,segment=next_sha,new,[]
@@ -147,6 +164,7 @@ def active_segment(history,events,root,index,authority):
     project(plan,segment,require_bindings=True)
     return {"active_plan_sha256":current,"events":segment,"retired":retired,
             "attempts":attempts,"carry_candidates":carry,
+            "migration_review_gates":sorted(pending_migration_gates),
             "history_status":"REPLAY_ONLY_EXTERNAL_CHECKPOINT_REQUIRED",
             "native_execution_authorized":False,"host_authenticity_verified":False}
 

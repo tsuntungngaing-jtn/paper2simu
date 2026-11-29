@@ -273,3 +273,11 @@ def test_historical_veto_migration_requires_new_review_gate(tmp_path):
     assert view["events"]==[]
     assert view["retired"][0]["events"]==[blocked]
     assert not view["retired"][0]["work_migration"]["veto_cleared"]
+
+    # The next revision is not allowed to shed the pending new A03 gate.
+    newest=json.loads(json.dumps(new))
+    newest["work_nodes"][0]["revision_binding"]="r3"
+    h.plans[content_digest(newest)]=newest
+    second=transition(tmp_path,idx,new,newest,"next")
+    with pytest.raises(ValueError,match="previous migration A03 gate unresolved"):
+        activate(tmp_path,idx,newest,h,j,second)
