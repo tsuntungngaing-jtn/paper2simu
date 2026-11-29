@@ -20,10 +20,11 @@ class AppServer:
         self.serial=threading.RLock()
         self.seq=0
         self.events=[]
+        self.workspaces={}
         self.broken=False
         self.reader=threading.Thread(target=self._read,daemon=True)
         self.reader.start()
-        self.rpc("initialize",{"clientInfo":{"name":"paper2simu","version":"0.6.4-dev"}})
+        self.initialize_observation=self.rpc("initialize",{"clientInfo":{"name":"paper2simu","title":"Paper2Simu isolated gateway","version":"0.6.4-dev"}})
         self._send({"method":"initialized"})
 
     @classmethod
@@ -120,16 +121,19 @@ class AppServer:
     def start_thread(self,cwd):
         result=self.rpc("thread/start",{"cwd":str(cwd),"approvalPolicy":"never",
                                          "sandbox":"read-only","ephemeral":False})
-        if result.get("approvalPolicy")!="never" or result.get("sandbox",{}).get("type")!="readOnly":
+        if result.get("approvalPolicy")!="never" or result.get("sandbox",{}).get("type")!="readOnly" or result.get("sandbox",{}).get("networkAccess") is True:
             raise PermissionError("effective read-only policy not confirmed")
         thread=result.get("thread",{})
         if not isinstance(thread.get("id"),str) or not thread["id"] or thread.get("ephemeral") is not False:
             raise ValueError("persistent actual thread required")
+        self.workspaces[thread["id"]]=str(cwd)
         return thread["id"]
 
     def start_turn(self,thread,prompt):
         r=self.rpc("turn/start",{"threadId":thread,"input":[{"type":"text","text":prompt}],
-                                 "approvalPolicy":"never","sandboxPolicy":{"type":"readOnly","networkAccess":False}})
+                                 "approvalPolicy":"never","sandboxPolicy":{"type":"readOnly","networkAccess":False,
+                                      "access":{"type":"restricted","includePlatformDefaults":True,
+                                                "readableRoots":[self.workspaces[thread]]}}})
         turn=r.get("turn",{})
         if not isinstance(turn.get("id"),str) or not turn["id"]:
             raise ValueError("actual turn ID absent")
@@ -141,6 +145,11 @@ class AppServer:
         if t.get("id")!=thread:
             raise ValueError("thread readback mismatch")
         turns=t.get("turns",[])
+        if not turns:
+            page=self.rpc("thread/turns/list",{"threadId":thread,"limit":2,"itemsView":"full"})
+            if page.get("nextCursor") is not None:
+                raise ValueError("ambiguous multiple original turns")
+            turns=page.get("data",[])
         # Fresh threads have exactly one turn; any additional work is ambiguous.
         if len(turns)!=1 or turns[0].get("id")!=turn:
             raise ValueError("original turn not uniquely identified")
@@ -153,12 +162,30 @@ class AppServer:
                 if not isinstance(content,list) or len(content)!=1 or content[0].get("type")!="text" or not isinstance(content[0].get("text"),str):
                     raise ValueError("original user input unavailable")
                 inputs.append(content[0]["text"])
-            if item.get("type")=="agentMessage" and isinstance(item.get("text"),str):
+            if item.get("type")=="agentMessage" and item.get("phase") not in {"commentary"} and isinstance(item.get("text"),str):
                 outputs.append({"id":item.get("id"),"text":item["text"]})
         if len(inputs)!=1:
             raise ValueError("unique original user input required")
         return {"thread_id":thread,"turn_id":turn,"status":v.get("status"),"outputs":outputs,
                 "input_sha256":hashlib.sha256(inputs[0].encode()).hexdigest()}
+
+    def wait_terminal(self,thread,turn):
+        """Wait boundedly for the original turn, then require persisted readback.
+        Timeout means UNKNOWN, not a failed or cancelled provider turn."""
+        with self.serial:
+            deadline=time.monotonic()+self.timeout
+            def finished():
+                return any(e["method"]=="turn/completed" and e["turn"]["id"]==turn
+                           and e["threadId"] in (None,thread) for e in self.events)
+            try:
+                while not finished():
+                    msg=self._receive(deadline)
+                    if "id" in msg:
+                        raise ValueError("unmatched response during turn wait")
+                    self._event(msg)
+            except Exception:
+                self.broken=True
+                raise
 
     def close(self):
         # Closing the connection is not proof of terminal outcome.

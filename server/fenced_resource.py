@@ -7,6 +7,7 @@ A distributed deployment needs authenticated transport and resource integration.
 """
 import math
 import sqlite3
+from contextlib import contextmanager
 import time
 import json
 from pathlib import Path
@@ -25,10 +26,15 @@ class FencedResource:
             c.execute("CREATE TABLE IF NOT EXISTS fences (domain TEXT PRIMARY KEY, binding TEXT NOT NULL, owner TEXT NOT NULL, epoch INTEGER NOT NULL, expires REAL NOT NULL)")
             c.execute("CREATE TABLE IF NOT EXISTS writes (domain TEXT, request_id TEXT, request TEXT, value TEXT, PRIMARY KEY(domain,request_id))")
 
+    @contextmanager
     def _db(self):
         c=sqlite3.connect(self.db,timeout=10)
-        c.execute("PRAGMA synchronous=FULL")
-        return c
+        try:
+            c.execute("PRAGMA synchronous=FULL")
+            with c:
+                yield c
+        finally:
+            c.close()
 
     def _binding(self,binding):
         b={k:binding[k] for k in KEYS}

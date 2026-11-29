@@ -116,6 +116,18 @@ class ResearchTransaction:
         return {"status":"ORIGINAL_REPLY_REVIEW_REQUIRED","staged_delta":delta,
                 "actual_identity":reply["actual_identity"],"native_execution_authorized":False}
 
+    def dispatch_gateway(self,plan,event,*,gateway,**kwargs):
+        from .gateway_integration import gateway_authority
+        context=dict(kwargs)
+        context["authority"]=gateway_authority(context["authority"],gateway)
+        return self.dispatch_readonly(plan,event,host=gateway.as_host(),**context)
+
+    def reconcile_gateway(self,plan,dispatch_id,*,gateway,**kwargs):
+        from .gateway_integration import gateway_authority
+        context=dict(kwargs)
+        context["authority"]=gateway_authority(context["authority"],gateway)
+        return self.reconcile_host_dispatch(plan,dispatch_id,host=gateway.as_host(),**context)
+
     def observe(self,plan,**kwargs):
         return observe_dispatch(plan,journal=self.journal,journal_anchor=self.anchor(),**kwargs)
 

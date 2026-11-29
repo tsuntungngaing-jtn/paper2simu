@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import sqlite3
+from contextlib import contextmanager
 import time
 from pathlib import Path
 from .host_enrollment import EnrolledHost
@@ -46,10 +47,15 @@ class HostGateway:
             if c.execute("SELECT enrollment FROM metadata WHERE id=1").fetchone()[0]!=content_digest(self.enrollment):
                 raise ValueError("gateway enrollment changed; original reconciliation required")
 
+    @contextmanager
     def _db(self):
         c=sqlite3.connect(self.db,timeout=10)
-        c.execute("PRAGMA synchronous=FULL")
-        return c
+        try:
+            c.execute("PRAGMA synchronous=FULL")
+            with c:
+                yield c
+        finally:
+            c.close()
 
     def as_host(self):
         return EnrolledHost(self.enrollment,self.invoke_readonly,self.lookup_original)
@@ -98,6 +104,8 @@ class HostGateway:
         self._persist(k,"thread",thread)
         turn=self.client.start_turn(thread,task["prompt"])
         self._persist(k,"turn",turn)
+        if callable(getattr(self.client,"wait_terminal",None)):
+            self.client.wait_terminal(thread,turn)
         return self.lookup_original(binding)
 
     def lookup_original(self,binding):

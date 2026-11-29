@@ -1,11 +1,12 @@
 """Gateway-backed evidence candidates; never manufacture scientific approval."""
-from .review_authority import content_digest,require_verified
+from .review_authority import content_digest,require_verified,require_authority
 from .receipt_evidence import load_receipt,load_retained_bytes
-from .dynamic_evidence import stage
 import hashlib
 import json
 
 def verified_worker_receipt(root,index,receipt_id,*,authority,gateway):
+    if authority.index_sha256!=content_digest(index):
+        raise ValueError('independently approved evidence index required')
     r=load_receipt(root,index,receipt_id)
     if not gateway.verify_receipt(r):
         raise ValueError("gateway receipt not authenticated by durable original")
@@ -14,8 +15,12 @@ def verified_worker_receipt(root,index,receipt_id,*,authority,gateway):
         raise ValueError("actual successful thread worker required")
     return r
 
-def rereview_candidate(plan,node_id,receipt_id,*,root,index,authority,gateway,previous_veto_sha256):
+def rereview_candidate(plan,node_id,receipt_id,*,root,index,authority,gateway,previous_veto_artifact_id):
     """Link actual new A03 work to the new plan. The old veto is not cleared."""
+    require_authority(plan,index,authority)
+    raw_veto=load_retained_bytes(root,index,previous_veto_artifact_id)
+    previous_veto_sha256=hashlib.sha256(raw_veto).hexdigest()
+    require_verified(authority,"round12_previous_veto",{"artifact_id":previous_veto_artifact_id,"sha256":previous_veto_sha256})
     r=verified_worker_receipt(root,index,receipt_id,authority=authority,gateway=gateway)
     node=next((n for n in plan["work_nodes"] if n["id"]==node_id),None)
     b=r["host_binding"]
@@ -54,5 +59,17 @@ def handoff_candidate(*,root,index,authority,gateway,producer_id,consumer_id,rev
     projection=dict(producer_receipt=producer_id,consumer_receipt=consumer_id,reviewer_receipt=reviewer_id,
                     artifact_id=artifact_id,artifact_sha256=digest,actual_producer=ids[0],actual_consumer=ids[1],
                     actual_reviewer=ids[2])
+    # The actual reviewer must return a structured decision for this exact edge.
+    expected=dict(artifact_sha256=digest,producer_receipt=producer_id,consumer_receipt=consumer_id,
+                  decision="ADOPTED")
+    outputs=v["provider_observation"]["outputs"]
+    if len(outputs)!=1:
+        raise ValueError("unique explicit review decision required")
+    try:
+        decision=json.loads(outputs[0]["text"])
+    except (ValueError,KeyError,TypeError):
+        raise ValueError("structured reviewer decision required") from None
+    if decision!=expected:
+        raise ValueError("reviewer did not explicitly adopt this artifact")
     require_verified(authority,"round12_independent_handoff_adoption",projection)
     return dict(projection,status="HANDOFF_CANDIDATE_REQUIRES_ANCHORED_ADOPTION",used=False,native_execution_authorized=False)

@@ -164,3 +164,7 @@ For scheduled execution and optimization reproduction, read [Round 10 integratio
 ## Round 11: capability, host and result evidence
 
 Read [Round 11 integration](../docs/round11-integration.md). All COMSOL and Fluent releases are discovered and checked by actual method capability, not a release whitelist. No production or native authority follows from method evidence, host enrollment, isolated candidate identity, historical migration, TRACE or fencing observation. Preserve the strict original QoI threshold and immutable 4-hour case clock. Optimization acceptance now requires retained native lineage and frozen extraction windows.
+
+## Round 12: actual host transport and resource-side fixture fencing
+
+Read [Round 12 integration](../docs/round12-integration.md). Use an independently approved isolated App Server profile and gateway roster, `ResearchTransaction.dispatch_gateway` and `reconcile_gateway`; actual thread workers are not native subagent IDs. The gateway never authorizes solver writes. Verify raw VACA method evidence and independent candidate approval before admission. Retain old veto and use gateway-derived evidence candidates with canonical journal review; no automatic USED or approval. Fixture fencing is not native or distributed production authority. Preserve all nine roles, the original strict scientific gates and 4-hour cumulative deadline.
