@@ -168,3 +168,7 @@ Read [Round 11 integration](../docs/round11-integration.md). All COMSOL and Flue
 ## Round 12: actual host transport and resource-side fixture fencing
 
 Read [Round 12 integration](../docs/round12-integration.md). Use an independently approved isolated App Server profile and gateway roster, `ResearchTransaction.dispatch_gateway` and `reconcile_gateway`; actual thread workers are not native subagent IDs. The gateway never authorizes solver writes. Verify raw VACA method evidence and independent candidate approval before admission. Retain old veto and use gateway-derived evidence candidates with canonical journal review; no automatic USED or approval. Fixture fencing is not native or distributed production authority. Preserve all nine roles, the original strict scientific gates and 4-hour cumulative deadline.
+
+## Round 13: schema-bound host integration and unified acceptance
+
+Read [Round 13 integration](../docs/round13-integration.md) and use the single [Unified L1/L2/L3/XH acceptance prompt](../prompts/unified-acceptance.md) for every device with the explicitly frozen target commit. Use generated actual schema plus independently verified OS/worker/Provider isolation, no silent privilege downgrade. Preserve the original journal, staged independent grants, thread-only lookup without replay, old veto, actual independent adoption and original four-hour deadline. No automatic deployment, solver writes or distributed production fencing. The evidence integrity CLI never grants approval.

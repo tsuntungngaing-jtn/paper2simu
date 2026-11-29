@@ -28,6 +28,8 @@ def rereview_candidate(plan,node_id,receipt_id,*,root,index,authority,gateway,pr
             or b.get("role")!="A03" or b.get("task_id")!=plan["task_id"] or b.get("node_id")!=node_id
             or b.get("plan_sha256")!=content_digest(plan) or b.get("revision_binding")!=node["revision_binding"]):
         raise ValueError("actual A03 review not bound to new plan")
+    if not gateway.prompt_contains(b,raw_veto.decode("utf-8")):
+        raise ValueError("actual A03 input must contain retained previous veto")
     candidate={"node_id":node_id,"plan_sha256":content_digest(plan),"provider_receipt":receipt_id,
                "previous_veto_sha256":previous_veto_sha256,"actual_reviewer":r["actual_identity"],
                "output_sha256":content_digest(r["provider_observation"]["outputs"])}

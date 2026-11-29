@@ -82,7 +82,10 @@ def lifecycle_proposal(tx,plan,receipt_id,*,root,index,authority,gateway,history
         return {"status":"TERMINAL_ALREADY_RECORDED","native_execution_authorized":False}
     terminal=r["provider_observation"]["status"]
     kind=("dispatch_output" if terminal=="completed" else "dispatch_failed") if state=="RUNNING" else kinds[state]
-    key=content_digest({"intent":intent["event_id"],"dispatch":intent["dispatch_id"],"stage":kind})
+    key_material={"intent":intent["event_id"],"dispatch":intent["dispatch_id"],"stage":kind}
+    if kind=="dispatch_reconciled":
+        key_material["unknown_event_id"]=next(e["event_id"] for e in reversed(segment) if e.get("event")=="dispatch_unknown" and e.get("dispatch_id")==intent["dispatch_id"])
+    key=content_digest(key_material)
     event={k:intent[k] for k in ("task_id","node_id","revision_binding","resource_domain","role","worker_id",
                   "thread_id","dispatch_id","plan_sha256","action")}
     event.update(event=kind,event_id="r13-"+key,receipt_id="r13-event-"+key,grant_id="r13-grant-"+key,
@@ -124,8 +127,8 @@ def complete_work(tx,plan,event,*,root,index,authority,gateway,producer_id,revie
         raise ValueError("work completion event required")
     authority,anchor,segment,intent,node,p,view=_original(tx,plan,producer_id,root=root,index=index,
                                                          authority=authority,gateway=gateway,history=history)
-    v=verified_worker_receipt(root,index,reviewer_id,authority=authority,gateway=gateway)
-    if (view["state"]!="OUTPUT_RECORDED" or p["provider_observation"]["status"]!="completed"
+    _,_,_,_,_,v,_=_original(tx,plan,reviewer_id,root=root,index=index,authority=authority,gateway=gateway,history=history)
+    if (v["provider_observation"]["status"]!="completed" or view["state"]!="OUTPUT_RECORDED" or p["provider_observation"]["status"]!="completed"
             or p["actual_identity"]["worker_id"]==v["actual_identity"]["worker_id"]
             or p["actual_identity"]["thread_id"]==v["actual_identity"]["thread_id"]
             or v["host_binding"].get("role") not in {"A03","A05","A07"}
@@ -178,7 +181,7 @@ def append_handoff(tx,plan,event,*,root,index,authority,gateway,producer_id,cons
         raise ValueError("canonical handoff required")
     candidate=handoff_candidate(root=root,index=index,authority=authority,gateway=gateway,producer_id=producer_id,
                                 consumer_id=consumer_id,reviewer_id=reviewer_id,artifact_id=event["artifact_id"])
-    p,c,v=[verified_worker_receipt(root,index,i,authority=authority,gateway=gateway) for i in (producer_id,consumer_id,reviewer_id)]
+    p,c,v=[_original(tx,plan,i,root=root,index=index,authority=authority,gateway=gateway,history=history)[5] for i in (producer_id,consumer_id,reviewer_id)]
     if (candidate["artifact_sha256"]!=event.get("artifact_sha256")
             or p["host_binding"]["dispatch_id"]!=event.get("producer_dispatch_id")
             or c["host_binding"]["dispatch_id"]!=event.get("dispatch_id")
@@ -195,7 +198,10 @@ def append_handoff(tx,plan,event,*,root,index,authority,gateway,producer_id,cons
         if any(r.get("actual_"+k)!=candidate["actual_"+k] for k in ("producer","consumer","reviewer")):
             raise ValueError("handoff provider identity mismatch")
         require_verified(authority,"round11_cross_thread_"+kind,r)
-    impact=load_receipt(root,index,event.get("impact_receipt_id"))
+    impact_id=event.get("impact_receipt_id")
+    if not impact_id or impact_id in used_ids or impact_id in {event[k] for k in ("receipt_id","send_receipt_id","read_receipt_id","review_receipt_id")} or any(e.get("impact_receipt_id")==impact_id for e in segment):
+        raise ValueError("distinct unreplayed impact receipt required")
+    impact=load_receipt(root,index,impact_id)
     expected={"artifact_sha256":candidate["artifact_sha256"],"consumer_receipt":consumer_id,
               "consumer_output_sha256":content_digest(c["provider_observation"]["outputs"]),
               "reviewer_receipt":reviewer_id}

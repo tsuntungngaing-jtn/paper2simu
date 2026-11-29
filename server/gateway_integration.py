@@ -14,7 +14,8 @@ from .host_gateway import HostGateway
 from .review_authority import content_digest,require_verified,ReviewAuthority
 
 def open_isolated_gateway(config,*,enrollment,roster,authority,environment,receipt_key,
-                          isolated_launcher=None,evidence_root=None,evidence_index=None,isolation_approval_id=None):
+                          isolated_launcher=None,evidence_root=None,evidence_index=None,isolation_approval_id=None,
+                          observe_process=None,independent_isolation_review=None):
     required=("executable","profile","workspace","gateway_db","schema_file")
     if any(not isinstance(config.get(k),str) or not Path(config[k]).is_absolute() for k in required):
         raise ValueError("explicit absolute isolated deployment paths required")
@@ -33,7 +34,7 @@ def open_isolated_gateway(config,*,enrollment,roster,authority,environment,recei
     require_verified(authority,"round12_gateway_roster",{"enrollment_sha256":content_digest(enrollment),"roster":roster})
     # The caller must provide an independently approved launcher that actually
     # enforces external OS/tool isolation. Same-account Popen is not admission.
-    if not callable(isolated_launcher) or evidence_root is None or evidence_index is None or not isolation_approval_id:
+    if not callable(isolated_launcher) or not callable(observe_process) or (not callable(independent_isolation_review) and (evidence_root is None or evidence_index is None or not isolation_approval_id)):
         raise PermissionError("BLOCKED_EXTERNAL_ISOLATION_AND_APPROVAL_REQUIRED")
     raw_schema=paths["schema_file"].read_bytes()
     if hashlib.sha256(raw_schema).hexdigest()!=config["schema_file_sha256"]:
@@ -46,12 +47,26 @@ def open_isolated_gateway(config,*,enrollment,roster,authority,environment,recei
     try:
         if not isinstance(client,AppServer) or client.protocol is not protocol:
             raise ValueError("actual approved App Server client required")
-        observation={"pid":client.process.pid,"initialize":client.initialize_observation,
-                     "process_birth_id":config.get("process_birth_id"),"provider_instance":enrollment.get("provider_instance")}
+        actual_process=observe_process(client)
+        if not isinstance(actual_process,dict) or actual_process.get("pid")!=client.process.pid or actual_process.get("provider_instance")!=enrollment.get("provider_instance") or actual_process.get("configuration_sha256")!=content_digest(config):
+            raise ValueError("actual external process observation not bound")
+        observation=dict(actual_process,initialize=client.initialize_observation)
         require_verified(authority,"round12_actual_app_server_instance",{
             "configuration_sha256":content_digest(config),**observation,"enrollment_sha256":content_digest(enrollment)})
         if not isinstance(observation["process_birth_id"],str) or not observation["process_birth_id"]:
             raise ValueError("independently observed process birth identity required")
+        if callable(independent_isolation_review):
+            # External reviewer may perform approved diagnostics against this
+            # already isolated candidate, then return independently approved
+            # evidence/index. It must not be a model approval callback.
+            review=independent_isolation_review(dict(observation))
+            new_authority=review["authority"]
+            if not isinstance(new_authority,ReviewAuthority) or new_authority.plan_sha256!=authority.plan_sha256:
+                raise ValueError("isolation review changed approved plan")
+            require_verified(authority,"round13_isolation_index_transition",{"previous_index":authority.index_sha256,
+                "next_index":new_authority.index_sha256,"observation":observation})
+            authority=new_authority
+            evidence_root,evidence_index,isolation_approval_id=review["root"],review["index"],review["approval_id"]
         result=verify_isolation(config,enrollment,observation=observation,root=evidence_root,index=evidence_index,
                          authority=authority,approval_id=isolation_approval_id)
         admission={"result":result,"observation":observation,"approval_id":isolation_approval_id,
@@ -59,7 +74,8 @@ def open_isolated_gateway(config,*,enrollment,roster,authority,environment,recei
         return HostGateway(paths["gateway_db"],enrollment=enrollment,roster=roster,
                            authority=authority,client=client,cwd=paths["workspace"],receipt_key=receipt_key,isolation_admission=admission)
     except Exception:
-        client.close()
+        if isinstance(client,AppServer):
+            client.close()
         raise
 
 def gateway_authority(independent,gateway):

@@ -92,6 +92,15 @@ def cross_thread_consumption(transaction,plan,*,root,index,authority,provider_re
                 raise ValueError("inconsistent actual handoff reviewer")
             actual_reviewer=reviewer
             require_verified(authority,"round11_cross_thread_"+field,r)
+        if e.get("impact_receipt_id"):
+            impact_id=e["impact_receipt_id"]
+            if impact_id in receipt_ids:
+                raise ValueError("impact receipt replay")
+            receipt_ids.add(impact_id)
+            impact=load_receipt(root,index,impact_id)
+            if impact.get("decision")!="MATERIAL_CONSUMPTION" or impact.get("binding",{}).get("artifact_sha256")!=e["artifact_sha256"]:
+                raise ValueError("missing material consumption proof")
+            require_verified(authority,"round13_actual_consumption_impact",impact)
         used.append({"handoff_id":e["handoff_id"],"artifact_sha256":e["artifact_sha256"],
                      "producer":pair[0],"consumer":pair[1]})
     if transaction.anchor()!=anchor or transaction.journal.read_bytes()!=raw:
