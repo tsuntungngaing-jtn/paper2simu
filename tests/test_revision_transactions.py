@@ -232,3 +232,44 @@ def test_round6_metadata_anchor(tmp_path):
     out=inspect_reservation(j,expected_metadata_sha256=anchor)
     assert out["metadata_anchor_match"] is False
     assert not out["release_authorized"] and lock.exists()
+
+
+def test_historical_veto_migration_requires_new_review_gate(tmp_path):
+    old,new,h,j,idx=fixture(tmp_path)
+    for p in (old,new):
+        p["work_nodes"][0]["owner_role"]="A03"
+        p["work_nodes"][0]["operation_scope"]="independent_review"
+    a,b=content_digest(old),content_digest(new)
+    h=RevisionHistory(a,{a:old,b:new})
+    blocked=dict(event="work_blocked",event_id="veto",task_id="t",node_id="n",
+                 plan_sha256=a,revision_binding="r",evidence_refs=["source"],
+                 blocker_type="physics",timestamp_utc="2026-01-01T00:00:00Z",
+                 last_attempt="review",actual_return="veto",resume_when="new evidence",
+                 next_action="independent review")
+    from scripts.research_resume import BLOCKER_TYPES
+    blocked["blocker_type"]=sorted(BLOCKER_TYPES)[0]
+    j.write_text(json.dumps(blocked)+"\n")
+    e=transition(tmp_path,idx,old,new)
+    with pytest.raises(ValueError,match="historical work review migration required"):
+        activate(tmp_path,idx,new,h,j,e)
+    e["work_migration_receipt_id"]="migration"
+    store(tmp_path,idx,"review-rev",dict(receipt_id="review-rev",event_projection=e,
+          decision="APPROVE_REVISION",creator_worker="creator",reviewer_worker="reviewer",reviewer_role="A07"))
+    store(tmp_path,idx,"projection",dict(receipt_id="projection",event_projection=blocked))
+    migration=dict(receipt_id="migration",binding=dict(task_id="t",previous_plan_sha256=a,
+              next_plan_sha256=b,historical_work_sha256=content_digest([blocked]),activation_id=e["event_id"]),
+              decision="REVIEW_HISTORY_NO_CARRY_COMPLETION",producer_worker="creator",
+              reviewer_worker="reviewer",reviewer_role="A07",event_receipts={"veto":"projection"},
+              new_review_nodes={})
+    store(tmp_path,idx,"migration",migration)
+    with pytest.raises(ValueError,match="all active old blockers"):
+        activate(tmp_path,idx,new,h,j,e)
+    migration["new_review_nodes"]={"n":"n"}
+    store(tmp_path,idx,"migration",migration)
+    prefix=j.read_bytes()
+    assert activate(tmp_path,idx,new,h,j,e)["status"]=="RECORDED"
+    assert j.read_bytes().startswith(prefix)
+    view=active_segment(h,snapshot(j)[1],tmp_path,idx,auth(new,idx))
+    assert view["events"]==[]
+    assert view["retired"][0]["events"]==[blocked]
+    assert not view["retired"][0]["work_migration"]["veto_cleared"]

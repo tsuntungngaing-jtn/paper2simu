@@ -107,10 +107,8 @@ def active_segment(history,events,root,index,authority):
         view=project(plan,segment,require_bindings=True)
         if any(v["state"] not in {"OUTPUT_RECORDED","FAILED"} for v in view["dispatches"].values()):
             raise ValueError("unresolved dispatch blocks revision activation")
-        # Existing scientific/work review events require a separate historical
-        # review migration; activation must not drop blockers or completion.
-        if any(x["event"] in WORK for x in segment):
-            raise ValueError("historical work review migration required")
+        from server.historical_review_migration import migrate_work
+        migration=migrate_work(plan,new,segment,e,root=root,index=index,authority=authority)
         receipt=load_receipt(root,index,e.get("approval_receipt_id"))
         if receipt.get("event_projection")!=e or receipt.get("decision")!="APPROVE_REVISION":
             raise ValueError("revision approval scope mismatch")
@@ -139,7 +137,8 @@ def active_segment(history,events,root,index,authority):
             keys.add(key)
             carry.append(dict(item,from_plan_sha256=current,to_plan_sha256=next_sha,
                               status="CANDIDATE_NEW_REVIEW_REQUIRED"))
-        retired.append({"plan_sha256":current,"dispatch_view":view,"events":list(segment)})
+        retired.append({"plan_sha256":current,"dispatch_view":view,"events":list(segment),
+                        "work_migration":migration})
         current,plan,segment=next_sha,new,[]
         used.add(current)
         for i,n in after.items():
