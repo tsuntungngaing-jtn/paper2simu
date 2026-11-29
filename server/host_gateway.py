@@ -113,7 +113,8 @@ class HostGateway:
         with self._db() as c:
             c.execute("INSERT INTO start_intents(k,intent) VALUES(?,?)",(k,canonical(intent)))
         turn=self.client.start_turn(thread,task["prompt"])
-        accepted=getattr(self.client,"last_start_observation",None)
+        observe=getattr(self.client,"start_observation",None)
+        accepted=observe(thread,turn) if callable(observe) else None
         with self._db() as c:
             c.execute("BEGIN IMMEDIATE")
             cur=c.execute("UPDATE calls SET turn=? WHERE k=? AND thread=? AND turn IS NULL AND state='RESERVED'",(turn,k,thread))

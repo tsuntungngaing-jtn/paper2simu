@@ -23,6 +23,7 @@ class AppServer:
         self.seq=0
         self.events=[]
         self.workspaces={}
+        self.start_observations={}
         self.broken=False
         self.reader=threading.Thread(target=self._read,daemon=True)
         self.reader.start()
@@ -143,9 +144,12 @@ class AppServer:
         turn=r.get("turn",{})
         if not isinstance(turn.get("id"),str) or not turn["id"]:
             raise ValueError("actual turn ID absent")
-        self.last_start_observation={"thread_id":thread,"turn_id":turn["id"],"status":turn.get("status"),
+        self.start_observations[(thread,turn["id"])]={"thread_id":thread,"turn_id":turn["id"],"status":turn.get("status"),
                                      "input_sha256":hashlib.sha256(prompt.encode()).hexdigest()}
         return turn["id"]
+
+    def start_observation(self,thread,turn):
+        return self.start_observations.get((thread,turn))
 
     def read_turn(self,thread,turn):
         return self._read_unique_turn(thread,turn)

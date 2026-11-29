@@ -128,6 +128,22 @@ class ResearchTransaction:
         context["authority"]=gateway_authority(context["authority"],gateway)
         return self.reconcile_host_dispatch(plan,dispatch_id,host=gateway.as_host(),**context)
 
+    def gateway_lifecycle_proposal(self,plan,receipt_id,**kwargs):
+        from .round13_lifecycle import lifecycle_proposal
+        return lifecycle_proposal(self,plan,receipt_id,**kwargs)
+
+    def append_gateway_lifecycle(self,plan,event,**kwargs):
+        from .round13_lifecycle import append_lifecycle
+        return append_lifecycle(self,plan,event,**kwargs)
+
+    def complete_gateway_work(self,plan,event,**kwargs):
+        from .round13_lifecycle import complete_work
+        return complete_work(self,plan,event,**kwargs)
+
+    def append_gateway_handoff(self,plan,event,**kwargs):
+        from .round13_lifecycle import append_handoff
+        return append_handoff(self,plan,event,**kwargs)
+
     def observe(self,plan,**kwargs):
         return observe_dispatch(plan,journal=self.journal,journal_anchor=self.anchor(),**kwargs)
 

@@ -26,7 +26,7 @@ STEPS = {
     "dispatch_output": ("RUNNING", "OUTPUT_RECORDED"),
     "dispatch_failed": ("RUNNING", "FAILED"),
 }
-KINDS = set(STEPS) | {"dispatch_unknown", "handoff_adopted"}
+KINDS = set(STEPS) | {"dispatch_unknown", "dispatch_reconciled", "handoff_adopted"}
 READ_ROLES = {"A01","A02","A03","A05","A06","A07","A08","A09"}
 
 
@@ -110,7 +110,11 @@ def project(plan, events, *, require_bindings=False):
             handoffs[key]=edge
             continue
         old,new=STEPS.get(kind,(None,"OUTCOME_UNKNOWN"))
-        if kind=="dispatch_unknown":
+        if kind=="dispatch_reconciled":
+            if current is None or current["state"]!="OUTCOME_UNKNOWN" or event.get("restored_state")!=current.get("previous_state") or event["restored_state"] not in {"INTENT","DISPATCHED","CLAIMED","RUNNING"}:
+                raise ValueError("reconcile must restore exact prior state")
+            new=event["restored_state"]
+        elif kind=="dispatch_unknown":
             if current is None or current["state"] not in {"INTENT","DISPATCHED","CLAIMED","RUNNING"}:
                 raise ValueError("no unresolved dispatch")
         elif old is None:
@@ -130,6 +134,8 @@ def project(plan, events, *, require_bindings=False):
             if not all(isinstance(k,str) and isinstance(v,str) and len(v)==64 and all(c in "0123456789abcdef" for c in v) for k,v in artifacts.items()):
                 raise ValueError("invalid artifact digest")
         active[node["id"]]={"state":new,"identity":(dispatch,worker,thread),"artifacts":artifacts}
+        if kind=="dispatch_unknown":
+            active[node["id"]]["previous_state"]=current["state"]
     return {"dispatches":active,"handoffs":handoffs,"native_execution_authorized":False,
             "host_authenticity_verified":False}
 
@@ -356,6 +362,11 @@ def _validate_dispatch(plan,all_events,event,root,approved_index,authenticate,
 
 
 def _verify_artifacts(event,root,approved_index,authority,authenticate=None):
+    if event["event"]=="dispatch_reconciled":
+        proof=load_receipt(root,approved_index,event.get("provider_receipt_id"))
+        if proof.get("actual_identity")!=event.get("actual_identity") or proof.get("host_binding",{}).get("dispatch_id")!=event.get("dispatch_id") or proof.get("provider_observation",{}).get("status") not in {"completed","failed","interrupted"}:
+            raise ValueError("terminal original reconciliation receipt required")
+        require_verified(authority,"round13_unknown_reconciliation",{"event":event,"provider_receipt":proof})
     if event["event"]=="dispatch_output":
         for ident,digest in event.get("artifacts",{}).items():
             if _digest(load_retained_bytes(root,approved_index,ident))!=digest:
