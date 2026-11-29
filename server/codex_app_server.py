@@ -143,6 +143,8 @@ class AppServer:
         turn=r.get("turn",{})
         if not isinstance(turn.get("id"),str) or not turn["id"]:
             raise ValueError("actual turn ID absent")
+        self.last_start_observation={"thread_id":thread,"turn_id":turn["id"],"status":turn.get("status"),
+                                     "input_sha256":hashlib.sha256(prompt.encode()).hexdigest()}
         return turn["id"]
 
     def read_turn(self,thread,turn):

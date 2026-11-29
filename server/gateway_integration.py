@@ -50,10 +50,14 @@ def open_isolated_gateway(config,*,enrollment,roster,authority,environment,recei
                      "process_birth_id":config.get("process_birth_id"),"provider_instance":enrollment.get("provider_instance")}
         require_verified(authority,"round12_actual_app_server_instance",{
             "configuration_sha256":content_digest(config),**observation,"enrollment_sha256":content_digest(enrollment)})
-        verify_isolation(config,enrollment,observation=observation,root=evidence_root,index=evidence_index,
+        if not isinstance(observation["process_birth_id"],str) or not observation["process_birth_id"]:
+            raise ValueError("independently observed process birth identity required")
+        result=verify_isolation(config,enrollment,observation=observation,root=evidence_root,index=evidence_index,
                          authority=authority,approval_id=isolation_approval_id)
+        admission={"result":result,"observation":observation,"approval_id":isolation_approval_id,
+                   "index_sha256":content_digest(evidence_index),"configuration_sha256":content_digest(config)}
         return HostGateway(paths["gateway_db"],enrollment=enrollment,roster=roster,
-                           authority=authority,client=client,cwd=paths["workspace"],receipt_key=receipt_key)
+                           authority=authority,client=client,cwd=paths["workspace"],receipt_key=receipt_key,isolation_admission=admission)
     except Exception:
         client.close()
         raise
