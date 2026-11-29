@@ -78,6 +78,44 @@ class ResearchTransaction:
         from server.round10_workflow import dispatch_once
         return dispatch_once(self,plan,event,host=host,append_context=kwargs)
 
+    def reconcile_host_dispatch(self,plan,dispatch_id,*,host,root,index,authority,history=None):
+        from .host_enrollment import authorize,validate_reply,request_binding,EnrolledHost
+        from .readonly_dispatch import _read,verify_historical_dispatch
+        from .dynamic_evidence import stage
+        # Revalidate the actual current checkpoint, plan and every historical dispatch.
+        view=self.candidates(plan,root=root,index=index,authority=authority,history=history)
+        anchor=self.anchor()
+        raw,events=_read(self.journal)
+        require_anchor(anchor,task_id=plan["task_id"],
+                       genesis_sha256=history.initial_plan_sha256 if history else content_digest(plan),
+                       raw=raw,events=events,identity=_file_identity(self.journal.stat()),authority=authority)
+        if anchor.journal_sha256!=view["journal_sha256"]:
+            raise ValueError("journal changed during reconciliation")
+        segment=active_segment(history,events,root,index,authority)["events"] if history else events
+        matches=[e for e in segment if e.get("event")=="dispatch_intent" and e.get("dispatch_id")==dispatch_id]
+        if len(matches)!=1 or not isinstance(host,EnrolledHost):
+            return {"status":"BLOCKED_ORIGINAL_LOOKUP","native_execution_authorized":False}
+        event=matches[0]
+        verify_historical_dispatch(plan,event,root,index,authority)
+        node=next(n for n in plan["work_nodes"] if n["id"]==event["node_id"])
+        state=project(plan,segment,require_bindings=True)["dispatches"].get(node["id"])
+        if state is None or state["state"] not in {"INTENT","DISPATCHED","CLAIMED","RUNNING","OUTCOME_UNKNOWN"}:
+            return {"status":"NO_UNRESOLVED_DISPATCH","native_execution_authorized":False}
+        binding=request_binding(event,node,host)
+        authorize(host,binding,authority,lookup=True)
+        try:
+            raw_reply=host.lookup_original(dict(binding))
+            reply=validate_reply(host,binding,raw_reply,authority)
+            if self.anchor()!=anchor or self.journal.read_bytes()!=raw:
+                raise ValueError("journal changed during original lookup")
+            if reply["receipt_id"] in index:
+                return {"status":"ORIGINAL_RECEIPT_ALREADY_INDEXED","receipt_id":reply["receipt_id"],"native_execution_authorized":False}
+            delta=stage(root,reply["receipt_id"],raw_reply)
+        except Exception:
+            return {"status":"OUTCOME_UNKNOWN","native_execution_authorized":False}
+        return {"status":"ORIGINAL_REPLY_REVIEW_REQUIRED","staged_delta":delta,
+                "actual_identity":reply["actual_identity"],"native_execution_authorized":False}
+
     def observe(self,plan,**kwargs):
         return observe_dispatch(plan,journal=self.journal,journal_anchor=self.anchor(),**kwargs)
 

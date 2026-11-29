@@ -13,6 +13,21 @@ def authority(plan=None, index=None):
     return ReviewAuthority(content_digest(plan or {}), content_digest(index or {}),
                            lambda kind, payload: True)
 
+def fixture_host(invoke,lookup=lambda binding: None):
+    from server.host_enrollment import EnrolledHost
+    import time
+    e=dict(host_id="fixture",provider_id="provider",provider_instance="instance",
+           deployment_receipt_id="deployment",acl_receipt_id="acl",roles=["A01"],
+           native_writes=False,provider_acl="READ_ONLY_ENFORCED",expires_at=time.time()+3600)
+    def wrap(binding):
+        value=invoke(binding)
+        r=json.loads(value)
+        r.update(actual_identity=dict(provider_id="provider",provider_instance="instance",
+                 worker_id="real-worker",thread_id="real-thread",call_id=r["call_id"]),
+                 enrollment_sha256=content_digest(e))
+        return json.dumps(r).encode()
+    return EnrolledHost(e,wrap,lookup)
+
 class Round10(unittest.TestCase):
     def test_routes_never_claim_native_validation(self):
         rt=SimpleNamespace(runtime_id="test", isolated_enabled=False, executor_id=None)
@@ -36,7 +51,7 @@ class Round10(unittest.TestCase):
         order=[]
         tx=Mock()
         tx.append.side_effect=lambda *a,**k: (order.append("intent") or {"status":"RECORDED"})
-        host=SimpleNamespace(host_id="enrolled",invoke_readonly=lambda b: (
+        host=fixture_host(lambda b: (
             order.append("host") or json.dumps({"host_binding":b,"call_id":"call",
                                                "receipt_id":"reply"}).encode()))
         self.assertEqual(w.dispatch_once(tx,plan,e,host=host,append_context=ctx)["status"],
@@ -50,9 +65,10 @@ class Round10(unittest.TestCase):
                          "RECONCILE_ORIGINAL_INTENT")
         self.assertEqual(order,["intent","host"])
         tx.append.return_value={"status":"RECORDED"}
-        host.invoke_readonly=Mock(side_effect=OSError("lost reply"))
+        lost=Mock(side_effect=OSError("lost reply"))
+        host=fixture_host(lost)
         self.assertEqual(w.dispatch_once(tx,plan,e,host=host,append_context=ctx)["status"],"OUTCOME_UNKNOWN")
-        self.assertEqual(host.invoke_readonly.call_count,1)
+        self.assertEqual(lost.call_count,1)
         plan["work_nodes"][0]["owner_role"]="A04"
         ctx["authority"]=authority(plan,{})
         with self.assertRaises(ValueError):

@@ -97,12 +97,12 @@ def test_integrated_checkpoint_append_and_truncation(tmp_path):
     assert tx.candidates(p,root=tmp_path,index=idx,authority=auth)["candidates"]==["n"]
     kw=dict(root=tmp_path,approved_index=idx,authenticate=lambda e,r:True,
             ready_check=lambda p,es,n:True,authority=auth)
-    from types import SimpleNamespace
+    from test_round10 import fixture_host
     calls=[]
     def invoke(binding):
         calls.append(binding)
         return json.dumps({"host_binding":binding,"call_id":"call-1","receipt_id":"host-reply"}).encode()
-    host=SimpleNamespace(host_id="fixture",invoke_readonly=invoke)
+    host=fixture_host(invoke)
     result=tx.dispatch_readonly(p,e,host=host,**kw)
     assert result["status"]=="HOST_REPLY_REQUIRES_STAGING_AND_REVIEW"
     assert "host-reply" in result["staged_delta"] and len(calls)==1

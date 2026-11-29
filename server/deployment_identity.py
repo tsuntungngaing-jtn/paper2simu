@@ -68,3 +68,29 @@ def verify_live(manifest, root, observed_commit, observation, *, authority):
     require_verified(authority, "round10_live_runtime_observation", observation)
     return {"status": "APPROVED_LIVE_BINDING_MATCH", "native_execution_authorized": False,
             "native_validation": "NOT_RUN"}
+
+
+def verify_isolated_candidate(manifest,root,observed_commit,observation,*,authority,now=None):
+    """A candidate instance may not stand in for the production process.
+    The operator supplies an independent actual process and endpoint observation.
+    No candidate is launched by this read-only function.
+    """
+    import time
+    import math
+    from .review_authority import require_verified
+    r=verify_live(manifest,root,observed_commit,observation,authority=authority)
+    if r["status"]!="APPROVED_LIVE_BINDING_MATCH":
+        return r
+    expected=manifest.get("isolated_candidate")
+    actual=observation.get("isolated_candidate")
+    keys=("host_id","process_birth_id","endpoint_id","profile_id","workspace_id","production_runtime_id")
+    if not isinstance(expected,dict) or not isinstance(actual,dict) or any(not isinstance(expected.get(k),str) or not expected[k].strip() for k in keys) or actual!=expected:
+        raise ValueError("complete isolated candidate process binding required")
+    if observation["runtime_id"]==actual["production_runtime_id"] or actual.get("production_access") is not False:
+        raise ValueError("candidate overlaps production")
+    stamp=observation.get("observed_at_unix")
+    now=time.time() if now is None else now
+    if type(stamp) not in (float,int) or not math.isfinite(stamp) or not 0<=now-stamp<=60:
+        raise ValueError("stale candidate observation")
+    require_verified(authority,"round11_isolated_candidate",{"manifest":manifest,"observation":observation})
+    return {"status":"ISOLATED_CANDIDATE_IDENTITY_MATCH","native_execution_authorized":False,"native_validation":"NOT_RUN"}

@@ -6,6 +6,7 @@ Never calls a native solver, changes permissions or releases resource claims.
 import math
 import json
 from .dynamic_evidence import stage
+from .host_enrollment import EnrolledHost, authorize, validate_reply, request_binding
 from .review_authority import require_authority, require_verified, content_digest
 from .artifact_dependencies import evaluate_carry
 from .trace_evidence import replay_consumption
@@ -32,21 +33,17 @@ def dispatch_once(transaction, plan, event, *, host, append_context):
         raise ValueError("only approved read-only specialist intent may dispatch")
     if host is None:
         return {"status": "BLOCKED_HOST_ADAPTER", "native_execution_authorized": False}
-    if not callable(getattr(host, "invoke_readonly", None)):
-        raise ValueError("enrolled host invocation interface required")
-    binding = {k: event[k] for k in ("task_id", "node_id", "revision_binding",
-               "resource_domain", "dispatch_id", "worker_id", "thread_id",
-               "plan_sha256", "role", "operation_id")}
-    binding["scope"] = node["operation_scope"]
-    binding["host_id"] = getattr(host, "host_id", None)
-    if not isinstance(binding["host_id"], str) or not binding["host_id"].strip():
-        raise ValueError("actual enrolled host ID required")
+    if not isinstance(host,EnrolledHost):
+        return {"status":"BLOCKED_HOST_ENROLLMENT","native_execution_authorized":False}
+    binding=request_binding(event,node,host)
+    authorize(host,binding,authority)
     require_verified(authority, "round10_host_dispatch_permission", binding)
     result = transaction.append(plan, event, **append_context)
     if result["status"] != "RECORDED":
         return {"status": "RECONCILE_ORIGINAL_INTENT", "native_execution_authorized": False}
     # Do not replay even if a host raises before returning a receipt.
     try:
+        authorize(host,binding,authority)
         require_verified(authority, "round10_host_dispatch_permission", binding)
         reply = host.invoke_readonly(dict(binding))
     except Exception:
@@ -56,10 +53,7 @@ def dispatch_once(transaction, plan, event, *, host, append_context):
         return {"status": "OUTCOME_UNKNOWN", "dispatch_id": binding["dispatch_id"],
                 "native_execution_authorized": False}
     try:
-        receipt = json.loads(reply)
-        if (not isinstance(receipt, dict) or receipt.get("host_binding") != binding
-                or not isinstance(receipt.get("call_id"), str) or not receipt["call_id"].strip()):
-            raise ValueError("unbound host reply")
+        receipt = validate_reply(host,binding,reply,authority)
         require_verified(authority, "round10_actual_host_reply", receipt)
         delta = stage(append_context["root"], receipt["receipt_id"], reply)
         if set(delta) & set(index):
@@ -69,7 +63,7 @@ def dispatch_once(transaction, plan, event, *, host, append_context):
                 "native_execution_authorized": False}
     return {"status": "HOST_REPLY_REQUIRES_STAGING_AND_REVIEW",
             "dispatch_id": binding["dispatch_id"], "call_id": receipt["call_id"],
-            "staged_delta": delta, "completion_verified": False,
+            "actual_identity": receipt["actual_identity"], "staged_delta": delta, "completion_verified": False,
             "native_execution_authorized": False}
 
 
