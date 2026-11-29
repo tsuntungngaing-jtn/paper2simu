@@ -119,6 +119,10 @@ class ResearchTransaction:
     def observe(self,plan,**kwargs):
         return observe_dispatch(plan,journal=self.journal,journal_anchor=self.anchor(),**kwargs)
 
+    def verified_cross_thread_consumption(self,plan,**kwargs):
+        from .round11_assurance import cross_thread_consumption
+        return cross_thread_consumption(self,plan,**kwargs)
+
     def recovery_candidate(self,**kwargs):
         return reconcile_owner(self.journal,**kwargs)
 

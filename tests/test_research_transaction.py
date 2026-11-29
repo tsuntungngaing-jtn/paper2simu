@@ -87,6 +87,13 @@ def test_integrated_checkpoint_append_and_truncation(tmp_path):
            resource_domain="local",role="A01",worker_id="w",thread_id="th",
            dispatch_id="d",receipt_id="receipt",grant_id="grant",operation_id="op",
            plan_sha256=content_digest(p),action="read_only")
+    from test_round10 import fixture_host
+    calls=[]
+    def invoke(binding):
+        calls.append(binding)
+        return json.dumps({"host_binding":binding,"call_id":"call-1","receipt_id":"host-reply"}).encode()
+    host=fixture_host(invoke)
+    e.update(host_id=host.host_id,host_enrollment_sha256=content_digest(host.enrollment))
     put("receipt",{"event_projection":e})
     binding={k:e[k] for k in ("event","event_id","task_id","node_id","revision_binding",
               "resource_domain","role","worker_id","thread_id","dispatch_id","plan_sha256","action","operation_id")}
@@ -97,12 +104,6 @@ def test_integrated_checkpoint_append_and_truncation(tmp_path):
     assert tx.candidates(p,root=tmp_path,index=idx,authority=auth)["candidates"]==["n"]
     kw=dict(root=tmp_path,approved_index=idx,authenticate=lambda e,r:True,
             ready_check=lambda p,es,n:True,authority=auth)
-    from test_round10 import fixture_host
-    calls=[]
-    def invoke(binding):
-        calls.append(binding)
-        return json.dumps({"host_binding":binding,"call_id":"call-1","receipt_id":"host-reply"}).encode()
-    host=fixture_host(invoke)
     result=tx.dispatch_readonly(p,e,host=host,**kw)
     assert result["status"]=="HOST_REPLY_REQUIRES_STAGING_AND_REVIEW"
     assert "host-reply" in result["staged_delta"] and len(calls)==1

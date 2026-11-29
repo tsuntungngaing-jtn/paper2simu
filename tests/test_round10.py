@@ -54,6 +54,7 @@ class Round10(unittest.TestCase):
         host=fixture_host(lambda b: (
             order.append("host") or json.dumps({"host_binding":b,"call_id":"call",
                                                "receipt_id":"reply"}).encode()))
+        e.update(host_id=host.host_id,host_enrollment_sha256=content_digest(host.enrollment))
         self.assertEqual(w.dispatch_once(tx,plan,e,host=host,append_context=ctx)["status"],
                          "HOST_REPLY_REQUIRES_STAGING_AND_REVIEW")
         self.assertEqual(order,["intent","host"])
@@ -67,6 +68,7 @@ class Round10(unittest.TestCase):
         tx.append.return_value={"status":"RECORDED"}
         lost=Mock(side_effect=OSError("lost reply"))
         host=fixture_host(lost)
+        e.update(host_id=host.host_id,host_enrollment_sha256=content_digest(host.enrollment))
         self.assertEqual(w.dispatch_once(tx,plan,e,host=host,append_context=ctx)["status"],"OUTCOME_UNKNOWN")
         self.assertEqual(lost.call_count,1)
         plan["work_nodes"][0]["owner_role"]="A04"

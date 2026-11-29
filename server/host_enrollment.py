@@ -71,6 +71,9 @@ def request_binding(event,node,host):
                             "dispatch_id","worker_id","thread_id","plan_sha256","role","operation_id")}
     b["scope"]=node["operation_scope"]
     b["host_id"]=host.host_id
+    if event.get("host_id")!=host.host_id or event.get("host_enrollment_sha256")!=content_digest(host.enrollment):
+        raise ValueError("intent not bound to original host enrollment")
+    b["host_enrollment_sha256"]=event["host_enrollment_sha256"]
     # Preallocated worker/thread are logical reservation IDs only.
     b["idempotency_key"]=content_digest({k:b[k] for k in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
     return b

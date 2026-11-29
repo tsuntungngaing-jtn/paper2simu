@@ -160,3 +160,7 @@ See [Round 9 integration contract](../docs/research-transaction-v064-dev.md). Us
 ## Round 10 integration candidate (v0.6.4-dev)
 
 For scheduled execution and optimization reproduction, read [Round 10 integration](../docs/round10-integration.md). Use the existing checkpoint-backed journal and independent authority. Shared and isolated capability observations are separate; preflight does not authorize native work. Use the enrolled host bridge only for actual read-only specialist dispatch; never infer deployment, worker execution, cross-host transfer, or consumption from offline fixtures. Additional optimization checks require a frozen approved contract; preserve existing QoI thresholds and case clock.
+
+## Round 11: capability, host and result evidence
+
+Read [Round 11 integration](../docs/round11-integration.md). All COMSOL and Fluent releases are discovered and checked by actual method capability, not a release whitelist. No production or native authority follows from method evidence, host enrollment, isolated candidate identity, historical migration, TRACE or fencing observation. Preserve the strict original QoI threshold and immutable 4-hour case clock. Optimization acceptance now requires retained native lineage and frozen extraction windows.
