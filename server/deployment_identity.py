@@ -10,7 +10,7 @@ HEX = re.compile(r"[0-9a-f]{64}\Z")
 def verify(manifest, root, observed_commit):
     """Never grants execution. Expected inventory must be independently approved."""
     root = Path(root).resolve(strict=True)
-    if manifest.get("display_version") != "0.6.3":
+    if manifest.get("display_version") not in {"0.6.3", "0.6.4-dev"}:
         raise ValueError("wrong version")
     expected = manifest.get("commit")
     if not isinstance(expected,str) or not re.fullmatch(r"[0-9a-f]{40}", expected):

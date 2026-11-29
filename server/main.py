@@ -232,7 +232,10 @@ def create_server(runtime: Runtime | None = None, host="127.0.0.1", port=8765, p
     @mcp.tool()
     async def comsol_execution_capabilities() -> dict[str, Any]:
         """Read the running COMSOL connector fingerprint and scope of job control without using Java."""
-        return {**runtime.runtime_info(), 'capabilities': runtime.execution_capabilities()}
+        from .round10_native import isolated_capabilities
+        return {**runtime.runtime_info(), 'capabilities': runtime.execution_capabilities(),
+                'execution_routes': {'mphserver': runtime.execution_capabilities(),
+                                     'isolated_batch': isolated_capabilities(runtime)}}
 
     from .scientific_gates import evaluate
     @mcp.tool()
