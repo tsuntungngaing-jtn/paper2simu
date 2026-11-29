@@ -39,3 +39,32 @@ def verify(manifest, root, observed_commit):
                 mismatches.append({"group":group,"path":name})
     return {"status":"MISMATCH" if mismatches else "DECLARED_FILES_MATCH",
             "mismatches":mismatches,"native_execution_authorized":False}
+
+
+def verify_live(manifest, root, observed_commit, observation, *, authority):
+    """Match the current release, exact installed inventory and authenticated
+    running-process observation. This remains a read-only evidence gate.
+    """
+    from . import __version__
+    from .review_authority import require_verified
+    expected = manifest.get("live_runtime")
+    keys = ("runtime_id", "runtime_source_sha256", "paper2simu_version",
+            "provider", "transport", "solver_build", "execution_contract",
+            "role_bundle_sha256", "skill_sha256")
+    if (manifest.get("display_version") != "0.6.4-dev"
+            or not isinstance(expected, dict)
+            or any(not isinstance(expected.get(k), str) or not expected[k].strip() for k in keys)
+            or expected["paper2simu_version"] != __version__):
+        raise ValueError("current deployment and complete independently approved live binding required")
+    for k in ("runtime_source_sha256", "role_bundle_sha256", "skill_sha256"):
+        if not HEX.fullmatch(expected[k]):
+            raise ValueError("invalid live digest")
+    require_verified(authority, "round10_deployment_manifest", manifest)
+    disk = verify(manifest, root, observed_commit)
+    if disk["status"] != "DECLARED_FILES_MATCH":
+        return disk
+    if not isinstance(observation, dict) or any(observation.get(k) != expected[k] for k in keys):
+        return {"status": "LIVE_RUNTIME_MISMATCH", "native_execution_authorized": False}
+    require_verified(authority, "round10_live_runtime_observation", observation)
+    return {"status": "APPROVED_LIVE_BINDING_MATCH", "native_execution_authorized": False,
+            "native_validation": "NOT_RUN"}

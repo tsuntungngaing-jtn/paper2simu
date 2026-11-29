@@ -97,7 +97,18 @@ def test_integrated_checkpoint_append_and_truncation(tmp_path):
     assert tx.candidates(p,root=tmp_path,index=idx,authority=auth)["candidates"]==["n"]
     kw=dict(root=tmp_path,approved_index=idx,authenticate=lambda e,r:True,
             ready_check=lambda p,es,n:True,authority=auth)
-    assert tx.append(p,e,**kw)["status"]=="RECORDED"
+    from types import SimpleNamespace
+    calls=[]
+    def invoke(binding):
+        calls.append(binding)
+        return json.dumps({"host_binding":binding,"call_id":"call-1","receipt_id":"host-reply"}).encode()
+    host=SimpleNamespace(host_id="fixture",invoke_readonly=invoke)
+    result=tx.dispatch_readonly(p,e,host=host,**kw)
+    assert result["status"]=="HOST_REPLY_REQUIRES_STAGING_AND_REVIEW"
+    assert "host-reply" in result["staged_delta"] and len(calls)==1
+    assert not result["completion_verified"]
+    again=tx.dispatch_readonly(p,e,host=host,**kw)
+    assert again["status"]=="RECONCILE_ORIGINAL_INTENT" and len(calls)==1
     assert tx.anchor().sequence==1
     assert tx.anchor().journal_sha256==hashlib.sha256(j.read_bytes()).hexdigest()
     assert tx.candidates(p,root=tmp_path,index=idx,authority=auth)["candidates"]==[]

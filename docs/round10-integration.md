@@ -10,9 +10,16 @@ case deadline remain unchanged.
   are not interchangeable without installed-version evidence. MCP
   capabilities report shared mode and isolated preflight separately.
   Platform preflight is not license, stop, or native verification.
+  deployment_identity.verify_live additionally compares an independently
+  approved actual runtime/role/skill fingerprint to a verified observation;
+  disk matches alone never count as loaded identity.
 - R10-03: round10_workflow.dispatch_once invokes an externally enrolled
   read-only host callable only after the existing checkpoint-backed journal
   records a verified intent. Lost replies retain intent; no automatic retry.
+  ResearchTransaction.dispatch_readonly is the opt-in entry point. Returned
+  host bytes must carry the exact binding and call ID and pass the trusted
+  verifier before immutable staging. Approval of the additive index delta
+  and a newly pinned authority are still required before ack or output.
   The host must implement real ACL, stable idempotency, actual worker identity
   and independently authenticated receipts. Actual Codex binding remains open.
 - R10-04: evaluate the existing reviewed dependency manifest and map invalidated

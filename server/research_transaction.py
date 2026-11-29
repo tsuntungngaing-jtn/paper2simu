@@ -74,6 +74,10 @@ class ResearchTransaction:
         return {"candidates":eligible[:max(0,3-running)],"status":"PROPOSED_ONLY",
                 "journal_sha256":anchor.journal_sha256,"native_execution_authorized":False}
 
+    def dispatch_readonly(self,plan,event,*,host=None,**kwargs):
+        from server.round10_workflow import dispatch_once
+        return dispatch_once(self,plan,event,host=host,append_context=kwargs)
+
     def observe(self,plan,**kwargs):
         return observe_dispatch(plan,journal=self.journal,journal_anchor=self.anchor(),**kwargs)
 
@@ -88,9 +92,8 @@ def host_dispatch_candidate(transaction,plan,event,*,host=None,**kwargs):
         raise ValueError("dispatch intent required")
     if host is None:
         return {"status":"BLOCKED_HOST_ADAPTER","native_execution_authorized":False}
-    # Host implementations must separately enforce actual admission and
-    # checkpoint-linked intent/ack reconciliation. Never call an unknown API.
-    return {"status":"HOST_ADAPTER_ENROLLMENT_REQUIRED","native_execution_authorized":False}
+    # Actual host enrollment and authority are supplied by trusted calling code.
+    return transaction.dispatch_readonly(plan,event,host=host,**kwargs)
 
 
 def cross_host_admission(*,local_domain,requested_domain,authority,binding):

@@ -1,5 +1,7 @@
 """Synthetic fault injection only; no native solver or actual Codex calls."""
 import unittest
+import json
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from server import round10_native as native
@@ -28,14 +30,20 @@ class Round10(unittest.TestCase):
         e=dict(event="dispatch_intent",task_id="task",node_id="read",revision_binding="r1",
                resource_domain="local",dispatch_id="d",worker_id="w",thread_id="t",
                plan_sha256=content_digest(plan),role="A01",operation_id="op")
-        ctx={"authority":authority(plan,{}),"approved_index":{}}
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        ctx={"authority":authority(plan,{}),"approved_index":{},"root":temp.name}
         order=[]
         tx=Mock()
         tx.append.side_effect=lambda *a,**k: (order.append("intent") or {"status":"RECORDED"})
-        host=SimpleNamespace(host_id="enrolled",invoke_readonly=lambda b: (order.append("host") or b'{}'))
+        host=SimpleNamespace(host_id="enrolled",invoke_readonly=lambda b: (
+            order.append("host") or json.dumps({"host_binding":b,"call_id":"call",
+                                               "receipt_id":"reply"}).encode()))
         self.assertEqual(w.dispatch_once(tx,plan,e,host=host,append_context=ctx)["status"],
                          "HOST_REPLY_REQUIRES_STAGING_AND_REVIEW")
         self.assertEqual(order,["intent","host"])
+        from pathlib import Path
+        self.assertEqual(len(list(Path(temp.name).glob("staged-*.json"))),1)
         tx.append.side_effect=None
         tx.append.return_value={"status":"ALREADY_RECORDED"}
         self.assertEqual(w.dispatch_once(tx,plan,e,host=host,append_context=ctx)["status"],

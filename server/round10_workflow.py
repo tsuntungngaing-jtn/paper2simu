@@ -4,6 +4,8 @@ No provider is invented. Callbacks are enrolled by a trusted host, not a model.
 Never calls a native solver, changes permissions or releases resource claims.
 """
 import math
+import json
+from .dynamic_evidence import stage
 from .review_authority import require_authority, require_verified, content_digest
 from .artifact_dependencies import evaluate_carry
 from .trace_evidence import replay_consumption
@@ -53,8 +55,21 @@ def dispatch_once(transaction, plan, event, *, host, append_context):
     if not isinstance(reply, bytes) or not reply:
         return {"status": "OUTCOME_UNKNOWN", "dispatch_id": binding["dispatch_id"],
                 "native_execution_authorized": False}
+    try:
+        receipt = json.loads(reply)
+        if (not isinstance(receipt, dict) or receipt.get("host_binding") != binding
+                or not isinstance(receipt.get("call_id"), str) or not receipt["call_id"].strip()):
+            raise ValueError("unbound host reply")
+        require_verified(authority, "round10_actual_host_reply", receipt)
+        delta = stage(append_context["root"], receipt["receipt_id"], reply)
+        if set(delta) & set(index):
+            raise ValueError("reply receipt identity already approved")
+    except Exception:
+        return {"status": "OUTCOME_UNKNOWN", "dispatch_id": binding["dispatch_id"],
+                "native_execution_authorized": False}
     return {"status": "HOST_REPLY_REQUIRES_STAGING_AND_REVIEW",
-            "dispatch_id": binding["dispatch_id"], "raw_receipt": reply,
+            "dispatch_id": binding["dispatch_id"], "call_id": receipt["call_id"],
+            "staged_delta": delta, "completion_verified": False,
             "native_execution_authorized": False}
 
 
