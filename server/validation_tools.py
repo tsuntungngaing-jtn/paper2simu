@@ -1,6 +1,6 @@
 """Typed MCP facade; Java work remains serialized by the existing runtime."""
 from .contracts import validate_document
-from .compatibility import geometry_version_policy, load_pinned_evidence
+from .method_evidence import live_method_policy
 from .geometry_validation import accept_geometry, validate_selection, bind_selection
 from .geometry_workflows import perturb, import_cad
 
@@ -19,8 +19,7 @@ def register_validation_tools(mcp, runtime):
                            provider_build=runtime.runtime_source_sha256,
                            execution_mode="mphserver",
                            installation_root=str(runtime.installation_root()))
-            policy = geometry_version_policy(version,function.__name__,binding=binding,
-                                             evidence=load_pinned_evidence())
+            policy = live_method_policy(binding,function.__name__)
             if policy['status'] != 'PASS':
                 return {'success':False, **policy}
             if function is import_cad:

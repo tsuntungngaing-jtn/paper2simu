@@ -94,3 +94,24 @@ def verify_isolated_candidate(manifest,root,observed_commit,observation,*,author
         raise ValueError("stale candidate observation")
     require_verified(authority,"round11_isolated_candidate",{"manifest":manifest,"observation":observation})
     return {"status":"ISOLATED_CANDIDATE_IDENTITY_MATCH","native_execution_authorized":False,"native_validation":"NOT_RUN"}
+
+
+def verify_candidate_approval(manifest,root,observed_commit,observation,*,authority,evidence_root,index,approval_id,now=None):
+    """An actual candidate match and an independent retained approval are distinct."""
+    from .review_authority import content_digest,require_verified
+    from .receipt_evidence import load_receipt
+    r=verify_isolated_candidate(manifest,root,observed_commit,observation,authority=authority,now=now)
+    if r["status"]!="ISOLATED_CANDIDATE_IDENTITY_MATCH":
+        return r
+    if authority.index_sha256!=content_digest(index):
+        raise ValueError("candidate approval index not pinned")
+    approval=load_receipt(evidence_root,index,approval_id)
+    expected={"manifest_sha256":content_digest(manifest),"observation_sha256":content_digest(observation),
+              "commit":observed_commit,"runtime_id":observation["runtime_id"]}
+    producer,reviewer=approval.get("producer_worker"),approval.get("reviewer_worker")
+    if (approval.get("binding")!=expected or approval.get("decision")!="APPROVE_ISOLATED_CANDIDATE"
+            or not all(isinstance(v,str) and v.strip() for v in (producer,reviewer))
+            or producer==reviewer or approval.get("reviewer_role") not in {"A05","A07"}):
+        raise ValueError("independent candidate approval required")
+    require_verified(authority,"round12_candidate_approval",approval)
+    return {"status":"INDEPENDENT_CANDIDATE_APPROVAL_VERIFIED","native_execution_authorized":False,"native_validation":"NOT_RUN"}
