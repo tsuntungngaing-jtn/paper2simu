@@ -193,6 +193,8 @@ class Runtime:
         }
 
     def _submission_request_error(self, operation_id, require_hard_deadline):
+        if getattr(self, 'require_a04_gate', False):
+            return shared_guard.blocked('A04_SCOPED_ENDPOINT_REQUIRED')
         if self.tool_role != 'operator':
             return shared_guard.blocked('ROLE_FORBIDDEN')
         if operation_id is not None and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", operation_id):

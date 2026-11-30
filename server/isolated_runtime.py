@@ -125,6 +125,8 @@ def record_failure(output_root, row, observation):
 def submit(runtime, input_file, study_tag, operation_id, deadline_at_unix, case_id, verification, cores=4):
     row = None
     try:
+        if getattr(runtime, 'require_a04_gate', False):
+            raise ValueError('A04_SCOPED_ENDPOINT_REQUIRED')
         if runtime.tool_role != 'operator':
             raise ValueError('ROLE_FORBIDDEN')
         c = shared_guard.coordinator(runtime, required=True)

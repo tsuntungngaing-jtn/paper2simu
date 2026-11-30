@@ -26,6 +26,7 @@ def configure(runtime):
     runtime.isolated_enabled = os.getenv('PAPER2SIMU_ALLOW_ISOLATED') == '1'
     runtime.reconciliation_trust = os.getenv('PAPER2SIMU_RECONCILIATION_TRUST')
     runtime.legacy_isolated_migration = os.getenv('PAPER2SIMU_LEGACY_ISOLATED_MIGRATION') == '1'
+    runtime.require_a04_gate = os.getenv('PAPER2SIMU_REQUIRE_A04_GATE') == '1'
     runtime._native_context = threading.local()
 
 
@@ -156,6 +157,8 @@ def legacy_receipts(runtime, c, roots):
 
 
 def reserve(runtime, operation_id, request, kind):
+    if getattr(runtime, 'require_a04_gate', False):
+        raise CoordinationError('A04_SCOPED_ENDPOINT_REQUIRED')
     if runtime.tool_role != 'operator':
         raise CoordinationError('ROLE_FORBIDDEN')
     c = coordinator(runtime, enroll=True)
@@ -174,6 +177,8 @@ def reserve(runtime, operation_id, request, kind):
 
 def invoke(runtime, function, *args, claim=None, **kwargs):
     """Reentrant only on the thread currently executing this owned native call."""
+    if getattr(runtime, 'require_a04_gate', False):
+        return blocked('A04_SCOPED_ENDPOINT_REQUIRED')
     if runtime.tool_role != 'operator':
         return blocked('ROLE_FORBIDDEN')
     context = runtime._native_context
