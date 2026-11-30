@@ -214,7 +214,7 @@ class Runtime:
         return await loop.run_in_executor(self.executor,
             functools.partial(shared_guard.invoke, self, function, *args, **kwargs))
 
-    def _submission_budget(self, active: int, coordinated_jobs=None, receipts=None) -> dict:
+    def _submission_budget(self, active: int, coordinated_jobs=None, receipts=None, legacy_receipts=None) -> dict:
         # Call with self.lock held so status and admission use a consistent job count.
         limits = {}
         invalid = []
@@ -236,18 +236,20 @@ class Runtime:
                 invalid.append(variable)
 
         total = len(self.jobs) + len(self.journal_errors)
-        if self.coordination_path or self.resource_id or self.reconciliation_trust:
+        if self.coordination_path or self.resource_id or self.reconciliation_trust or getattr(self, 'legacy_isolated_migration', False):
             try:
                 if coordinated_jobs is None:
                     c = shared_guard.coordinator(self, required=True)
                     with c.history_snapshot() as (roots, rows):
                         receipts = shared_guard.history_receipts(self, c, roots)
+                        legacy_receipts = shared_guard.legacy_receipts(self, c, roots)
                 else:
                     rows = coordinated_jobs
                 if receipts:
                     local_paths = {self.output_root / 'job-manifests' / (jid + '.json') for jid in self.jobs}
                     total += len(receipts.keys() - local_paths)
-                rows = [r for r in rows if r['kind'] in {'shared_job', 'isolated'}]
+                total += len(legacy_receipts or {})
+                rows = [r for r in rows if r['kind'] in {'shared_job', 'isolated', 'native_solve'}]
                 represented = {j.get('coordination_job_id') for j in self.jobs.values()}
                 total += sum(r['job_id'] not in represented for r in rows)
                 active = max(active, sum(not r['released'] for r in rows))

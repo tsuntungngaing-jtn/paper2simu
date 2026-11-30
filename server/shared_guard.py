@@ -25,11 +25,12 @@ def configure(runtime):
     runtime.executor_id = os.getenv('PAPER2SIMU_EXECUTOR_ID')
     runtime.isolated_enabled = os.getenv('PAPER2SIMU_ALLOW_ISOLATED') == '1'
     runtime.reconciliation_trust = os.getenv('PAPER2SIMU_RECONCILIATION_TRUST')
+    runtime.legacy_isolated_migration = os.getenv('PAPER2SIMU_LEGACY_ISOLATED_MIGRATION') == '1'
     runtime._native_context = threading.local()
 
 
 def coordinator(runtime, required=False, enroll=False):
-    if not runtime.coordination_path and not runtime.resource_id and not required and not runtime.reconciliation_trust:
+    if not runtime.coordination_path and not runtime.resource_id and not required and not runtime.reconciliation_trust and not getattr(runtime, 'legacy_isolated_migration', False):
         return None
     if not runtime.coordination_path or not runtime.resource_id:
         raise CoordinationError('COORDINATION_CONFIGURATION_REQUIRED')
@@ -58,7 +59,11 @@ def case_admission(runtime, case_id):
     return {'allowed': True}
 
 
-def check_history(roots, jobs, operation_id=None, receipts=None):
+def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts=None):
+    legacy_receipts = legacy_receipts or {}
+    legacy_ops = {s['operation_id'] for s in legacy_receipts.values()}
+    if len(legacy_ops) != len(legacy_receipts) or operation_id in legacy_ops:
+        raise CoordinationError('LEGACY_OPERATION_CONFLICT')
     known = {j['job_id']: j for j in jobs}
     operations = {j['operation_id'] for j in jobs}
     seen = set()
@@ -81,7 +86,7 @@ def check_history(roots, jobs, operation_id=None, receipts=None):
                     raise ValueError('duplicate historical job identity')
                 seen_jobs.add(row['job_id'])
                 op = row.get('operation_id')
-                if op and op in seen:
+                if op and (op in seen or op in legacy_ops):
                     raise ValueError('duplicate historical operation')
                 if op:
                     seen.add(op)
@@ -112,7 +117,19 @@ def check_history(roots, jobs, operation_id=None, receipts=None):
                 continue
             try:
                 row = json.loads((folder/'request.json').read_text(encoding='utf-8'))
+                if folder in legacy_receipts:
+                    statement = legacy_receipts[folder]
+                    op = statement['operation_id']
+                    if (row.get('operation_id') != op or op in seen or op in operations
+                            or row.get('job_id') or row.get('owner')
+                            or hashlib.sha256((folder/'request.json').read_bytes()).hexdigest() != statement['request_sha256']
+                            or hashlib.sha256((folder/'state.json').read_bytes()).hexdigest() != statement['state_sha256']):
+                        raise ValueError('legacy mapping conflict or drift')
+                    seen.add(op)
+                    continue
                 claim = known.get(row.get('job_id'))
+                if row.get('operation_id') in legacy_ops:
+                    raise ValueError('legacy operation collides with coordinated history')
                 if (not claim or claim['kind'] != 'isolated'
                         or Path(claim['request'].get('output_root', '')) != root
                         or claim['operation_id'] != row.get('operation_id')
@@ -129,6 +146,15 @@ def history_receipts(runtime, c, roots):
     return verified_history(c, roots, runtime.reconciliation_trust)
 
 
+def legacy_receipts(runtime, c, roots):
+    if not getattr(runtime, 'legacy_isolated_migration', False):
+        return {}
+    if not runtime.reconciliation_trust:
+        raise CoordinationError('LEGACY_MIGRATION_TRUST_REQUIRED')
+    from .legacy_isolated_migration import verified_history
+    return verified_history(c, roots, runtime.reconciliation_trust)
+
+
 def reserve(runtime, operation_id, request, kind):
     if runtime.tool_role != 'operator':
         raise CoordinationError('ROLE_FORBIDDEN')
@@ -137,9 +163,10 @@ def reserve(runtime, operation_id, request, kind):
         return None
     def admission(roots, jobs):
         receipts = history_receipts(runtime, c, roots)
-        check_history(roots, jobs, operation_id, receipts)
+        legacy = legacy_receipts(runtime, c, roots)
+        check_history(roots, jobs, operation_id, receipts, legacy)
         if kind != 'shared_call':
-            budget = runtime._submission_budget(len(runtime._active_jobs()), coordinated_jobs=jobs, receipts=receipts)
+            budget = runtime._submission_budget(len(runtime._active_jobs()), coordinated_jobs=jobs, receipts=receipts, legacy_receipts=legacy)
             if not budget['can_submit']:
                 raise CoordinationError('SUBMISSION_BUDGET_EXHAUSTED: '+','.join(budget['block_reasons']))
     return c.reserve(operation_id, request, runtime.runtime_id, kind, check_history=admission)
