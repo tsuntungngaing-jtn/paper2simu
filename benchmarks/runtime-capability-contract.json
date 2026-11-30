@@ -30,7 +30,8 @@
     "server/native_first.py",
     "server/fluent_native_provider.py",
     "server/native_replay_intake.py",
-    "server/comsol_native_provider.py"
+    "server/comsol_native_provider.py",
+    "server/native_solve_accounting.py"
   ],
   "capabilities": [
     {
@@ -103,6 +104,18 @@
       "id": "fluent_saved_scalar",
       "state": "INTEGRATED_OFFLINE_NATIVE_NOT_RUN",
       "test": "tests/test_fluent_native_provider.py",
+      "native_validation": "NOT_RUN"
+    },
+    {
+      "id": "unlimited_total_submissions",
+      "state": "implemented_offline",
+      "test": "tests/test_unlimited_submission_budget.py",
+      "native_validation": "NOT_RUN"
+    },
+    {
+      "id": "native_solve_interval_projection",
+      "state": "implemented_offline",
+      "test": "tests/test_native_solve_accounting.py",
       "native_validation": "NOT_RUN"
     }
   ],

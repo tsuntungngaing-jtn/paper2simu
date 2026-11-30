@@ -224,7 +224,11 @@ class Runtime:
             ('window_seconds', 'COMSOL_SUBMISSION_WINDOW_SECONDS', float, '86400'),
         ):
             try:
-                value = parse(os.getenv(variable, default))
+                raw = os.getenv(variable, default)
+                if key == 'submissions' and raw.strip().lower() == 'unlimited':
+                    limits[key] = None
+                    continue
+                value = parse(raw)
                 if value <= 0 or (parse is float and not math.isfinite(value)):
                     raise ValueError
                 limits[key] = value
@@ -264,8 +268,8 @@ class Runtime:
         for key, used, code in (('active_jobs', active, 'ACTIVE_JOB_LIMIT_REACHED'),
                                 ('submissions', total, 'TOTAL_SUBMISSION_LIMIT_REACHED')):
             limit = limits[key]
-            budget[key].update(limit=limit, remaining=max(0, limit - used))
-            if used >= limit:
+            budget[key].update(limit=limit, remaining=None if limit is None else max(0, limit - used))
+            if limit is not None and used >= limit:
                 budget['block_reasons'].append(code)
         if remaining == 0:
             budget['block_reasons'].append('SUBMISSION_WINDOW_EXPIRED')
