@@ -1,0 +1,74 @@
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts.agent_progress import build_view, read_view, render_html
+from server.review_authority import content_digest
+
+
+def plan():
+    return {"task_id": "fixture", "work_schema": "work-nodes/2", "work_nodes": [
+        {"id": "read", "action": "read", "owner_role": "A01", "operation_scope": "read_only",
+         "completion_evidence": "receipt", "resource_domain": "fixture:local", "revision_binding": "r1",
+         "depends_on": [], "failure_edges": [], "attempt_budget": 1},
+        {"id": "solve", "action": "solve", "owner_role": "A04", "operation_scope": "native_submission",
+         "completion_evidence": "receipt", "resource_domain": "fixture:local", "revision_binding": "r1",
+         "depends_on": ["read"], "failure_edges": [], "attempt_budget": 1, "requires_submission": True},
+    ]}
+
+
+def event(p, kind, idx, **extra):
+    return dict(event=kind, event_id=f"e{idx}", task_id="fixture", node_id="read",
+                revision_binding="r1", resource_domain="fixture:local", role="A01",
+                worker_id="worker", thread_id="thread", dispatch_id="dispatch", receipt_id=f"r{idx}",
+                plan_sha256=content_digest(p), action="read_only", **extra)
+
+
+def test_no_events_are_not_invocation():
+    v = build_view(plan(), [], "0"*64)
+    assert len(v["roles"]) == 10
+    assert v["roles"][1]["planned"] == 1
+    assert v["roles"][1]["E1_actual_invocation"] == "UNKNOWN"
+    assert v["roles"][6]["applicability"] == "NOT_IN_THIS_PLAN"
+    assert not v["native_execution_authorized"]
+
+
+def test_real_journal_shape_and_unverified_completion(tmp_path):
+    p = plan()
+    events = [event(p, kind, idx) for idx, kind in enumerate(
+        ["dispatch_intent", "dispatch_ack", "dispatch_claim", "dispatch_running"])]
+    events.append(event(p, "dispatch_output", 4, artifacts={"artifact": "1"*64}))
+    events.append({"event": "work_completed", "node_id": "read", "revision_binding": "r1",
+                   "review_receipt": "r-review", "evidence_refs": ["receipt"]})
+    ppath, jpath = tmp_path/"plan.json", tmp_path/"events.jsonl"
+    ppath.write_text(json.dumps(p), encoding="utf-8")
+    raw = "".join(json.dumps(e)+"\n" for e in events).encode()
+    jpath.write_bytes(raw)
+    v = read_view(ppath, jpath)
+    assert v["journal_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert v["nodes"][0]["dispatch_state"] == "OUTPUT_RECORDED"
+    assert v["nodes"][0]["work_state"] == "COMPLETION_RECORDED_UNVERIFIED"
+    assert v["roles"][1]["E4_independent_verification"] == "UNKNOWN"
+    assert v["nodes"][1]["dispatch_state"] == "NO_DISPATCH_RECORD"
+    assert "STRUCTURAL RECORDS ONLY" in render_html(v)
+    assert jpath.read_bytes() == raw
+
+
+def test_conflict_and_activation_fail_closed():
+    p = plan()
+    first = event(p, "dispatch_intent", 1)
+    with pytest.raises(ValueError):
+        build_view(p, [first, dict(first, thread_id="other")], "0"*64)
+    with pytest.raises(ValueError):
+        build_view(p, [{"event": "revision_activated"}], "0"*64)
+
+
+def test_partial_journal_and_html_escape(tmp_path):
+    ppath, jpath = tmp_path/"plan.json", tmp_path/"events.jsonl"
+    ppath.write_text(json.dumps(plan()), encoding="utf-8")
+    jpath.write_text('{"event":', encoding="utf-8")
+    with pytest.raises(ValueError):
+        read_view(ppath, jpath)
+    assert "<script>" not in render_html({"error": "<script>"})

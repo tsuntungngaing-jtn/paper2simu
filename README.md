@@ -1,6 +1,6 @@
-# Paper2Simu v0.6.4-dev — Autonomous Research Transaction Architecture
+# Paper2Simu v0.6.5-dev — Evidence-grounded Agent Observability
 
-Development candidate (Python version 0.6.4.dev0). [Round 9 integration contract](docs/research-transaction-v064-dev.md). No production activation or release. Original v0.6.3 reliability work follows.
+Development candidate (Python version 0.6.5.dev0). [Agent progress dashboard](docs/agent-observability-v065.md): private HTML snapshot or local refresh from a strict task plan and canonical journal, with role/node states, recorded event timeline, structurally checked adoption edges and evidence gaps. No new execution authority. Actual source collection, independent host authentication, native solver and cross-host field validation remain NOT_RUN. The prior [Round 9 integration contract](docs/research-transaction-v064-dev.md) and [Round 13 integration](docs/round13-integration.md) remain in force. No production activation or release.
 
 [Connection supervisor](docs/connection-supervisor-v0.6.3.md): bounded host-side refresh, persistent recovery attempts, actual scheduled Executor verification and explicit missing-host-adapter state. Real desktop/native validation NOT_RUN. PC10 follow-up adds combined-fault blocking and an opt-in [scheduled CLI host](docs/scheduled-cli-host-v0.6.3.md) with fresh process per durable turn; not a stock Desktop adapter.
 
