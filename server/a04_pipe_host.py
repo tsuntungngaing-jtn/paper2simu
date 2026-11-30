@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from contextlib import closing
 import re
 import struct
 import sys
@@ -110,7 +111,7 @@ def serve(config_path):
     check(c.roots()==[root] and not any(not j["released"] for j in c.inspect()),"dedicated enrolled idle fixture resource required")
     journal=Journal(cfg["journal"])
     # Missing journal is a blocker; never silently initialize after restart.
-    with journal._db() as db:
+    with closing(journal._db()) as db:
         check(db.execute("SELECT 1 FROM intents LEFT JOIN results USING(operation_id) WHERE results.operation_id IS NULL").fetchone() is None,
               "unresolved original write")
     import mph
@@ -135,7 +136,11 @@ def serve(config_path):
             try:
                 request=receive(pipe)
                 registry=protected_json(cfg["registry"])
-                check(isinstance(registry,list) and all(r.get("sid") in cfg["worker_sids"] for r in registry),"registered worker SID not approved")
+                check(isinstance(registry,list) and all(isinstance(r,dict) and r.get("sid") in cfg["worker_sids"] for r in registry),"registered worker SID not approved")
+                for r in registry:
+                    check(r.get("role") in {"A00","A01","A02","A03","A04","A05","A06","A07","A08","A09"},"unknown worker role")
+                roles_by_sid={r["sid"]:{x["role"] for x in registry if x["sid"]==r["sid"]} for r in registry}
+                check(all(len(roles)==1 for roles in roles_by_sid.values()),"distinct OS identities for role isolation required")
                 with observe_connected_peer(pipe,registry,cfg["endpoint_id"]) as observe:
                     observed=observe()
                     # Status is read-only, no model creation or arbitrary API.
@@ -160,8 +165,12 @@ def serve(config_path):
                          "provider_sha256":provider.fingerprint(),"response":dict(response),"host":host}))
                 send(pipe,response)
                 win32file.FlushFileBuffers(pipe)
+            except (OSError,pywintypes.error):
+                # Lost reply does not invalidate persisted intent/receipt or allow replay.
+                pass
             finally:
-                win32pipe.DisconnectNamedPipe(pipe)
+                try: win32pipe.DisconnectNamedPipe(pipe)
+                except pywintypes.error: pass
     finally: pipe.Close()
 
 def mcp_proxy(config_path):

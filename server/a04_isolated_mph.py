@@ -2,6 +2,7 @@
 import hashlib
 import os
 import tempfile
+import shutil
 from pathlib import Path
 from .a04_signed_build import check, _canonical_directory, save_target
 from .review_authority import content_digest
@@ -52,8 +53,9 @@ class IsolatedMphBuild:
             expected=dict(model.parameters())
             # Provider-owned directory under admin-approved protected root.
             # Publication never overwrites a prior file.
-            with tempfile.TemporaryDirectory(prefix="a04-stage-",dir=target.parent) as temp:
-                stage=Path(temp)/"fixture.mph"
+            temp=Path(tempfile.mkdtemp(prefix="a04-stage-",dir=target.parent))
+            try:
+                stage=temp/"fixture.mph"
                 model.save(stage)
                 check(stage.is_file() and stage.stat().st_size>0 and stage.stat().st_nlink==1,"native save missing")
                 before=file_sha(stage)
@@ -72,6 +74,11 @@ class IsolatedMphBuild:
                     os.link(stage,target)  # exclusive publication for fixture tests.
                     stage.unlink()
                 check(file_sha(target)==before,"published MPH differs")
+            except BaseException:
+                # Preserve any staged bytes for original-operation reconciliation.
+                raise
+            else:
+                shutil.rmtree(temp)
             return {"model_id":model_id,"parameters":expected,"mph_path":str(target),
                     "mph_sha256":before,"reopen_verified":True,"model_sha256":self.state_digest(model_id)}
         else:

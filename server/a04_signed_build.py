@@ -119,6 +119,8 @@ class Journal:
         check(self.path.is_file() and self.path.stat().st_nlink==1 and self.path.resolve()==self.path,"original journal unavailable")
         db=sqlite3.connect(self.path.as_uri()+"?mode=rw",uri=True,timeout=5)
         db.execute("PRAGMA synchronous=FULL")
+        if db.execute("PRAGMA integrity_check").fetchall()!=[("ok",)] or set(r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))!={"intents","results","intents_update","intents_delete","results_update","results_delete"}:
+            db.close();raise PermissionError("original journal schema/integrity invalid")
         return db
     def begin(self,scope,record):
         with closing(self._db()) as db,db:

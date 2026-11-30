@@ -35,7 +35,11 @@
     "server/legacy_isolated_migration.py",
     "server/a04_resource_gate.py",
     "server/persistent_native_clock.py",
-    "server/native_execution_bridge.py"
+    "server/native_execution_bridge.py",
+    "server/a04_windows_peer.py",
+    "server/a04_signed_build.py",
+    "server/a04_isolated_mph.py",
+    "server/a04_pipe_host.py"
   ],
   "capabilities": [
     {
@@ -144,6 +148,12 @@
       "id": "dual_solver_native_watchdog_bridge",
       "state": "INTEGRATED_OFFLINE_NATIVE_NOT_RUN",
       "test": "tests/test_native_execution_bridge.py",
+      "native_validation": "NOT_RUN"
+    },
+    {
+      "id": "a04_windows_signed_fixture_endpoint",
+      "state": "INTEGRATED_OFFLINE_NATIVE_NOT_RUN",
+      "test": "tests/test_a04_signed_build.py",
       "native_validation": "NOT_RUN"
     }
   ],
