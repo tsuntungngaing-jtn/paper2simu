@@ -207,3 +207,5 @@ The executable and package remain named comsol-automatic for compatibility. The 
 Run `python -m unittest discover -s tests` for Python/protocol checks. Real COMSOL validation must run through MCP. Read docs/validation.md before using results in research.
 
 Software correctness and scientific correctness are reported separately.
+
+COMSOL direct saved-solution scalar evaluation candidate: `server/comsol_native_provider.py`, using a separately enrolled MPh client without MCP. Offline fixtures only; native acceptance NOT_RUN.
