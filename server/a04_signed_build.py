@@ -61,7 +61,7 @@ def verify_approvals(scope,approvals,trust,now):
 
 def _canonical_directory(path):
     p=Path(path)
-    check(p.is_absolute() and p.resolve(strict=True)==p and p.is_dir(),"canonical protected directory required")
+    check(p.is_absolute() and str(p.resolve(strict=True))==str(p) and p.is_dir(),"canonical protected directory required")
     for item in (p,*p.parents):
         st=item.lstat()
         check(not stat.S_ISLNK(st.st_mode) and not getattr(st,"st_file_attributes",0)&0x400,"linked/reparse directory denied")
@@ -72,7 +72,7 @@ def save_target(root,value):
     root=_canonical_directory(root)
     p=Path(value)
     check(p.is_absolute() and str(p)==value and p.suffix==".mph","exact absolute MPH path required")
-    check(p.name not in {".",".."} and ID.fullmatch(p.stem) is not None,"restricted fresh fixture basename required")
+    check(p.stem.upper() not in {"CON","PRN","AUX","NUL",*[f"COM{i}" for i in range(1,10)],*[f"LPT{i}" for i in range(1,10)]} and ID.fullmatch(p.stem) is not None,"restricted fresh fixture basename required")
     # Existing parent, no implicit mkdir; forbid dot, ADS, alias and reparse paths.
     check(p.parent==_canonical_directory(p.parent) and p.parent.is_relative_to(root),"save escapes protected root")
     check(p.resolve(strict=False)==p and not os.path.lexists(p),"existing or aliased save target denied")
@@ -88,9 +88,9 @@ def validate(scope,peer,trust,approvals,provider,now):
     check(all(HASH.fullmatch(scope[k]) for k in ("provider_sha256","plan_sha256","model_sha256")),"digest binding required")
     check(ID.fullmatch(scope["model_id"]) and len(scope["operation_id"])<=128,"invalid model/operation identity")
     check(type(scope["expires_ns"]) is int and now<scope["expires_ns"],"grant expired")
-    check(scope["provider"]=="comsol_isolated_mph" and scope["endpoint_id"]==peer["endpoint_id"],"provider/endpoint mismatch")
+    check(scope["provider"]=="comsol_isolated_mph" and scope["endpoint_id"]==peer["endpoint_id"]==provider.endpoint_id,"provider/endpoint mismatch")
     check(scope["resource_id"]==provider.resource_id and scope["provider_sha256"]==provider.fingerprint(),"actual provider mismatch")
-    check(Path(scope["output_root"])==provider.root,"output root mismatch")
+    check(scope["output_root"]==str(provider.root),"output root mismatch")
     check(scope["action"] in ACTIONS and isinstance(scope["arguments"],dict) and set(scope["arguments"])==ACTIONS[scope["action"]],"unsupported or overbroad write")
     args=scope["arguments"]
     if scope["action"] in {"create","parameter"}:
@@ -99,6 +99,7 @@ def validate(scope,peer,trust,approvals,provider,now):
         check(isinstance(args["expression"],str) and 0<len(args["expression"])<=1024 and not any(ord(c)<32 for c in args["expression"]),"invalid exact expression")
     if scope["action"]=="save": save_target(provider.root,args["path"])
     check(provider.state_digest(scope["model_id"])==scope["model_sha256"],"actual model state digest mismatch")
+    provider.preflight(scope["model_id"],scope["action"],args)
     return verify_approvals(scope,approvals,trust,now)
 
 class Journal:
@@ -131,6 +132,9 @@ class Journal:
             check(db.execute("SELECT 1 FROM intents WHERE operation_id=?",(operation_id,)).fetchone() is not None,"original intent missing")
             db.execute("INSERT INTO results VALUES (?,?)",(operation_id,canonical(result).decode()))
 
+class DispatchUncertain(RuntimeError):
+    pass
+
 class BuildEndpoint:
     def __init__(self,*,provider,journal,trust,now_ns=time.time_ns,coordinator,history_check):
         self.provider=provider;self.journal=journal;self.trust=_json_clone(trust);self.now_ns=now_ns
@@ -148,16 +152,19 @@ class BuildEndpoint:
             claim=self.coordinator.reserve(scope["operation_id"],{"scope":scope,"output_root":str(self.provider.root)},
                     peer["worker_id"],"a04_scoped_build",check_history=self.history_check)
             check(not claim["existing"],"original resource operation already exists; reconcile")
-            self.journal.begin(scope,record)
-            self.coordinator.transition(claim["job_id"],claim["owner"],"launching")
-            self.coordinator.transition(claim["job_id"],claim["owner"],"running")
-            check(observe_peer()==peer,"peer changed before dispatch")
-            validate(scope,peer,self.trust,approvals,self.provider,self.now_ns())
-            # Errors or missing readback leave intent and claim unresolved.
-            result=self.provider.apply(scope["model_id"],scope["action"],scope["arguments"])
-            receipt={"decision":"ALLOW","scope_sha256":content_digest(scope),"operation_id":scope["operation_id"],
-                     "job_id":claim["job_id"],"observed_peer":peer,"provider_sha256":self.provider.fingerprint(),
-                     "at_ns":self.now_ns(),"readback":result,"approval_sha256":signatures}
-            self.journal.finish(scope["operation_id"],receipt)
-            self.coordinator.release(claim["job_id"],claim["owner"],{"native_stopped":True,"evidence":receipt})
-            return receipt
+            try:
+                self.journal.begin(scope,record)
+                self.coordinator.transition(claim["job_id"],claim["owner"],"launching")
+                self.coordinator.transition(claim["job_id"],claim["owner"],"running")
+                check(observe_peer()==peer,"peer changed before dispatch")
+                validate(scope,peer,self.trust,approvals,self.provider,self.now_ns())
+                # Errors or missing readback leave intent and claim unresolved.
+                result=self.provider.apply(scope["model_id"],scope["action"],scope["arguments"])
+                receipt={"decision":"ALLOW","scope_sha256":content_digest(scope),"operation_id":scope["operation_id"],
+                         "job_id":claim["job_id"],"observed_peer":peer,"provider_sha256":self.provider.fingerprint(),
+                         "at_ns":self.now_ns(),"readback":result,"approval_sha256":signatures}
+                self.journal.finish(scope["operation_id"],receipt)
+                self.coordinator.release(claim["job_id"],claim["owner"],{"native_stopped":True,"evidence":receipt})
+                return receipt
+            except Exception as exc:
+                raise DispatchUncertain('original operation retained for reconciliation: '+scope['operation_id']) from exc

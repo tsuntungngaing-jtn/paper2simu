@@ -91,3 +91,27 @@ def observe_connected_peer(pipe,registry,endpoint_id):
         yield reobserve
     finally:
         process.Close()
+
+
+def local_process_identity(pid):
+    """Observation of a live local process; caller has OS query permission."""
+    c,w,k=_api()
+    import win32api,win32security,win32con
+    process=win32api.OpenProcess(0x1000|0x100000,False,pid)
+    try:
+        if k.GetProcessId(int(process))!=pid or k.WaitForSingleObject(int(process),0)!=258:
+            raise PermissionError("process not live")
+        token=win32security.OpenProcessToken(process,win32con.TOKEN_QUERY)
+        try: return {"pid":pid,"birth_ns":_birth(process),"sid":_sid(token)}
+        finally: token.Close()
+    finally: process.Close()
+
+def verify_pipe_server(pipe,expected):
+    c,w,k=_api()
+    k.GetNamedPipeServerProcessId.argtypes=[w.HANDLE,c.POINTER(w.ULONG)]
+    k.GetNamedPipeServerProcessId.restype=w.BOOL
+    pid=w.ULONG()
+    if not k.GetNamedPipeServerProcessId(int(pipe),c.byref(pid)):
+        raise c.WinError(c.get_last_error())
+    if local_process_identity(pid.value)!=expected:
+        raise PermissionError("unexpected pipe server identity")

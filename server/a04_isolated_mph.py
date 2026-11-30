@@ -21,7 +21,7 @@ class IsolatedMphBuild:
     def fingerprint(self):
         check(self.client.standalone is True,"standalone session lost")
         return content_digest({"provider":"comsol_isolated_mph","resource_id":self.resource_id,
-              "endpoint_id":self.endpoint_id,"version":self.client.version,"host":self.host_fingerprint})
+              "endpoint_id":self.endpoint_id,"version":self.client.version,"vendor_version":str(self.client.java.getComsolVersion()),"host":self.host_fingerprint})
     def _state(self,model_id):
         model=self.models.get(model_id)
         if model is None: return {"model_id":model_id,"state":"ABSENT"}
@@ -29,12 +29,19 @@ class IsolatedMphBuild:
     def state_digest(self,model_id):
         # Scope limited to known empty models and parameter-only operations.
         return content_digest({"provider_sha256":self.fingerprint(),"state":self._state(model_id)})
+    def preflight(self,model_id,action,args):
+        check(set(str(m.java.tag()) for m in self.client.models())==set(str(m.java.tag()) for m in self.models.values()),"foreign or missing model in isolated provider")
+        if action=="create":
+            check(model_id not in self.models and args["name"] not in self.client.names(),"model already exists")
+        else:
+            check(model_id in self.models,"unknown fixture model")
     def apply(self,model_id,action,args):
+        self.preflight(model_id,action,args)
         if action=="create":
             check(model_id not in self.models and args["name"] not in self.client.names(),"model already exists")
             model=self.client.create(args["name"])
             self.models[model_id]=model
-            check(model in self.client.models(),"created model not observed")
+            check(str(model.java.tag()) in {str(m.java.tag()) for m in self.client.models()},"created model not observed")
         elif action=="parameter":
             model=self.models[model_id]
             model.parameter(args["name"],args["expression"])
@@ -52,7 +59,7 @@ class IsolatedMphBuild:
                 before=file_sha(stage)
                 self.client.caching(False)
                 reopened=self.client.load(stage)
-                check(reopened!=model,"native reopen returned original in-memory model")
+                check(str(reopened.java.tag())!=str(model.java.tag()),"native reopen returned original in-memory model")
                 try:
                     check(dict(reopened.parameters())==expected,"reopened parameter expressions differ")
                 finally:
