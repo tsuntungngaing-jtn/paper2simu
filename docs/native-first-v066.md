@@ -42,3 +42,5 @@ COMSOL direct saved-scalar candidate is now implemented using MPh on an independ
 ## PC10 contract differences
 
 See [production follow-up](pc10-production-followup-v066.md). Native and MCP lanes share actual A04 permission, historical migration and immutable case-budget requirements. An elapsed-wall-time route is not automatically compatible with a native-solve-time contract. Offline projections do not satisfy production hard-stop gates.
+
+S04–S07: [PC10 production infrastructure candidates](pc10-s04-s07-integration.md) add a common trusted-host endpoint and Native Solve Clock. Route planning must explicitly declare NATIVE_SOLVE_TIME and verified persistent phase stop; no implicit production enrollment.

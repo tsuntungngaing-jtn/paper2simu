@@ -31,7 +31,11 @@
     "server/fluent_native_provider.py",
     "server/native_replay_intake.py",
     "server/comsol_native_provider.py",
-    "server/native_solve_accounting.py"
+    "server/native_solve_accounting.py",
+    "server/legacy_isolated_migration.py",
+    "server/a04_resource_gate.py",
+    "server/persistent_native_clock.py",
+    "server/native_execution_bridge.py"
   ],
   "capabilities": [
     {
@@ -116,6 +120,30 @@
       "id": "native_solve_interval_projection",
       "state": "implemented_offline",
       "test": "tests/test_native_solve_accounting.py",
+      "native_validation": "NOT_RUN"
+    },
+    {
+      "id": "legacy_isolated_migration",
+      "state": "INTEGRATED_OFFLINE_NATIVE_NOT_RUN",
+      "test": "tests/test_legacy_isolated_migration.py",
+      "native_validation": "NOT_RUN"
+    },
+    {
+      "id": "a04_scoped_endpoint",
+      "state": "INTEGRATED_OFFLINE_NATIVE_NOT_RUN",
+      "test": "tests/test_native_execution_bridge.py",
+      "native_validation": "NOT_RUN"
+    },
+    {
+      "id": "persistent_native_solve_clock",
+      "state": "INTEGRATED_OFFLINE_NATIVE_NOT_RUN",
+      "test": "tests/test_native_execution_bridge.py",
+      "native_validation": "NOT_RUN"
+    },
+    {
+      "id": "dual_solver_native_watchdog_bridge",
+      "state": "INTEGRATED_OFFLINE_NATIVE_NOT_RUN",
+      "test": "tests/test_native_execution_bridge.py",
       "native_validation": "NOT_RUN"
     }
   ],

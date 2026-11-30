@@ -50,6 +50,8 @@ def case_admission(runtime, case_id):
     """Use the resource's original clock even from a root without a local clock."""
     from .case_clock import admission
     c = coordinator(runtime)
+    if c and case_id and any(j['kind']=='native_solve' and j['request'].get('case_id')==case_id for j in c.inspect()):
+        return {'allowed':False,'error':'NATIVE_SOLVE_CLOCK_CASE_ALREADY_BOUND'}
     bound = c.case(case_id) if c and case_id else None
     path = Path(bound['clock_path']) if bound else runtime.case_clock_path
     if bound or runtime.case_clock_required or path.exists():
