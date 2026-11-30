@@ -4,9 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from fixture_stage10 import fixture_entry
 from server.coordination import Coordinator, initialize
 from server.review_authority import content_digest
+
+# The production release allowlist deliberately excludes the fixture adapter.
+fixture_entry = pytest.importorskip("fixture_stage10.fixture_entry", exc_type=ModuleNotFoundError)
 
 
 def test_path_cannot_leave_fixture_root(tmp_path):
