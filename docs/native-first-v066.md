@@ -1,0 +1,34 @@
+# v0.6.6-dev Native-first execution candidate
+
+Status: offline route selection implemented; all new native deployment, adapter execution, hard-stop and scientific verification NOT_RUN. This contract changes route preference, not the authorization model. No production migration, solver launch, or automatic merge.
+
+## Route selection and historical reuse
+
+A00 freezes the original task, solver, input ledger, requested operation, QoI, case clock, approved plan and artifact identities. A01–A03 review paper inputs, installed-version documentation and physics; A04 is sole native writer; A05 monitors actual job/process state; A06 proposes bounded repairs; A07 independently accepts; A08 records original artifacts and TRACE; A09 designs experiments. Existing independent vetoes, resource guard, original journal, cross-host fencing and cumulative four-hour hard cutoff (when required) remain in force. No duplicate journal or parallel authority.
+
+| Operation | Fluent preference | COMSOL preference |
+|---|---|---|
+| Saved solution readback | Matching case/data plus extraction recipe | Matching MPH plus extraction recipe |
+| Fresh replay / batch solve | Journal/Batch, then direct PyFluent | COMSOL Batch, then direct Java/MPh |
+| Build/inspect or dynamic editing | Direct PyFluent | Direct Java/MPh |
+| Fallback | Official PyFluent MCP | Existing Paper2Simu COMSOL MCP |
+
+Selection is task-specific, not an obligation to try every route. An approved fresh replay cannot be replaced by old figures. Archive restore, zero-iteration readback, fresh replay and scientific verdict are separate. Hash original bytes, verify actual solution/dataset identity and extraction definition; never infer a passed paper metric from a file or exit code. A08 keeps original run, paper/case, solver build, recipe and extraction hashes, dependency manifest, job identities, output and log hashes; A07 checks source and actual QoI.
+
+## Candidate interface
+
+Run `python -m server.native_first INPUT.json` using host-observed inventory. See `tests/test_native_first.py` for synthetic examples. Report selected solver, operation, A04 writer, original job state, independent veto status, persistent Case Clock phase and remaining seconds, hard-deadline requirement, and route observations (state, exact operation set, evidence SHA-256, actual isolated hard-stop capability). For saved solution, supply allow_reuse and expected/observed input, recipe, solution, extraction SHA-256 and solver build. A route switch requires review and verified released original job. A planner candidate is NOT an authenticated receipt or launch permission; CLI cannot execute a solver.
+
+## Native host adapter enrollment (required before live use)
+
+- Fluent: obtain installed-version documentation, actual licensed executable/environment, Journal syntax and dimension/precision/parallel settings, and direct PyFluent API/schema. A04 retains the reviewed Journal or Python source, immutable input copy, exact argv/working directory/environment fingerprint, actual PID/creation identity, session, job receipt, raw logs, case/data and postprocess receipts. No shell expansion or arbitrary script from a paper or untrusted file. Existing local fluent-2022r1-autonomy is a potential implementation source, not bundled or approved; acquire and review original files first.
+- COMSOL: retain existing isolated Batch implementation (server/isolated_batch.py, server/isolated_runtime.py) and MPh/Java API patterns. Direct native integration must use the same admitted original Case Clock, immutable MPH snapshot, job identity, resource claims and independent verification, not simply invoke the executable outside that protocol. Reuse established isolated executor only in its verified deployment scope. Do not confuse shared JVM with a verified isolated stop route.
+- For either family the operator enrolls exact executable/API version and method evidence, dedicated A04 OS identity/ACL, resource domain and independent authority, immutable recipe and input bytes. Check vendor licensing and actual preflight. Require original operation reservation before invocation, actual native receipt afterward, independent stop/ownership evidence and new result hashes. Integrate with existing ReviewAuthority, journal and fencing rather than inventing a new launch permission. The host must verify these facts independently; JSON flags are not proof.
+
+MCP is fallback only. Absence of MCP catalog does not block an independently enrolled native route. If a launch may have occurred, HOLD and reconcile original operation/PID/session/job before considering another lane. No fallback on a running/unknown job, independent veto, scientific mismatch, exhausted clock or missing license shared by both paths. No GUI or sandbox bypass, global kill, budget reset or unapproved new solver.
+
+## Acceptance plan
+
+L1: offline routing, malformed/mixed solver inventory, stale historical identity, unknown jobs, veto, hard-stop absence, switch review and no false native claims. L2: ordinary host actual identity, adapter enrollment, canonical journal and provider evidence. L3: isolated licensed Fluent and COMSOL fixtures: saved solution readback with zero solves, fresh replay, dynamic modification/readback, process-tree deadline stop and restart/reconciliation. XH: original clock and resource fencing across hosts; no duplicate launch. Retain actual reports and distinguish NOT_RUN from FAIL. Include R9 archived evidence as historical only. Do not claim RM11 tool migration until its source and replay tests are available.
+
+Controlled comparison: same frozen paper/case/version/resource/time and held-out plan; compare raw Codex vs Skill and no-history vs history, independently judge QoI error, time, intervention and evidence completeness. Preserve existing acceptance thresholds as specified by the reproduction task.

@@ -50,3 +50,7 @@ python scripts/check_portable_workflow.py /path/to/workflow.json --bundle-root /
 ## 第五項獨立檢查（0.4.5）
 
 `desktop_editability` 為向後兼容選填 check，舊記錄缺失仍有效。`promised_layers` 指 setup/geometry/mesh；PASS 要有每層 `DESKTOP_EDITABILITY` evidence 的 `desktop_receipt`，actor/build/native_path、預期與實測、source_state_id、來源/改參副本/重開工件引用。副本使用新 input revision；承諾幾何或網格須有不同對應 identity；未求解允許 solution/dataset=null，禁止沿用基準解。離線 checker 僅查聲明，不能驗證工程師操作。按[原生監督流程](native-supervised-workflow.md)執行；fresh replay 另報。
+
+## v0.6.6 native-first route
+
+Use [native-first execution](native-first-v066.md) before any replay. A matching historical solution permits readback only when the deliverable permits reuse and the retained input, solver, recipe, solution and extraction identities agree. Fresh replay requires a new run and the original cumulative case clock. MCP is a fallback, not a prerequisite. Existing scientific and resource gates remain authoritative.

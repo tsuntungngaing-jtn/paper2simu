@@ -36,3 +36,7 @@ See [runtime reliability](runtime-reliability-v0.6.1.md). With local clock enfor
 ## v0.6.1 isolated Windows route (offline-integrated)
 
 See [isolated executor integration](isolated-executor-v0.6.1.md). The separate operator-only isolated submission route binds reviewed saved model bytes, absolute deadline, case clock, resource coordination and actual owned process state. It does not change shared JVM limitations. Native COMSOL stop accuracy, disconnect/recovery and checkpoint reopen remain NOT_RUN. Before production use verify the deployed route with controlled licensed tests; do not treat an offline candidate, request to stop or process exit alone as verified native stop.
+
+## v0.6.6 native-first candidate
+
+The same hard deadline requirements apply to direct Journal, PyFluent, Java/MPh and Batch routes and MCP fallback. Route choice does not grant stop capability. Only deployment-verified isolated enforcement can admit a hard-required solve; no budget reset or replacement on uncertain termination. See [native-first contract](native-first-v066.md).

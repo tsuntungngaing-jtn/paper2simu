@@ -1,0 +1,115 @@
+"""Offline native-first candidate selector. No launch, attach, or authorization.
+
+Inputs are reported observations, not authenticated receipts. The admitted
+A04 host must independently verify method evidence, ownership, journal,
+clock, fencing and permission immediately before any native action.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+from pathlib import Path
+
+ROUTES = {
+    "fluent": ("fluent_saved_solution", "fluent_journal_batch", "fluent_pyfluent", "fluent_mcp"),
+    "comsol": ("comsol_saved_solution", "comsol_batch", "comsol_java_mph", "comsol_mcp"),
+}
+SUPPORTED = {
+    "saved_solution": {"readback"},
+    "journal_batch": {"replay", "solve"},
+    "batch": {"replay", "solve"},
+    "pyfluent": {"readback", "replay", "solve", "build", "inspect"},
+    "java_mph": {"readback", "replay", "solve", "build", "inspect"},
+    "mcp": {"readback", "replay", "solve", "build", "inspect"},
+}
+HEX = re.compile(r"[0-9a-f]{64}")
+IDENTITY_FIELDS = ("input_sha256", "recipe_sha256", "solution_sha256", "extraction_sha256")
+
+
+def digest(value):
+    return isinstance(value, str) and HEX.fullmatch(value) is not None
+
+
+def matching_history(expected, observed):
+    """Exact artifact identity only; does not certify physical correctness."""
+    return (isinstance(expected, dict) and isinstance(observed, dict)
+            and all(digest(expected.get(k)) and expected[k] == observed.get(k)
+                    for k in IDENTITY_FIELDS)
+            and isinstance(expected.get("solver_build"), str)
+            and bool(expected["solver_build"].strip())
+            and expected["solver_build"] == observed.get("solver_build"))
+
+
+def plan_route(request):
+    if not isinstance(request, dict):
+        raise ValueError("request must be an object")
+    solver, operation = request.get("solver"), request.get("operation")
+    if solver not in ROUTES or operation not in {"readback", "replay", "solve", "build", "inspect"}:
+        raise ValueError("explicit supported solver and operation required")
+    result = {"schema": "native-first/0.6.6", "solver": solver,
+              "operation": operation, "route": None, "status": "BLOCKED",
+              "reason": None, "rejections": [], "native_execution_authorized": False,
+              "execution_performed": False, "scientific_status": "NOT_RUN"}
+    def blocked(reason):
+        return dict(result, reason=reason)
+    if request.get("original_job_state") not in {"VERIFIED_IDLE", "VERIFIED_NOT_SUBMITTED", "VERIFIED_TERMINAL_RELEASED"}:
+        return blocked("ORIGINAL_JOB_UNRESOLVED")
+    if request.get("independent_veto") is not False:
+        return blocked("VETO_OR_UNKNOWN")
+    if request.get("writer") != "A04":
+        return blocked("EXCLUSIVE_WRITER_REQUIRED")
+    if request.get("clock_phase") != "OPEN":
+        return blocked("CASE_CLOCK_NOT_OPEN")
+    remaining = request.get("remaining_seconds")
+    if type(remaining) not in (int, float) or not math.isfinite(remaining) or remaining <= 0:
+        return blocked("CASE_BUDGET_EXHAUSTED_OR_UNKNOWN")
+    hard = request.get("require_hard_deadline")
+    if type(hard) is not bool:
+        return blocked("DEADLINE_REQUIREMENT_UNKNOWN")
+    routes = request.get("routes")
+    if not isinstance(routes, dict) or set(routes) - set(ROUTES[solver]):
+        raise ValueError("route inventory must be scoped to selected solver")
+    prior = request.get("previous_route")
+    if prior is not None:
+        if prior not in ROUTES[solver]:
+            raise ValueError("previous route belongs to another solver")
+        if request.get("switch_review") != "VERIFIED":
+            return blocked("ROUTE_SWITCH_REVIEW_REQUIRED")
+    for route in ROUTES[solver]:
+        family = route[len(solver)+1:]
+        if operation not in SUPPORTED[family]:
+            continue
+        if route == prior:
+            continue
+        cap = routes.get(route, {})
+        if not isinstance(cap, dict):
+            raise ValueError("route observation must be an object")
+        if cap.get("state") != "VERIFIED" or not digest(cap.get("evidence_sha256")):
+            result["rejections"].append({"route": route, "reason": "CAPABILITY_UNVERIFIED"})
+            continue
+        if not isinstance(cap.get("operations"), list) or operation not in cap["operations"]:
+            result["rejections"].append({"route": route, "reason": "OPERATION_UNVERIFIED"})
+            continue
+        if family == "saved_solution" and (request.get("allow_reuse") is not True
+                or not matching_history(request.get("expected_history"), request.get("observed_history"))):
+            result["rejections"].append({"route": route, "reason": "HISTORY_IDENTITY_OR_REUSE_UNVERIFIED"})
+            continue
+        if hard and operation in {"solve", "replay"} and cap.get("hard_deadline") != "VERIFIED_ISOLATED":
+            result["rejections"].append({"route": route, "reason": "HARD_DEADLINE_UNVERIFIED"})
+            continue
+        return dict(result, route=route, status="CANDIDATE",
+                    reason="MCP_FALLBACK" if family == "mcp" else "NATIVE_FIRST")
+    return blocked("NO_ELIGIBLE_ROUTE")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path)
+    args = parser.parse_args()
+    print(json.dumps(plan_route(json.loads(args.input.read_text(encoding="utf-8"))), indent=2))
+
+
+if __name__ == "__main__":
+    main()

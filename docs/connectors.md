@@ -44,3 +44,7 @@ For a Windows launch that checks out a license and then stalls at compute-node s
 For scheduled reproduction enable the persistent case clock and check the actual running fingerprint per [v0.6.1 reliability](runtime-reliability-v0.6.1.md). The old shared JVM still cannot stop an active solve independently.
 
 For the optional Windows isolated batch backend integrated via PR #35, follow [isolated executor deployment and scope](isolated-executor-v0.6.1.md). Do not enable production isolated execution until resource ownership, permissions, matching runtime fingerprint and controlled native tests have been verified. Existing shared JVM hard deadline restrictions remain in effect.
+
+## v0.6.6 candidate route precedence
+
+Native-first route selection is described in [native-first-v066.md](native-first-v066.md). The connector configuration above remains the MCP fallback installation contract; it does not require MCP for separately admitted native execution. Never use an unresolved original job as a reason to launch a replacement.
