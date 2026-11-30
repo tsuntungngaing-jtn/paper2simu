@@ -281,3 +281,28 @@ def test_historical_veto_migration_requires_new_review_gate(tmp_path):
     second=transition(tmp_path,idx,new,newest,"next")
     with pytest.raises(ValueError,match="previous migration A03 gate unresolved"):
         activate(tmp_path,idx,newest,h,j,second)
+
+
+def test_progress_replays_only_approved_current_revision(tmp_path):
+    from scripts.agent_progress import read_verified_revision_view
+
+    old, new, history, journal, index = fixture(tmp_path)
+    change = transition(tmp_path, index, old, new)
+    assert activate(tmp_path, index, new, history, journal, change)["status"] == "RECORDED"
+    assert put(tmp_path, index, new, history, journal, "dispatch_intent", "current")["status"] == "RECORDED"
+    original = journal.read_bytes()
+    kwargs = dict(history=history, root=tmp_path, index=index, authority=auth(new, index),
+                  anchor=fixture_anchor(journal, history))
+    view = read_verified_revision_view(new, journal, **kwargs)
+    assert view["revision_replay"]["retired_plan_sha256"] == [content_digest(old)]
+    assert [row["event_id"] for row in view["timeline"]] == ["current"]
+    assert not view["host_authenticity_verified"]
+    assert journal.read_bytes() == original
+    with pytest.raises(ValueError, match="inactive plan"):
+        read_verified_revision_view(old, journal, **kwargs)
+    with pytest.raises(ValueError, match="checkpoint"):
+        read_verified_revision_view(new, journal, **dict(kwargs, anchor=None))
+    reject = ReviewAuthority(content_digest(new), content_digest(index),
+                             lambda kind, value: kind != "revision_approval")
+    with pytest.raises(ValueError, match="revision_approval"):
+        read_verified_revision_view(new, journal, **dict(kwargs, authority=reject))

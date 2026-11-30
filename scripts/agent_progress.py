@@ -12,9 +12,11 @@ import re
 import time
 from tempfile import NamedTemporaryFile
 
-from server.readonly_dispatch import KINDS, project, snapshot
+from server.journal_anchor import require_anchor
+from server.readonly_dispatch import KINDS, _file_identity, _read, project, snapshot
+from server.revision_transactions import active_segment
 from server.review_authority import content_digest
-from server.task_liveness import validate_nodes
+from server.task_liveness import validate_nodes, verify_completion_receipt
 
 ROLES = {
     "A00": "Orchestrator", "A01": "Paper reader", "A02": "Documentation expert",
@@ -91,6 +93,7 @@ def build_view(plan, events, journal_sha256):
             n = nodes.get(node_id)
             if (n is None or event.get("revision_binding") != n["revision_binding"]
                     or event.get("task_id") != plan["task_id"]
+                    or event.get("plan_sha256") != digest
                     or not event.get("evidence_refs")
                     or (kind == "work_completed" and not event.get("review_receipt"))):
                 unmapped["unbound_work"] += 1
@@ -153,6 +156,31 @@ def read_view(plan_path, journal_path):
     if plan_path.read_bytes() != before:
         raise ValueError("plan changed during snapshot")
     return build_view(plan, events, digest)
+
+
+def read_verified_revision_view(plan, journal, *, history, root, index, authority, anchor):
+    """Replay with a trusted host context. Standalone CLI cannot issue authority."""
+    path = Path(journal).resolve(strict=True)
+    identity = _file_identity(path.stat())
+    raw, events = _read(path)
+    require_anchor(anchor, task_id=plan["task_id"], genesis_sha256=history.initial_plan_sha256,
+                   raw=raw, events=events, identity=identity, authority=authority)
+    state = active_segment(history, events, root, index, authority)
+    if content_digest(plan) != state["active_plan_sha256"]:
+        raise ValueError("inactive plan cannot be projected as current")
+    for event in state["events"]:
+        if event["event"] == "work_completed":
+            if event.get("task_id") != plan["task_id"]:
+                raise ValueError("completion task mismatch")
+            verify_completion_receipt(plan, event, root, index, authority)
+    if _file_identity(path.stat()) != identity or path.read_bytes() != raw:
+        raise ValueError("journal changed during revision replay")
+    view = build_view(plan, state["events"], anchor.journal_sha256)
+    view["revision_replay"] = {
+        "status": "APPROVED_REPLAY",
+        "retired_plan_sha256": [item["plan_sha256"] for item in state["retired"]],
+    }
+    return view
 
 
 def _table(headers, rows):
@@ -227,11 +255,16 @@ small{overflow-wrap:anywhere} .scroll{overflow-x:auto}
 .muted{color:#607082;font-size:12px}.plot{background:white;border:1px solid #dce3ea;border-radius:8px;padding:8px}
 .plot svg{width:100%;height:auto}
 </style>"""
+    mode = escape(view.get("monitor_state", "SNAPSHOT"))
+    notice = '<p>Monitor: '+mode+' · Check snapshot time for freshness.</p>'
     if "error" in view:
-        return head + refresh + '<body><h1>Paper2Simu — snapshot unavailable</h1><p class="notice">Source invalid, unavailable or changed. No progress inferred. ' + escape(view["error"]) + '</p></body></html>'
+        return head + refresh + '<body><h1>Paper2Simu — snapshot unavailable</h1><p class="notice">Source invalid, unavailable or changed. No progress inferred. ' + escape(view["error"]) + '</p>' + notice + '</body></html>'
     esc = lambda v: escape(str(v))
     html = head + refresh + "<body><h1>Paper2Simu — Agent progress</h1>"
     html += '<p class="notice"><strong>STRUCTURAL RECORDS ONLY</strong> · No live host authentication, native execution authority or scientific PASS. This page refreshes records, not agents. E1–E4 remain UNKNOWN until independently verified.</p>'
+    html += notice
+    if "revision_replay" in view:
+        html += "<p>Approved revision replay · Retired plan count: "+str(len(view["revision_replay"]["retired_plan_sha256"]))+"</p>"
     html += "<p>Task: "+esc(view["task_id"])+" · Snapshot: "+esc(view["snapshot_at_utc"])+" · Events: "+esc(view["input_event_count"])+"</p>"
     html += "<small>Plan SHA-256: "+esc(view["plan_sha256"])+"<br>Journal SHA-256: "+esc(view["journal_sha256"])+"</small>"
     html += "<h2>Roles — A00 orchestrator + nine specialists</h2>"+_visual_roles(view)+"<div class='scroll'>"
@@ -288,11 +321,24 @@ def main():
             view = {"error": "Check source availability, strict plan, revision and journal integrity.",
                     "native_execution_authorized": False, "scientific_acceptance": "NOT_ASSESSED"}
             failed = True
-        _write_owned(directory, "progress.json", json.dumps(view, indent=2, ensure_ascii=False, allow_nan=False))
-        _write_owned(directory, "index.html", render_html(view, args.interval if args.watch else None))
-        if not args.watch:
-            return 2 if failed else 0
-        time.sleep(args.interval)
+        view["monitor_state"] = "WATCH_SNAPSHOT" if args.watch else "SNAPSHOT"
+        try:
+            _publish(directory, view, args.interval if args.watch else None)
+            if not args.watch:
+                return 2 if failed else 0
+            time.sleep(args.interval)
+        except KeyboardInterrupt:
+            if not args.watch:
+                raise
+            view["monitor_state"] = "STOPPED"
+            _publish(directory, view)
+            return 0
+
+
+def _publish(directory, view, interval=None):
+    _write_owned(directory, "progress.json", json.dumps(view, indent=2, ensure_ascii=False, allow_nan=False))
+    _write_owned(directory, "index.html", render_html(view, interval))
+
 
 
 if __name__ == "__main__":

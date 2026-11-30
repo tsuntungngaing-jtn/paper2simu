@@ -42,7 +42,7 @@ def test_real_journal_shape_and_unverified_completion(tmp_path):
         ["dispatch_intent", "dispatch_ack", "dispatch_claim", "dispatch_running"])]
     events.append(event(p, "dispatch_output", 4, artifacts={"artifact": "1"*64}))
     events.append({"event": "work_completed", "task_id": "fixture", "node_id": "read", "revision_binding": "r1",
-                   "review_receipt": "r-review", "evidence_refs": ["receipt"]})
+                   "review_receipt": "r-review", "evidence_refs": ["receipt"], "plan_sha256": content_digest(p)})
     ppath, jpath = tmp_path/"plan.json", tmp_path/"events.jsonl"
     ppath.write_text(json.dumps(p), encoding="utf-8")
     raw = "".join(json.dumps(e)+"\n" for e in events).encode()
@@ -103,3 +103,51 @@ def test_visualization_uses_recorded_timestamps_only():
     assert "2026-01-01T10:00:00+00:00" in page
     assert "no execution durations" in page
     assert "No mapped offset-aware timestamps" in render_html(build_view(p, [], "0"*64))
+
+
+def test_stale_completion_even_with_current_revision_id():
+    p = plan()
+    stale = event(p, "work_completed", 1, evidence_refs=["receipt"], review_receipt="receipt")
+    stale["plan_sha256"] = "0" * 64
+    view = build_view(p, [stale, stale], "1" * 64)
+    assert view["timeline"] == []
+    assert view["unmapped"] == {"unbound_work": 1}
+
+
+def test_watch_partial_recovery_stop_and_fresh_restart(tmp_path, monkeypatch):
+    import sys
+    from scripts import agent_progress
+
+    p = plan()
+    plan_path, journal = tmp_path / "plan", tmp_path / "journal"
+    plan_path.write_text(json.dumps(p), encoding="utf8")
+    raw = (json.dumps(event(p, "dispatch_intent", 1)) + "\n").encode()
+    journal.write_bytes(raw)
+    output = tmp_path / "watch"
+    stages = iter([b'{"event":', raw])
+
+    def tick(_):
+        result = json.loads((output / "progress.json").read_text(encoding="utf8"))
+        next_bytes = next(stages, None)
+        if next_bytes is None:
+            assert result["timeline"][0]["event_id"] == "e1"
+            raise KeyboardInterrupt
+        assert ("error" in result) == (next_bytes == raw)
+        journal.write_bytes(next_bytes)
+
+    monkeypatch.setattr(agent_progress.time, "sleep", tick)
+    monkeypatch.setattr(sys, "argv", ["progress", str(plan_path), str(journal), str(output), "--watch"])
+    assert agent_progress.main() == 0
+    stopped = json.loads((output / "progress.json").read_text(encoding="utf8"))
+    assert stopped["monitor_state"] == "STOPPED"
+    assert 'http-equiv="refresh"' not in (output / "index.html").read_text(encoding="utf8")
+    monkeypatch.setattr(sys, "argv", ["progress", str(plan_path), str(journal), str(output)])
+    with pytest.raises(FileExistsError):
+        agent_progress.main()
+    new_output = tmp_path / "restarted"
+    monkeypatch.setattr(sys, "argv", ["progress", str(plan_path), str(journal), str(new_output)])
+    assert agent_progress.main() == 0
+    restarted = json.loads((new_output / "progress.json").read_text(encoding="utf8"))
+    assert restarted["journal_sha256"] == stopped["journal_sha256"]
+    assert restarted["timeline"] == stopped["timeline"]
+    assert journal.read_bytes() == raw
