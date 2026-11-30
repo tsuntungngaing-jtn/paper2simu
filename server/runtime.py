@@ -842,6 +842,8 @@ class Runtime:
             await asyncio.sleep(0.1)
 
     def cancel_job(self, job_id: str | None) -> dict:
+        if getattr(self, "require_a04_gate", False):
+            return shared_guard.blocked("A04_SCOPED_ENDPOINT_REQUIRED")
         if not job_id or job_id not in self.futures:
             return {"success": False, "error": "No matching job."}
         if self.futures[job_id].cancel():

@@ -71,6 +71,7 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
     operations = {j['operation_id'] for j in jobs}
     seen = set()
     seen_jobs = set()
+    seen_legacy = set()
     for root in roots:
         if not root.is_dir():
             raise CoordinationError('HISTORY_ROOT_UNAVAILABLE: '+str(root))
@@ -129,6 +130,7 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
                             or hashlib.sha256((folder/'state.json').read_bytes()).hexdigest() != statement['state_sha256']):
                         raise ValueError('legacy mapping conflict or drift')
                     seen.add(op)
+                    seen_legacy.add(folder)
                     continue
                 claim = known.get(row.get('job_id'))
                 if row.get('operation_id') in legacy_ops:
@@ -140,6 +142,8 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
                     raise ValueError('unregistered isolated history')
             except (OSError, ValueError) as exc:
                 raise CoordinationError('HISTORY_UNRESOLVED: '+str(folder)) from exc
+    if seen_legacy != set(legacy_receipts):
+        raise CoordinationError('LEGACY_MAPPING_ORIGINAL_MISSING')
 
 
 def history_receipts(runtime, c, roots):

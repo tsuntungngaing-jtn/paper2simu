@@ -75,6 +75,12 @@ class NativeBridgeTests(unittest.TestCase):
             self.bridge.reserve(scope,native_run_id="run1",capability_receipt=self.capability(scope))
         self.assertEqual(self.c.inspect(),[])
         self.assertEqual(shared_guard.invoke(self.runtime,lambda:None)["error"],"A04_SCOPED_ENDPOINT_REQUIRED")
+        self.assertEqual(self.runtime.cancel_job("any")["error"],"A04_SCOPED_ENDPOINT_REQUIRED")
+        self.peer["role"]="A04"
+        self.runtime.require_a04_gate=False
+        with self.assertRaises(PermissionError):
+            self.bridge.reserve(scope,native_run_id="run1",capability_receipt=self.capability(scope))
+        self.runtime.require_a04_gate=True
         self.peer["role"]="A04"
         scope["expires_ns"]=self.now
         with self.assertRaises(PermissionError):

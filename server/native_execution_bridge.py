@@ -29,6 +29,8 @@ class NativeExecutionBridge:
 
     def reserve(self,scope,*,native_run_id,capability_receipt):
         if self._row is not None: raise ValueError("bridge already bound to original operation")
+        if not getattr(self.runtime,"require_a04_gate",False):
+            raise PermissionError("strict A04 endpoint configuration required")
         gate=require_write(scope=scope,authority=self.authority,observe_peer=self.observe_peer,now_ns=self.now_ns)
         if scope["operation"] not in {"solve","replay"} or not isinstance(native_run_id,str) or not native_run_id.strip():
             raise ValueError("one actual solve operation/run identity required")
@@ -128,8 +130,9 @@ class NativeExecutionBridge:
         except BaseException:
             self._stop()
             raise
-        if self._stop_attempted:
-            raise ValueError('watchdog expired before native solve release')
+        if self._stop_attempted or self.now_ns()>=self._scope["expires_ns"]:
+            self._stop()
+            raise ValueError("watchdog or grant expired before native solve release")
         return {"remaining_at_barrier_ns":remaining,"watchdog_armed":True}
 
     def native_solve_ended(self):
