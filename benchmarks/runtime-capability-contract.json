@@ -1,5 +1,5 @@
 {
-  "version": "0.6.5.dev0",
+  "version": "0.6.6.dev0",
   "scope": "canonical COMSOL shared-JVM and opt-in Windows isolated connector; not a native validation certificate",
   "required_tools": [
     "comsol_queue_status",
@@ -26,7 +26,11 @@
     "server/isolated_worker.py",
     "server/windows_job.py",
     "server/historical_evidence.py",
-    "server/historical_ledger.py"
+    "server/historical_ledger.py",
+    "server/native_first.py",
+    "server/fluent_native_provider.py",
+    "server/native_replay_intake.py",
+    "server/comsol_native_provider.py"
   ],
   "capabilities": [
     {
@@ -81,6 +85,24 @@
       "state": "implemented_offline",
       "test": "tests/test_historical_ledger.py",
       "access": "local_administration_only",
+      "native_validation": "NOT_RUN"
+    },
+    {
+      "id": "native_first_route_selection",
+      "state": "implemented_offline",
+      "test": "tests/test_native_first.py",
+      "native_validation": "NOT_RUN"
+    },
+    {
+      "id": "comsol_direct_saved_scalar",
+      "state": "INTEGRATED_OFFLINE_NATIVE_NOT_RUN",
+      "test": "tests/test_comsol_native_provider.py",
+      "native_validation": "NOT_RUN"
+    },
+    {
+      "id": "fluent_saved_scalar",
+      "state": "INTEGRATED_OFFLINE_NATIVE_NOT_RUN",
+      "test": "tests/test_fluent_native_provider.py",
       "native_validation": "NOT_RUN"
     }
   ],
