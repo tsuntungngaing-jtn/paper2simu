@@ -90,7 +90,7 @@ def build_view(plan, events, journal_sha256):
         if kind in WORK:
             n = nodes.get(node_id)
             if (n is None or event.get("revision_binding") != n["revision_binding"]
-                    or event.get("task_id", plan["task_id"]) != plan["task_id"]
+                    or event.get("task_id") != plan["task_id"]
                     or not event.get("evidence_refs")
                     or (kind == "work_completed" and not event.get("review_receipt"))):
                 unmapped["unbound_work"] += 1
@@ -102,6 +102,10 @@ def build_view(plan, events, journal_sha256):
             }[kind]
         if kind not in KINDS | WORK | TRIAL:
             unmapped["other_event"] += 1
+            continue
+        if kind in TRIAL and (event.get("task_id") != plan["task_id"]
+                              or event.get("plan_sha256") != digest):
+            unmapped["unbound_trial"] += 1
             continue
         bound = nodes.get(node_id) if kind in KINDS | WORK else None
         timeline.append({

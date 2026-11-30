@@ -41,7 +41,7 @@ def test_real_journal_shape_and_unverified_completion(tmp_path):
     events = [event(p, kind, idx) for idx, kind in enumerate(
         ["dispatch_intent", "dispatch_ack", "dispatch_claim", "dispatch_running"])]
     events.append(event(p, "dispatch_output", 4, artifacts={"artifact": "1"*64}))
-    events.append({"event": "work_completed", "node_id": "read", "revision_binding": "r1",
+    events.append({"event": "work_completed", "task_id": "fixture", "node_id": "read", "revision_binding": "r1",
                    "review_receipt": "r-review", "evidence_refs": ["receipt"]})
     ppath, jpath = tmp_path/"plan.json", tmp_path/"events.jsonl"
     ppath.write_text(json.dumps(p), encoding="utf-8")
@@ -55,6 +55,24 @@ def test_real_journal_shape_and_unverified_completion(tmp_path):
     assert v["nodes"][1]["dispatch_state"] == "NO_DISPATCH_RECORD"
     assert "STRUCTURAL RECORDS ONLY" in render_html(v)
     assert jpath.read_bytes() == raw
+
+
+def test_unbound_and_stale_events_do_not_enter_current_timeline():
+    p = plan()
+    good = {"event": "submitted", "event_id": "ok", "task_id": "fixture",
+            "plan_sha256": content_digest(p), "operation_id": "original"}
+    events = [
+        good,
+        dict(good, event_id="foreign", task_id="other"),
+        dict(good, event_id="stale", plan_sha256="0" * 64),
+        {"event": "submitted", "event_id": "missing"},
+        {"event": "work_blocked", "event_id": "unbound", "node_id": "read",
+         "revision_binding": "r1", "evidence_refs": ["receipt"]},
+    ]
+    view = build_view(p, events, "1" * 64)
+    assert [row["event_id"] for row in view["timeline"]] == ["ok"]
+    assert view["unmapped"] == {"unbound_trial": 3, "unbound_work": 1}
+    assert view["nodes"][0]["work_state"] == "NO_WORK_RECORD"
 
 
 def test_conflict_and_activation_fail_closed():
