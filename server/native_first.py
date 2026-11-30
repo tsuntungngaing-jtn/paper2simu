@@ -68,6 +68,9 @@ def plan_route(request):
     hard = request.get("require_hard_deadline")
     if type(hard) is not bool:
         return blocked("DEADLINE_REQUIREMENT_UNKNOWN")
+    mode = request.get('budget_mode', 'WALL_CLOCK')
+    if mode not in {'WALL_CLOCK', 'NATIVE_SOLVE_TIME'}:
+        return blocked('BUDGET_MODE_UNKNOWN')
     routes = request.get("routes")
     if not isinstance(routes, dict) or set(routes) - set(ROUTES[solver]):
         raise ValueError("route inventory must be scoped to selected solver")
@@ -95,6 +98,9 @@ def plan_route(request):
         if family == "saved_solution" and (request.get("allow_reuse") is not True
                 or not matching_history(request.get("expected_history"), request.get("observed_history"))):
             result["rejections"].append({"route": route, "reason": "HISTORY_IDENTITY_OR_REUSE_UNVERIFIED"})
+            continue
+        if mode == 'NATIVE_SOLVE_TIME' and operation in {'solve','replay'} and cap.get('native_solve_clock') != 'VERIFIED_PERSISTENT_PHASE_STOP':
+            result['rejections'].append({'route':route,'reason':'NATIVE_SOLVE_CLOCK_UNVERIFIED'})
             continue
         if hard and operation in {"solve", "replay"} and cap.get("hard_deadline") != "VERIFIED_ISOLATED":
             result["rejections"].append({"route": route, "reason": "HARD_DEADLINE_UNVERIFIED"})

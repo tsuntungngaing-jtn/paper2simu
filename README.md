@@ -209,3 +209,7 @@ Run `python -m unittest discover -s tests` for Python/protocol checks. Real COMS
 Software correctness and scientific correctness are reported separately.
 
 COMSOL direct saved-solution scalar evaluation candidate: `server/comsol_native_provider.py`, using a separately enrolled MPh client without MCP. Offline fixtures only; native acceptance NOT_RUN.
+
+PC10 production follow-up (v0.6.6-dev): [contract reconciliation, unlimited submissions and offline native-solve interval accounting](docs/pc10-production-followup-v066.md). Existing wall-clock and resource guards are preserved. Legacy isolated migration, actual A04 OS/provider ACL and production native-solve watchdog remain outstanding; no deployment or resource release.
+
+S04–S07 production candidates: [integration contract](docs/pc10-s04-s07-integration.md). Signed legacy isolated import, scoped A04 endpoint admission, persistent native solve clock and common independent timer bridge. Native vendor phase instrumentation and actual deployment validation remain NOT_RUN.

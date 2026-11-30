@@ -40,3 +40,7 @@ See [isolated executor integration](isolated-executor-v0.6.1.md). The separate o
 ## v0.6.6 native-first candidate
 
 The same hard deadline requirements apply to direct Journal, PyFluent, Java/MPh and Batch routes and MCP fallback. Route choice does not grant stop capability. Only deployment-verified isolated enforcement can admit a hard-required solve; no budget reset or replacement on uncertain termination. See [native-first contract](native-first-v066.md).
+
+## PC10 native-solve-time contract
+
+See [production follow-up](pc10-production-followup-v066.md). Existing CaseClock remains elapsed wall-clock. Explicit native-solve-only hard budgets require actual native phase timestamps, reconciled original run identities, persistent resource-side accounting and verified stop. The offline projection in server/native_solve_accounting.py is not that enforcement. Do not replace the old clock or admit such tasks with unsupported capabilities.

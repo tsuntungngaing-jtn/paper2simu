@@ -293,6 +293,8 @@ class Coordinator:
         canonical = os.path.normcase(Path(clock_path).resolve())
         requested = {"case_id": case_id, "clock_path": canonical, **dict(zip(_BUDGET_FIELDS, values))}
         with self._transaction() as (db, _):
+            if any(j['kind']=='native_solve' and j['request'].get('case_id')==case_id for j in self._jobs(db)):
+                raise CoordinationError('NATIVE_SOLVE_CLOCK_CASE_ALREADY_BOUND')
             previous = db.execute("SELECT * FROM cases WHERE case_id = ?", (case_id,)).fetchone()
             if previous is not None:
                 if dict(previous) != requested:

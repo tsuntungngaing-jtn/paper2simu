@@ -193,6 +193,8 @@ class Runtime:
         }
 
     def _submission_request_error(self, operation_id, require_hard_deadline):
+        if getattr(self, 'require_a04_gate', False):
+            return shared_guard.blocked('A04_SCOPED_ENDPOINT_REQUIRED')
         if self.tool_role != 'operator':
             return shared_guard.blocked('ROLE_FORBIDDEN')
         if operation_id is not None and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", operation_id):
@@ -214,7 +216,7 @@ class Runtime:
         return await loop.run_in_executor(self.executor,
             functools.partial(shared_guard.invoke, self, function, *args, **kwargs))
 
-    def _submission_budget(self, active: int, coordinated_jobs=None, receipts=None) -> dict:
+    def _submission_budget(self, active: int, coordinated_jobs=None, receipts=None, legacy_receipts=None) -> dict:
         # Call with self.lock held so status and admission use a consistent job count.
         limits = {}
         invalid = []
@@ -224,7 +226,11 @@ class Runtime:
             ('window_seconds', 'COMSOL_SUBMISSION_WINDOW_SECONDS', float, '86400'),
         ):
             try:
-                value = parse(os.getenv(variable, default))
+                raw = os.getenv(variable, default)
+                if key == 'submissions' and raw.strip().lower() == 'unlimited':
+                    limits[key] = None
+                    continue
+                value = parse(raw)
                 if value <= 0 or (parse is float and not math.isfinite(value)):
                     raise ValueError
                 limits[key] = value
@@ -232,18 +238,20 @@ class Runtime:
                 invalid.append(variable)
 
         total = len(self.jobs) + len(self.journal_errors)
-        if self.coordination_path or self.resource_id or self.reconciliation_trust:
+        if self.coordination_path or self.resource_id or self.reconciliation_trust or getattr(self, 'legacy_isolated_migration', False):
             try:
                 if coordinated_jobs is None:
                     c = shared_guard.coordinator(self, required=True)
                     with c.history_snapshot() as (roots, rows):
                         receipts = shared_guard.history_receipts(self, c, roots)
+                        legacy_receipts = shared_guard.legacy_receipts(self, c, roots)
                 else:
                     rows = coordinated_jobs
                 if receipts:
                     local_paths = {self.output_root / 'job-manifests' / (jid + '.json') for jid in self.jobs}
                     total += len(receipts.keys() - local_paths)
-                rows = [r for r in rows if r['kind'] in {'shared_job', 'isolated'}]
+                total += len(legacy_receipts or {})
+                rows = [r for r in rows if r['kind'] in {'shared_job', 'isolated', 'native_solve'}]
                 represented = {j.get('coordination_job_id') for j in self.jobs.values()}
                 total += sum(r['job_id'] not in represented for r in rows)
                 active = max(active, sum(not r['released'] for r in rows))
@@ -264,8 +272,8 @@ class Runtime:
         for key, used, code in (('active_jobs', active, 'ACTIVE_JOB_LIMIT_REACHED'),
                                 ('submissions', total, 'TOTAL_SUBMISSION_LIMIT_REACHED')):
             limit = limits[key]
-            budget[key].update(limit=limit, remaining=max(0, limit - used))
-            if used >= limit:
+            budget[key].update(limit=limit, remaining=None if limit is None else max(0, limit - used))
+            if limit is not None and used >= limit:
                 budget['block_reasons'].append(code)
         if remaining == 0:
             budget['block_reasons'].append('SUBMISSION_WINDOW_EXPIRED')
@@ -834,6 +842,8 @@ class Runtime:
             await asyncio.sleep(0.1)
 
     def cancel_job(self, job_id: str | None) -> dict:
+        if getattr(self, "require_a04_gate", False):
+            return shared_guard.blocked("A04_SCOPED_ENDPOINT_REQUIRED")
         if not job_id or job_id not in self.futures:
             return {"success": False, "error": "No matching job."}
         if self.futures[job_id].cancel():

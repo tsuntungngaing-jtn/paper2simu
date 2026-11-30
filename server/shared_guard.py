@@ -25,11 +25,13 @@ def configure(runtime):
     runtime.executor_id = os.getenv('PAPER2SIMU_EXECUTOR_ID')
     runtime.isolated_enabled = os.getenv('PAPER2SIMU_ALLOW_ISOLATED') == '1'
     runtime.reconciliation_trust = os.getenv('PAPER2SIMU_RECONCILIATION_TRUST')
+    runtime.legacy_isolated_migration = os.getenv('PAPER2SIMU_LEGACY_ISOLATED_MIGRATION') == '1'
+    runtime.require_a04_gate = os.getenv('PAPER2SIMU_REQUIRE_A04_GATE') == '1'
     runtime._native_context = threading.local()
 
 
 def coordinator(runtime, required=False, enroll=False):
-    if not runtime.coordination_path and not runtime.resource_id and not required and not runtime.reconciliation_trust:
+    if not runtime.coordination_path and not runtime.resource_id and not required and not runtime.reconciliation_trust and not getattr(runtime, 'legacy_isolated_migration', False):
         return None
     if not runtime.coordination_path or not runtime.resource_id:
         raise CoordinationError('COORDINATION_CONFIGURATION_REQUIRED')
@@ -48,6 +50,8 @@ def case_admission(runtime, case_id):
     """Use the resource's original clock even from a root without a local clock."""
     from .case_clock import admission
     c = coordinator(runtime)
+    if c and case_id and any(j['kind']=='native_solve' and j['request'].get('case_id')==case_id for j in c.inspect()):
+        return {'allowed':False,'error':'NATIVE_SOLVE_CLOCK_CASE_ALREADY_BOUND'}
     bound = c.case(case_id) if c and case_id else None
     path = Path(bound['clock_path']) if bound else runtime.case_clock_path
     if bound or runtime.case_clock_required or path.exists():
@@ -58,11 +62,16 @@ def case_admission(runtime, case_id):
     return {'allowed': True}
 
 
-def check_history(roots, jobs, operation_id=None, receipts=None):
+def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts=None):
+    legacy_receipts = legacy_receipts or {}
+    legacy_ops = {s['operation_id'] for s in legacy_receipts.values()}
+    if len(legacy_ops) != len(legacy_receipts) or operation_id in legacy_ops:
+        raise CoordinationError('LEGACY_OPERATION_CONFLICT')
     known = {j['job_id']: j for j in jobs}
     operations = {j['operation_id'] for j in jobs}
     seen = set()
     seen_jobs = set()
+    seen_legacy = set()
     for root in roots:
         if not root.is_dir():
             raise CoordinationError('HISTORY_ROOT_UNAVAILABLE: '+str(root))
@@ -81,7 +90,7 @@ def check_history(roots, jobs, operation_id=None, receipts=None):
                     raise ValueError('duplicate historical job identity')
                 seen_jobs.add(row['job_id'])
                 op = row.get('operation_id')
-                if op and op in seen:
+                if op and (op in seen or op in legacy_ops):
                     raise ValueError('duplicate historical operation')
                 if op:
                     seen.add(op)
@@ -112,7 +121,20 @@ def check_history(roots, jobs, operation_id=None, receipts=None):
                 continue
             try:
                 row = json.loads((folder/'request.json').read_text(encoding='utf-8'))
+                if folder in legacy_receipts:
+                    statement = legacy_receipts[folder]
+                    op = statement['operation_id']
+                    if (row.get('operation_id') != op or op in seen or op in operations
+                            or row.get('job_id') or row.get('owner')
+                            or hashlib.sha256((folder/'request.json').read_bytes()).hexdigest() != statement['request_sha256']
+                            or hashlib.sha256((folder/'state.json').read_bytes()).hexdigest() != statement['state_sha256']):
+                        raise ValueError('legacy mapping conflict or drift')
+                    seen.add(op)
+                    seen_legacy.add(folder)
+                    continue
                 claim = known.get(row.get('job_id'))
+                if row.get('operation_id') in legacy_ops:
+                    raise ValueError('legacy operation collides with coordinated history')
                 if (not claim or claim['kind'] != 'isolated'
                         or Path(claim['request'].get('output_root', '')) != root
                         or claim['operation_id'] != row.get('operation_id')
@@ -120,6 +142,8 @@ def check_history(roots, jobs, operation_id=None, receipts=None):
                     raise ValueError('unregistered isolated history')
             except (OSError, ValueError) as exc:
                 raise CoordinationError('HISTORY_UNRESOLVED: '+str(folder)) from exc
+    if seen_legacy != set(legacy_receipts):
+        raise CoordinationError('LEGACY_MAPPING_ORIGINAL_MISSING')
 
 
 def history_receipts(runtime, c, roots):
@@ -129,7 +153,18 @@ def history_receipts(runtime, c, roots):
     return verified_history(c, roots, runtime.reconciliation_trust)
 
 
+def legacy_receipts(runtime, c, roots):
+    if not getattr(runtime, 'legacy_isolated_migration', False):
+        return {}
+    if not runtime.reconciliation_trust:
+        raise CoordinationError('LEGACY_MIGRATION_TRUST_REQUIRED')
+    from .legacy_isolated_migration import verified_history
+    return verified_history(c, roots, runtime.reconciliation_trust)
+
+
 def reserve(runtime, operation_id, request, kind):
+    if getattr(runtime, 'require_a04_gate', False):
+        raise CoordinationError('A04_SCOPED_ENDPOINT_REQUIRED')
     if runtime.tool_role != 'operator':
         raise CoordinationError('ROLE_FORBIDDEN')
     c = coordinator(runtime, enroll=True)
@@ -137,9 +172,10 @@ def reserve(runtime, operation_id, request, kind):
         return None
     def admission(roots, jobs):
         receipts = history_receipts(runtime, c, roots)
-        check_history(roots, jobs, operation_id, receipts)
+        legacy = legacy_receipts(runtime, c, roots)
+        check_history(roots, jobs, operation_id, receipts, legacy)
         if kind != 'shared_call':
-            budget = runtime._submission_budget(len(runtime._active_jobs()), coordinated_jobs=jobs, receipts=receipts)
+            budget = runtime._submission_budget(len(runtime._active_jobs()), coordinated_jobs=jobs, receipts=receipts, legacy_receipts=legacy)
             if not budget['can_submit']:
                 raise CoordinationError('SUBMISSION_BUDGET_EXHAUSTED: '+','.join(budget['block_reasons']))
     return c.reserve(operation_id, request, runtime.runtime_id, kind, check_history=admission)
@@ -147,6 +183,8 @@ def reserve(runtime, operation_id, request, kind):
 
 def invoke(runtime, function, *args, claim=None, **kwargs):
     """Reentrant only on the thread currently executing this owned native call."""
+    if getattr(runtime, 'require_a04_gate', False):
+        return blocked('A04_SCOPED_ENDPOINT_REQUIRED')
     if runtime.tool_role != 'operator':
         return blocked('ROLE_FORBIDDEN')
     context = runtime._native_context

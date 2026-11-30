@@ -38,3 +38,9 @@ Controlled comparison: same frozen paper/case/version/resource/time and held-out
 See [RM11-derived Fluent and COMSOL replay intake](fluent-native-provider-candidate.md). The archived HDF read and fixed Journal binding are implemented; the shared dependency manifest checks named bytes for both solver families. COMSOL candidate binding calls the existing command builder. No new launch authority or claim of actual new-solver execution follows. Historical RM11 native runs are method evidence only; do not relabel them as v0.6.6 native acceptance.
 
 COMSOL direct saved-scalar candidate is now implemented using MPh on an independently enrolled dedicated client; no fresh solve or save, explicit solution/dataset identity, reviewed expression and unit. Native validation remains NOT_RUN.
+
+## PC10 contract differences
+
+See [production follow-up](pc10-production-followup-v066.md). Native and MCP lanes share actual A04 permission, historical migration and immutable case-budget requirements. An elapsed-wall-time route is not automatically compatible with a native-solve-time contract. Offline projections do not satisfy production hard-stop gates.
+
+S04–S07: [PC10 production infrastructure candidates](pc10-s04-s07-integration.md) add a common trusted-host endpoint and Native Solve Clock. Route planning must explicitly declare NATIVE_SOLVE_TIME and verified persistent phase stop; no implicit production enrollment.

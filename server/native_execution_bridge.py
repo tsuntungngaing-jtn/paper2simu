@@ -1,0 +1,235 @@
+"""S05-S07 common native endpoint and independent per-solve watchdog.
+
+A trusted host supplies enrolled vendor-specific phase instrumentation and an
+owned process controller. No generic Journal parser, OS ACL issuer, or
+unverified solver launcher is installed here. Both solver families use the
+canonical Coordinator and persistent Native Clock. A lost event/host retains
+the original claim; no speculative release or replacement submission.
+"""
+from threading import Lock, Timer
+import time
+from pathlib import Path
+from .a04_resource_gate import require_write
+from .native_first import digest
+from .review_authority import require_verified, content_digest
+from . import shared_guard
+from .native_solve_accounting import NS
+
+class NativeExecutionBridge:
+    def __init__(self,*,runtime,clock,authority,observe_peer,observe_phase,owned_stop,
+                 verify_terminal,now_ns=time.time_ns,timer_factory=Timer):
+        self.runtime=runtime; self.clock=clock; self.authority=authority
+        self.observe_peer=observe_peer; self.observe_phase=observe_phase
+        self.owned_stop=owned_stop; self.verify_terminal=verify_terminal
+        self.now_ns=now_ns; self.timer_factory=timer_factory
+        if not all(callable(fn) for fn in (observe_peer,observe_phase,owned_stop,verify_terminal)):
+            raise ValueError("trusted endpoint and native observer/stop callbacks required")
+        self._lock=Lock(); self._timer=None; self._stop_attempted=False
+        self._scope=None; self._row=None; self._run=None; self._gate=None
+
+    def reserve(self,scope,*,native_run_id,capability_receipt):
+        if self._row is not None: raise ValueError("bridge already bound to original operation")
+        if not getattr(self.runtime,"require_a04_gate",False):
+            raise PermissionError("strict A04 endpoint configuration required")
+        gate=require_write(scope=scope,authority=self.authority,observe_peer=self.observe_peer,now_ns=self.now_ns)
+        if scope["operation"] not in {"solve","replay"} or not isinstance(native_run_id,str) or not native_run_id.strip():
+            raise ValueError("one actual solve operation/run identity required")
+        if scope["resource_id"]!=self.runtime.resource_id or Path(scope["output_root"])!=self.runtime.output_root:
+            raise PermissionError("resource or output scope mismatch")
+        if (not isinstance(capability_receipt,dict) or capability_receipt.get("route")!=scope["route"]
+                or capability_receipt.get("phase_barrier")!="VERIFIED"
+                or capability_receipt.get("owned_stop")!="VERIFIED"
+                or capability_receipt.get("independent_watchdog")!="VERIFIED"
+                or capability_receipt.get("budget_mode")!="NATIVE_SOLVE_TIME"
+                or not digest(capability_receipt.get("evidence_sha256"))):
+            raise PermissionError("deployment-specific phase/owned-stop capability required")
+        require_verified(self.authority,"native_solve_route_enrollment",{"scope":scope,"capability":capability_receipt})
+        c=shared_guard.coordinator(self.runtime,required=True,enroll=True)
+        if any(self.clock.path.is_relative_to(root) for root in c.roots()):
+            raise PermissionError('native clock must be outside writable output roots')
+        view=self.clock.status()
+        if not view["can_reserve"] or view["case_id"]!=scope["case_id"] or view["resource_id"]!=scope["resource_id"]:
+            raise ValueError("native clock not admissible")
+        contract,_=self.clock.attempt(scope["operation_id"])
+        st=c.path.stat()
+        expected=content_digest({"path":str(c.path),"device":st.st_dev,"inode":st.st_ino,"resource_id":c.resource_id})
+        if contract["coordinator_identity"]!=expected or c.case(scope["case_id"]) is not None:
+            raise ValueError("clock belongs to another ledger or legacy wall-clock case")
+        request={"scope":scope,"output_root":scope["output_root"],"case_id":scope["case_id"],
+                 "native_run_id":native_run_id,"clock_path":str(self.clock.path),"grant_sha256":gate["binding_sha256"]}
+        def admit(roots,jobs):
+            receipts=shared_guard.history_receipts(self.runtime,c,roots)
+            legacy=shared_guard.legacy_receipts(self.runtime,c,roots)
+            shared_guard.check_history(roots,jobs,scope["operation_id"],receipts,legacy)
+            # Canonical resource stores all native reservations; refuse use of
+            # another clock path for the same physical case.
+            for j in jobs:
+                q=j["request"]
+                if (q.get("case_id")==scope["case_id"] or q.get("task_case_id")==scope["case_id"]) and (
+                        j["kind"]!="native_solve" or q.get("clock_path")!=str(self.clock.path)):
+                    raise ValueError("original case has incompatible clock/operation history")
+            budget=self.runtime._submission_budget(0,coordinated_jobs=jobs,receipts=receipts,legacy_receipts=legacy)
+            if not budget["can_submit"]: raise ValueError("operational submission budget blocked")
+        row=c.reserve(scope["operation_id"],request,scope["actor_id"],"native_solve",check_history=admit)
+        if row["existing"]:
+            raise ValueError("original operation already reserved; reconcile, never re-launch")
+        self._scope=dict(scope); self._row=row; self._run=native_run_id; self._gate=gate; self.c=c
+        event=dict(operation_id=scope["operation_id"],native_run_id=native_run_id,at_ns=self.now_ns(),
+                   evidence_sha256=gate["binding_sha256"],provider=scope["route"],claim_id=row["job_id"],
+                   owner=row["owner"],resource_id=scope["resource_id"],case_id=scope["case_id"],grant_sha256=gate["binding_sha256"])
+        self.clock.append("reserve",event)
+        return {"job_id":row["job_id"],"operation_id":scope["operation_id"],"state":"RESERVED",
+                "execution_performed":False,"native_validation":"NOT_RUN"}
+
+    def _claim(self,phase):
+        if self._row is None: raise ValueError("original claim required")
+        row=self.c.get(job_id=self._row["job_id"])
+        if not row or row["released"] or row["owner"]!=self._row["owner"] or row["state"]!=phase:
+            raise ValueError("original resource claim unavailable")
+        return row
+
+    def begin_preparation(self):
+        self._claim("reserved")
+        gate=require_write(scope=self._scope,authority=self.authority,observe_peer=self.observe_peer,now_ns=self.now_ns)
+        if gate["binding_sha256"]!=self._gate["binding_sha256"]: raise PermissionError("original peer changed")
+        self.c.transition(self._row["job_id"],self._row["owner"],"launching")
+
+    def _stop(self):
+        # The timer never waits for the database or a remote Agent. The enrolled
+        # resource-side callback controls only this owned run.
+        with self._lock:
+            if self._stop_attempted: return
+            self._stop_attempted=True
+        self.owned_stop(self._row["job_id"],self._run)
+
+    def before_native_solve(self):
+        """Called at verified native start barrier, before releasing the solver.
+
+        The trusted adapter must keep the native solve held until this method
+        returns. Timestamp source/precision and startup barrier are deployment
+        validation requirements, not inferred from process launch.
+        """
+        self._claim("launching")
+        gate=require_write(scope=self._scope,authority=self.authority,observe_peer=self.observe_peer,now_ns=self.now_ns)
+        if gate["binding_sha256"]!=self._gate["binding_sha256"]: raise PermissionError("original peer changed")
+        view=self.clock.status()
+        remaining=view["remaining_settled_ns"]
+        if remaining is None or remaining<=0: raise ValueError("native solve budget unavailable")
+        event=self.observe_phase("start",self._scope,self._run)
+        self.clock.append("start",event)
+        remaining-=max(0,self.now_ns()-event["at_ns"])
+        remaining=min(remaining,self._scope["expires_ns"]-self.now_ns())
+        if remaining<=0:
+            self._stop()
+            raise ValueError("native budget/grant exhausted before solver release")
+        self._timer=self.timer_factory(remaining/NS,self._stop)
+        self._timer.daemon=True
+        self._timer.start()
+        try:
+            self.c.transition(self._row["job_id"],self._row["owner"],"running")
+        except BaseException:
+            self._stop()
+            raise
+        if self._stop_attempted or self.now_ns()>=self._scope["expires_ns"]:
+            self._stop()
+            raise ValueError("watchdog or grant expired before native solve release")
+        return {"remaining_at_barrier_ns":remaining,"watchdog_armed":True}
+
+    def native_solve_ended(self):
+        """Actual native phase-end evidence; saving is not charged afterwards."""
+        self._claim("running")
+        event=self.observe_phase("end",self._scope,self._run)
+        result=self.clock.append("end",event)
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer.join()
+        return result
+
+    def finalize(self):
+        """Only verified owned process termination can release canonical claim."""
+        self._claim("running")
+        _contract,attempt=self.clock.attempt(self._scope["operation_id"])
+        if not attempt or "end" not in attempt: raise ValueError("native solve end unresolved")
+        proof=self.verify_terminal(self._scope,self._row,self._run)
+        if (not isinstance(proof,dict) or proof.get("job_id")!=self._row["job_id"]
+                or proof.get("native_run_id")!=self._run or type(proof.get("active_processes")) is not int
+                or proof["active_processes"]!=0 or not digest(proof.get("evidence_sha256"))):
+            raise ValueError("original owned termination not established")
+        require_verified(self.authority,"native_solve_terminal",{"scope":self._scope,"proof":proof})
+        event=self.observe_phase("terminal",self._scope,self._run)
+        if event["evidence_sha256"]!=proof["evidence_sha256"]: raise ValueError("terminal evidence mismatch")
+        result=self.clock.append("terminal",event)
+        self.c.release(self._row["job_id"],self._row["owner"],{"native_stopped":True,"evidence":proof})
+        return dict(result,resource_retained=False,scientific_status="NOT_RUN",
+                    stop_requested=self._stop_attempted)
+
+
+def reconcile_terminal(*, runtime, clock, authority, operation_id, end_event, terminal_event, proof):
+    """Independently adjudicate an original terminal run after host restart.
+
+    No new execution or peer substitution; a stopped process with unknown
+    solve-end cannot be settled by merely claiming its budget was zero.
+    """
+    c=shared_guard.coordinator(runtime,required=True)
+    row=c.get(operation_id=operation_id)
+    if not row or row["kind"]!="native_solve":
+        raise ValueError("original native claim missing")
+    request=row["request"]
+    contract,attempt=clock.attempt(operation_id)
+    st=c.path.stat()
+    expected=content_digest({"path":str(c.path),"device":st.st_dev,"inode":st.st_ino,"resource_id":c.resource_id})
+    if (request["clock_path"]!=str(clock.path) or contract["coordinator_identity"]!=expected
+            or not attempt or attempt["reserve"]["claim_id"]!=row["job_id"]
+            or attempt["reserve"]["owner"]!=row["owner"] or "start" not in attempt):
+        raise ValueError("original clock/claim binding unresolved")
+    run=request["native_run_id"]
+    if (not isinstance(proof,dict) or proof.get("job_id")!=row["job_id"]
+            or proof.get("native_run_id")!=run or type(proof.get("active_processes")) is not int
+            or proof["active_processes"]!=0 or not digest(proof.get("evidence_sha256"))
+            or terminal_event.get("evidence_sha256")!=proof["evidence_sha256"]):
+        raise ValueError("verified original process termination required")
+    require_verified(authority,"native_solve_terminal_reconciliation",{"original_request":request,
+                "job_id":row["job_id"],"proof":proof,"end":end_event,"terminal":terminal_event})
+    if row["released"]:
+        if attempt.get("end")!=end_event or attempt.get("terminal")!=terminal_event:
+            raise ValueError("released operation evidence conflict")
+        return dict(clock.status(),resource_retained=False,existing=True)
+    if row["state"] not in {"running","stopping"}:
+        raise ValueError("original claim phase unresolved")
+    for event in (end_event,terminal_event):
+        if event.get("operation_id")!=operation_id or event.get("native_run_id")!=run:
+            raise ValueError("terminal event belongs to another operation")
+    clock.append("end",end_event)
+    result=clock.append("terminal",terminal_event)
+    c.release(row["job_id"],row["owner"],{"native_stopped":True,"evidence":proof})
+    return dict(result,resource_retained=False,existing=False)
+
+
+def execute_enrolled(bridge,scope,*,native_run_id,capability_receipt,adapter):
+    """Host-side adapter protocol: preparation -> held solve -> save -> terminal.
+
+    The adapter is a trusted, independently enrolled implementation, not a
+    user-supplied executable or script. Its preparation must not run a solve;
+    only the guarded call below may release a verified native phase barrier.
+    Failures retain the original claim for reconciliation. This entrypoint
+    does not claim a vendor implementation is installed.
+    """
+    if getattr(adapter,"route",None)!=scope["route"]:
+        raise ValueError("adapter route does not match scope")
+    if not all(callable(getattr(adapter,k,None)) for k in ("prepare_held","solve_once","save_and_close")):
+        raise ValueError("enrolled adapter protocol incomplete")
+    require_verified(bridge.authority,"native_solve_adapter_instance",{"scope":scope,"capability":capability_receipt})
+    bridge.reserve(scope,native_run_id=native_run_id,capability_receipt=capability_receipt)
+    bridge.begin_preparation()
+    try:
+        adapter.prepare_held()
+        bridge.before_native_solve()
+        adapter.solve_once()
+        bridge.native_solve_ended()
+        adapter.save_and_close()
+        return bridge.finalize()
+    except BaseException:
+        # No clock reset or automatic release, including on a lost response.
+        # The resource-side controller is independent of the Codex chat.
+        bridge._stop()
+        raise
