@@ -67,3 +67,7 @@ Round 2: require explicit thread identity for replay. Reject cross-thread used e
 ## v0.6.4-dev pilot
 
 The transaction handoff projection is candidate evidence only. Do not promote it to production TRACE used until actual consumer, independent review and host provenance have been verified. Preserve the original P2S-TRACE-1.0 policy and compatibility declaration; this development build is not a certified new TRACE protocol.
+
+## v0.6.5-dev progress projection
+
+Use [the read-only dashboard](../docs/agent-observability-v065.md) as an optional derived view of the approved plan and original journal. It distinguishes planned roles, recorded dispatch phases, recorded completions and structurally matched handoffs from independently authenticated actions. E1–E4 are explanatory evidence questions, not replacements for L0–L5 or new approval levels. No dispatch, journal append, receipt issuance, native submission, clock update or resource release is authorized by the view. Missing evidence stays UNKNOWN. Revision activation requires the approved history; the standalone view rejects such journals instead of guessing the active revision. Do not publish private dashboard outputs or claim a complete live collector from this release.

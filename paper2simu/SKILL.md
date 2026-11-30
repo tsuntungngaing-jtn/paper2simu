@@ -4,7 +4,7 @@ description: Reproduce engineering papers, build reusable article knowledge pack
 license: MIT
 metadata:
   display_name: Paper2Simu
-  version: "0.6.4.dev0"
+  version: "0.6.5.dev0"
   compatibility: "COMSOL MCP + official PyFluent MCP (separate installations)"
 ---
 
@@ -37,6 +37,10 @@ Older references describe optional validation/RSI workflows and historical polic
 ## Native workflow and multi-agent supervision
 
 For new/edited CFD models and paper reproduction, load [native supervised workflow](../docs/native-supervised-workflow.md). For eligible multi-stage tasks, load [multi-agent orchestration](../docs/multi-agent-orchestration.md) and use the host's real subagent interface to delegate independent evidence and review tasks. In multi-agent mode the parent Orchestrator does not write native models; the dedicated Executor is sole writer after current independent admission. Load role registry, integrated SRS and fault routing. Use offline check_multi_agent_v051.py for knowledge receipts, scoped mutation/solve admission, recovery, final acceptance and knowledge promotion. Verify actual writer/tool isolation or BLOCKED/explicit single-agent fallback; never bypass veto or unknown job. Never fabricate a subagent run. If delegation or verified worker isolation is unavailable, explicitly record SINGLE_AGENT_FALLBACK and follow the same native workflow. Do not silently classify fallback as multi-agent. Execute supported native MCP operations and read back stages; do not hand users code to paste. For authorized unattended solves own the observe/diagnose/plan/admit/apply/readback/retest loop using existing journals, recovery and budgets. No user error question needed for routine authorized repair. Use the offline supervision decision helper as advisory, not authorization. Native state and Desktop display are separate; no GUI bypass or concurrent writers. Ongoing monitoring requires active host/scheduler. Read-only tasks gain no mutation/solve authority.
+
+## Agent progress visualization (v0.6.5-dev)
+
+For multi-agent tasks use [Agent observability](../docs/agent-observability-v065.md) and the companion execution trace contract. Generate a private read-only dashboard from the current approved strict task plan and original journal using `python -m scripts.agent_progress PLAN JOURNAL OUTPUT_DIR --watch`. Only run watch in an authorized persistent local process; a one-shot invocation creates a snapshot instead. Record actual source availability and missing bindings. The display does not authenticate host actions, infer native execution, certify adoption or independent review, or authorize work. Keep E1–E4 as evidence questions mapped to the unchanged L0–L5 protocol, not a new approval system. A00 is the Orchestrator; A01–A09 are the nine specialists. Preserve conditional roles, all existing vetoes, clocks, budgets and the unique A04 writer. Do not modify the production journal to improve dashboard coverage.
 
 ## Portable native workflows
 
