@@ -12,10 +12,11 @@ def plan():
     return {"task_id": "fixture", "work_schema": "work-nodes/2", "work_nodes": [
         {"id": "read", "action": "read", "owner_role": "A01", "operation_scope": "read_only",
          "completion_evidence": "receipt", "resource_domain": "fixture:local", "revision_binding": "r1",
-         "depends_on": [], "failure_edges": [], "attempt_budget": 1},
+         "depends_on": [], "failure_edges": [], "attempt_budget": 1, "required_artifacts": ["artifact"]},
         {"id": "solve", "action": "solve", "owner_role": "A04", "operation_scope": "native_submission",
          "completion_evidence": "receipt", "resource_domain": "fixture:local", "revision_binding": "r1",
-         "depends_on": ["read"], "failure_edges": [], "attempt_budget": 1, "requires_submission": True},
+         "depends_on": ["read"], "failure_edges": [], "attempt_budget": 1, "requires_submission": True,
+         "required_artifacts": ["solve-receipt"]},
     ]}
 
 
