@@ -159,6 +159,51 @@ def _table(headers, rows):
     ) + "</tbody></table>"
 
 
+
+def _visual_roles(view):
+    """Graphical record coverage, not measured agent completion."""
+    html = '<section class="cards">'
+    for r in view["roles"]:
+        n = r["planned"]
+        label = escape(r["role"] + " · " + r["label"])
+        html += '<article class="role-card"><strong>'+label+'</strong>'
+        if not n:
+            html += '<p class="muted">Not in this plan</p></article>'
+            continue
+        for name, value in (("Dispatch recorded", r["dispatch_recorded"]),
+                            ("Output recorded", r["outputs_recorded"]),
+                            ("Completion recorded (unverified)", r["completion_recorded"])):
+            width = 100 * min(value, n) / n
+            html += '<div class="bar-label">'+name+' <b>'+str(value)+'/'+str(n)+'</b></div>'
+            html += '<div class="meter"><span style="width:'+str(width)+'%"></span></div>'
+        html += '<p class="muted">E1–E4: UNKNOWN · '+str(r["adoptions_recorded"])+' recorded adoption edge(s)</p></article>'
+    return html + '</section>'
+
+
+def _visual_timeline(view):
+    """Plot actual recorded timestamps as dots; never estimate durations."""
+    points = [e for e in view["timeline"][-200:] if e["timestamp"] != "UNKNOWN"]
+    if not points:
+        return '<p class="muted">No mapped offset-aware timestamps; time plot unavailable.</p>'
+    stamps = [datetime.fromisoformat(e["timestamp"]).timestamp() for e in points]
+    lo, hi = min(stamps), max(stamps)
+    roles = list(ROLES) + ["UNKNOWN"]
+    height = 30+len(roles)*25
+    svg = ['<svg role="img" aria-label="Recorded event timestamps by role" viewBox="0 0 980 '+str(height)+'" xmlns="http://www.w3.org/2000/svg">']
+    for i, role in enumerate(roles):
+        y = 20+25*i
+        svg.append(f'<text x="8" y="{y+4}" font-size="11" fill="#34475c">{role}</text>')
+        svg.append(f'<line x1="115" x2="960" y1="{y}" y2="{y}" stroke="#dce3ea"/>')
+    for e, stamp in zip(points, stamps):
+        x = 115+845*(stamp-lo)/(hi-lo) if hi>lo else 115
+        y = 20+25*roles.index(e["role"])
+        colour = "#a66c25" if e["event"] in {"dispatch_unknown","work_blocked","dispatch_failed"} else "#4979a8"
+        label = escape(e["timestamp"]+" · "+e["event"]+" · "+e["node_id"])
+        svg.append(f'<circle cx="{x:.2f}" cy="{y}" r="4" fill="{colour}"><title>{label}</title></circle>')
+    svg.append('</svg>')
+    return '<div class="plot">'+''.join(svg)+'</div><p class="muted">'+escape(min(e["timestamp"] for e in points))+' — '+escape(max(e["timestamp"] for e in points))+' · Points represent recorded events only; overlapping events may coincide. Missing timestamps are omitted; no execution durations or liveness inferred.</p>'
+
+
 def render_html(view, interval=None):
     refresh = f'<meta http-equiv="refresh" content="{interval}">' if interval else ""
     head = """<!doctype html><html lang="en"><meta charset="utf-8">
@@ -172,6 +217,11 @@ table{width:100%;border-collapse:collapse;background:white;margin-bottom:16px;fo
 th,td{text-align:left;padding:10px;border-bottom:1px solid #dce3ea;overflow-wrap:anywhere}th{background:#e6edf5}
 .meter{height:7px;background:#dce3ea;margin-top:4px}.meter span{display:block;height:7px;background:#4979a8}
 small{overflow-wrap:anywhere} .scroll{overflow-x:auto}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:16px 0}
+.role-card{background:white;border:1px solid #dce3ea;border-radius:8px;padding:12px}
+.bar-label{display:flex;justify-content:space-between;gap:8px;font-size:12px;margin-top:9px}
+.muted{color:#607082;font-size:12px}.plot{background:white;border:1px solid #dce3ea;border-radius:8px;padding:8px}
+.plot svg{width:100%;height:auto}
 </style>"""
     if "error" in view:
         return head + refresh + '<body><h1>Paper2Simu — snapshot unavailable</h1><p class="notice">Source invalid, unavailable or changed. No progress inferred. ' + escape(view["error"]) + '</p></body></html>'
@@ -180,7 +230,7 @@ small{overflow-wrap:anywhere} .scroll{overflow-x:auto}
     html += '<p class="notice"><strong>STRUCTURAL RECORDS ONLY</strong> · No live host authentication, native execution authority or scientific PASS. This page refreshes records, not agents. E1–E4 remain UNKNOWN until independently verified.</p>'
     html += "<p>Task: "+esc(view["task_id"])+" · Snapshot: "+esc(view["snapshot_at_utc"])+" · Events: "+esc(view["input_event_count"])+"</p>"
     html += "<small>Plan SHA-256: "+esc(view["plan_sha256"])+"<br>Journal SHA-256: "+esc(view["journal_sha256"])+"</small>"
-    html += "<h2>Roles — A00 orchestrator + nine specialists</h2><div class='scroll'>"
+    html += "<h2>Roles — A00 orchestrator + nine specialists</h2>"+_visual_roles(view)+"<div class='scroll'>"
     html += _table(["Role","Planned nodes","Dispatch records","Outputs","Adoptions","Completion records","Applicability","E1 / E2 / E3 / E4"],[
         (r["role"]+" "+r["label"],r["planned"],r["dispatch_recorded"],r["outputs_recorded"],r["adoptions_recorded"],
          r["completion_recorded"],r["applicability"],"UNKNOWN / UNKNOWN / UNKNOWN / UNKNOWN") for r in view["roles"]
@@ -191,6 +241,7 @@ small{overflow-wrap:anywhere} .scroll{overflow-x:auto}
          n["artifact_count"],n["recorded_adoptions"],n["thread_id"],n["dispatch_id"]) for n in view["nodes"]])+"</div>"
     html += "<h2>Recorded downstream adoption (structural only)</h2>"+_table(["Producer","Consumer","Artifact","Status"],
         [(e["producer"],e["consumer"],e["artifact"],e["status"]) for e in view["edges"]])
+    html += "<h2>Recorded event time plot</h2>"+_visual_timeline(view)
     html += "<h2>Event timeline — original journal order, latest 200 displayed</h2><div class='scroll'>"+_table(
         ["UTC (if recorded)","Event","Role","Node","Operation","Job","Runtime","Receipt"],[
         (e["timestamp"],e["event"],e["role"],e["node_id"],e["operation_id"],e["job_id"],e["runtime_id"],e["receipt_id"])

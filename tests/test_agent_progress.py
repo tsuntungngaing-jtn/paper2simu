@@ -72,3 +72,15 @@ def test_partial_journal_and_html_escape(tmp_path):
     with pytest.raises(ValueError):
         read_view(ppath, jpath)
     assert "<script>" not in render_html({"error": "<script>"})
+
+
+def test_visualization_uses_recorded_timestamps_only():
+    p = plan()
+    ev = event(p, "dispatch_intent", 0, timestamp_utc="2026-01-01T10:00:00+00:00")
+    v = build_view(p, [ev], "0"*64)
+    page = render_html(v)
+    assert 'class="role-card"' in page
+    assert "Recorded event timestamps by role" in page
+    assert "2026-01-01T10:00:00+00:00" in page
+    assert "no execution durations" in page
+    assert "No mapped offset-aware timestamps" in render_html(build_view(p, [], "0"*64))
