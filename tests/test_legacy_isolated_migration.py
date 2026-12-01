@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from server.coordination import Coordinator, initialize as init_coordinator
 from server.historical_evidence import canonical
-from server.legacy_isolated_migration import initialize, append, verified_history
+from server.legacy_isolated_migration import initialize, append, verified_history, prepare_review, verify
 from server.shared_guard import check_history
 
 class LegacyMigrationTests(unittest.TestCase):
@@ -79,3 +79,24 @@ class LegacyMigrationTests(unittest.TestCase):
         with self.assertRaises(ValueError): check_history(self.roots,[],legacy_receipts=legacy)
         self.req.write_text(self.req.read_text()+" ")
         with self.assertRaises(ValueError): verified_history(self.c,self.roots,self.trust)
+
+    def test_prepare_review_signing_protocol_compatibility(self):
+        statement = self.packet()["statement"]
+        signed = {}
+        for idx, (role, principal) in enumerate((("independent_reviewer", "review"), ("resource_admin", "admin"))):
+            body = prepare_review(self.c, self.roots, self.folder, statement, self.trust, role, principal, signed.get("review"))
+            signature = self.keys[idx].sign(canonical(body))
+            signed[("review", "approval")[idx]] = dict(principal=principal, signed_at=body["signed_at"],
+                                                       signature=base64.b64encode(signature).decode())
+        self.assertEqual(verify(self.c, self.roots, self.folder, dict(statement=statement, **signed), self.trust), statement)
+        self.assertEqual(verified_history(self.c, self.roots, self.trust), {})
+
+    def test_preparation_rejects_wrong_role_missing_review_or_changed_original(self):
+        statement = self.packet()["statement"]
+        for role, principal in (("native_a04_write_grant", "admin"), ("independent_reviewer", "admin"),
+                                ("resource_admin", "admin")):
+            with self.subTest(role=role), self.assertRaises(ValueError):
+                prepare_review(self.c, self.roots, self.folder, statement, self.trust, role, principal)
+        self.req.write_text(self.req.read_text() + " ")
+        with self.assertRaises(ValueError):
+            prepare_review(self.c, self.roots, self.folder, statement, self.trust, "independent_reviewer", "review")

@@ -219,3 +219,5 @@ A04 exclusive native build candidate: [PC10 fixture endpoint and field operation
 First-time reviewer enrollment and recovery: [workflow](docs/reviewer-enrollment-workflow-v066.md). PENDING_ENROLLMENT triggers bounded inventory and preparation with explicit owners, then a persistent external-decision wait; never repeat searches for unissued signatures or bypass admission. Documentation policy only; no runtime or PC10 deployment change.
 
 Autonomous review candidate: [unattended/supervised mode and protected independent AI signer services](docs/autonomous-review-v066.md). Callable fixture-only implementation; real PC10 enrollment, native commercial solve and production authorization remain separate field gates.
+
+[Execution continuity (S15–S21)](docs/execution-continuity-v066.md): explicitly approved compatible single-writer baseline, optional read-only advisers, unchanged strict profile and original resource/clock gates. Includes PC10 PR48/49 unsigned review and symbolic compiler/readback, not production native acceptance.

@@ -33,3 +33,8 @@ Use the existing plan/journal and [central reliability contract](central-reliabi
 ## First enrollment and external decisions
 
 For missing reviewer or resource-side enrollment use [first enrollment workflow](reviewer-enrollment-workflow-v066.md). Treat preparation as a READY dependency node while an external decision is WAITING_EXTERNAL. Assign an actual owner and stable request identity; collect already accessible facts, prepare the exact review packet, then request only the missing decision. A repeated unchanged pending status is not a new investigation trigger. Store the blocker and request in the original journal and resume record; reuse an authorized active scheduler only if one already exists. A changed material binding or new decision invalidates only dependent work. Never use dependency-scoped progress to bypass a mandatory grant, actual ACL, unresolved native claim, or deadline enforcement.
+
+
+## Execution continuity clarification (S15–S21)
+
+See [execution continuity](execution-continuity-v066.md). Strict independent-signature/host infrastructure applies to selected strict tasks and endpoints, not every explicitly authorized compatible baseline single-executor task. Ordinary baseline operations can use the established provider without the experimental reviewer service; real read-only specialist advice is optional unless required by contract. Never downgrade a strict task on failure, disable a resource guard, disregard a veto or hold, duplicate an unresolved job or relax a required deadline. Separate build/readback from solve-only gates. The new continuity planner and worker preflight are diagnostic/advisory only; no new production approval or native solve adapter.

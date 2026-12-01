@@ -168,6 +168,10 @@ class Runtime:
                 'output_root': str(self.output_root), 'runtime_started_at_unix': self.started_at_unix,
                 'runtime_module_path': str(Path(__file__).resolve()),
                 'runtime_source_sha256': self.runtime_source_sha256,
+                'strict_a04_gate_enabled': bool(getattr(self, 'require_a04_gate', False)),
+                'configured_tool_role': getattr(self, 'tool_role', 'unknown'),
+                'coordination_configured': bool(self.coordination_path and self.resource_id),
+                'legacy_migration_enabled': bool(getattr(self, 'legacy_isolated_migration', False)),
                 'transport': self.transport, 'provider': 'paper2simu-comsol-mcp',
                 'python_version': platform.python_version(),
                 'os': platform.system(), 'os_release': platform.release()}

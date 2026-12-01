@@ -50,3 +50,8 @@ Separate backend mutation, displayed identity, archive restore, zero-iteration r
 COMSOL first: parameterized straight-channel CHT, steady/short transient if authorized, save/reopen, independent BC and dimension edit; equal-area wrong heater, empty selection, temperature unit error and stale dataset on isolated copies. Fluent independently maps same physical spec, verify Solver and available upstream stages. Mock nonconvergence and unknown-submit before native runs. Record build, logs, readbacks, checks, hashes. Synthetic tests are not solver proof.
 
 References: [COMSOL Desktop server](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_running.38.20.html), [PyFluent settings](https://fluent.docs.pyansys.com/version/stable/user_guide/solver_settings/solver_settings_contents.html).
+
+
+## Execution continuity clarification (S15–S21)
+
+See [execution continuity](execution-continuity-v066.md). Strict independent-signature/host infrastructure applies to selected strict tasks and endpoints, not every explicitly authorized compatible baseline single-executor task. Ordinary baseline operations can use the established provider without the experimental reviewer service; real read-only specialist advice is optional unless required by contract. Never downgrade a strict task on failure, disable a resource guard, disregard a veto or hold, duplicate an unresolved job or relax a required deadline. Separate build/readback from solve-only gates. The new continuity planner and worker preflight are diagnostic/advisory only; no new production approval or native solve adapter.
