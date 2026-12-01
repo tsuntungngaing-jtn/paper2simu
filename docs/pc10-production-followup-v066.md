@@ -37,3 +37,7 @@ This increment implements unlimited connector configuration and offline interval
 ## S04–S07 implementation increment
 
 See [integration contract](pc10-s04-s07-integration.md). The previously outstanding items now have candidate code for signed isolated migration, scoped native endpoint admission, persistent clock and dual-solver watchdog bridge. The earlier NOT_RUN statements still apply to real deployment, actual legacy schemas, actual ACL and commercial solver phase/stop evidence.
+
+## Fresh restart clarification
+
+Follow [operation-scoped recovery](execution-continuity-v066.md#operation-scoped-recovery-and-fresh-start). Fresh user-authorized work does not require resuming the old job. Actual original resource/terminal evidence and same-case budget remain mandatory where applicable. Isolated lookup configuration errors do not demonstrate active jobs or ordinary build denial. Separate configuration, history/ownership, session, build and solve-only blockers; use real selected operation receipts.

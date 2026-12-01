@@ -111,6 +111,46 @@ class ContinuityTests(unittest.TestCase):
                                      "HARD_DEADLINE_UNSUPPORTED")
                 finally:
                     rt.executor.shutdown()
+    def test_status_config_error_does_not_evaluate_ordinary_admission(self):
+        from server.runtime import Runtime
+        env={"COMSOL_TOOL_ROLE":"operator","PAPER2SIMU_REQUIRE_A04_GATE":"0",
+             "PAPER2SIMU_COORDINATION_DB":"","PAPER2SIMU_RESOURCE_ID":"",
+             "PAPER2SIMU_RECONCILIATION_TRUST":"","PAPER2SIMU_LEGACY_ISOLATED_MIGRATION":"0"}
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ,env):
+            rt=Runtime(output_root=Path(d).resolve())
+            try:
+                info=rt.queue_status()["coordination_configuration"]
+                self.assertEqual(info["ordinary_state"],"UNCONFIGURED_OPTIONAL")
+                self.assertEqual(info["isolated_state"],"REQUIRED_MISSING")
+                result=rt.isolated_status(operation_id="old-operation")
+                self.assertEqual(result["error"],"COORDINATION_CONFIGURATION_REQUIRED")
+                self.assertEqual(result["failure_scope"],"COORDINATED_STATUS_LOOKUP")
+                self.assertEqual(result["write_admission"],"NOT_EVALUATED")
+                self.assertEqual(result["resource_occupancy"],"UNKNOWN")
+                self.assertFalse(result["native_execution_attempted"])
+                self.assertEqual(asyncio.run(rt.call(lambda:{"success":True})),{"success":True})
+            finally:rt.executor.shutdown()
+
+    def test_partial_configuration_blocks_real_native_callback(self):
+        from server.runtime import Runtime
+        env={"COMSOL_TOOL_ROLE":"operator","PAPER2SIMU_REQUIRE_A04_GATE":"0",
+             "PAPER2SIMU_COORDINATION_DB":"","PAPER2SIMU_RESOURCE_ID":"original-resource",
+             "PAPER2SIMU_RECONCILIATION_TRUST":"","PAPER2SIMU_LEGACY_ISOLATED_MIGRATION":"0"}
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ,env):
+            rt=Runtime(output_root=Path(d).resolve())
+            calls=[]
+            try:
+                self.assertEqual(rt.queue_status()["coordination_configuration"]["ordinary_state"],"REQUIRED_MISSING")
+                result=asyncio.run(rt.call(lambda:calls.append("native")))
+                self.assertEqual(result["error"],"COORDINATION_CONFIGURATION_REQUIRED")
+                self.assertEqual(result["failure_scope"],"ORDINARY_NATIVE_ADMISSION")
+                self.assertEqual(result["write_admission"],"DENIED")
+                self.assertEqual(result["resource_occupancy"],"UNKNOWN")
+                self.assertFalse(result["native_execution_attempted"])
+                self.assertEqual(calls,[])
+                self.assertEqual(rt.resource_id,"original-resource")
+            finally:rt.executor.shutdown()
+
     def test_preflight_missing_path_reports_actual_error_not_model_access(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t).resolve()/"missing"

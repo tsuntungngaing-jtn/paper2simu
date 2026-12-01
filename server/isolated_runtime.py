@@ -250,7 +250,7 @@ def coordinated_status(runtime, *, operation_id=None, job_id=None):
         return dict(success=True, job_id=row['job_id'], operation_id=row['operation_id'],
                     status=row['state'], resource_retained=not row['released'], kind=row['kind'])
     except Exception as exc:
-        return shared_guard.blocked(exc)
+        return shared_guard.admission_failure(runtime, exc, 'COORDINATED_STATUS_LOOKUP')
 
 
 def status(runtime, *, operation_id=None, job_id=None):
