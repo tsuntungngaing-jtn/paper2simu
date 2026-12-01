@@ -1,0 +1,386 @@
+"""Actual local Windows native entry for the approved saved-model baseline.
+
+Usage: python -I -m server.pc10_native_entry run --policy <protected JSON>
+No generic Gateway or model-controlled verifier. First native tests are not
+gated on their own future capability result. The production case is not
+charged for these tests. Numerical phase equivalence is NOT inferred from
+runAll or process exit. Strict/mandatory-review tasks are not downgraded.
+"""
+import argparse
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from threading import Event, Lock, Thread
+import time
+
+from . import shared_guard
+from .coordination import Coordinator, initialize
+from .native_solve_accounting import NS
+from .persistent_native_clock import PersistentNativeClock
+from .pc10_comsol_host import OwnedComsolWorker
+from .pc10_native_policy import (LocalPolicy, canonical, durable, protected, read_ref,
+                                 require, sha_file, source_digest, windows_admin)
+from .review_authority import content_digest
+
+
+def open_domain(policy):
+    p = policy.data
+    path = canonical(p["coordination_db"], False)
+    policy.recheck()
+    if not path.exists():
+        require(p["enrollment"] == "FIRST", "original Coordinator unavailable; no replacement")
+        initialize(path, p["resource_id"], roots=policy.roots)
+    protected(path, policy.sid)
+    c = Coordinator(path, p["resource_id"])
+    require(set(c.roots()) == set(policy.roots), "actual original resource roots differ")
+    # The original signed migration sidecars are still the authority for
+    # uncoordinated historical records. No bulk implicit clearance.
+    runtime = SimpleNamespace(reconciliation_trust=p["reconciliation_trust"],
+                              legacy_isolated_migration=p["legacy_migration"])
+    if runtime.reconciliation_trust:
+        protected(runtime.reconciliation_trust, policy.sid)
+    def check(roots, rows, operation_id=None):
+        require(set(roots) == set(policy.roots), "resource membership changed")
+        receipts = shared_guard.history_receipts(runtime, c, roots)
+        legacy = shared_guard.legacy_receipts(runtime, c, roots)
+        shared_guard.check_history(roots, rows, operation_id, receipts, legacy)
+    with c.history_snapshot() as (roots, rows):
+        check(roots, rows)
+    return c, check
+
+
+class RunAudit:
+    """Actual private per-operation, append-only diagnostic and call clock."""
+    def __init__(self, root, operation, host, policy_sha):
+        self.folder = root / ("run-" + operation.replace(":", "_"))
+        self.folder.mkdir(exist_ok=False)
+        self.seq = 0
+        self.lock = Lock()
+        self.host = host
+        self.policy_sha = policy_sha
+
+    def record(self, kind, payload):
+        with self.lock:
+            self.seq += 1
+            event = dict(kind=kind, payload=payload, host=self.host, policy_sha256=self.policy_sha,
+                         observed_ns=time.time_ns(), observed_mono_ns=time.monotonic_ns())
+            path = self.folder / ("%06d.json" % self.seq)
+            durable(path, event)
+            return dict(path=str(path), sha256=sha_file(path))
+
+
+def scope_for(policy, op):
+    p = policy.data
+    expiry = time.time_ns() + op["cap_seconds"] * NS
+    if p["authorization_expires_ns"] is not None:
+        expiry = min(expiry, p["authorization_expires_ns"])
+    return dict(resource_id=p["resource_id"], case_id=op["case_id"],
+        operation_id=op["operation_id"], solver="comsol", route="comsol_java_mph", operation="solve",
+        model_sha256=op["preparation"]["mph_sha256"], output_root=p["output_root"],
+        actor_id=p["executor_id"], session_id=str(policy.identity["pid"]),
+        plan_sha256=p["clock_contract"]["contract_sha256"], expires_ns=expiry, endpoint_id=p["endpoint_id"])
+
+
+def open_clock(policy, c):
+    p = policy.data
+    st = c.path.stat()
+    contract = dict(p["clock_contract"], resource_id=p["resource_id"],
+        coordinator_identity=content_digest(dict(path=str(c.path), device=st.st_dev,
+                                                inode=st.st_ino, resource_id=c.resource_id)))
+    path = canonical(p["production_clock"], False)
+    authority = policy.authority(contract)
+    clock = PersistentNativeClock(path, authority)
+    require(c.case(contract["case_id"]) is None, "legacy wall-clock case cannot be rebound")
+    if not path.exists():
+        require(p["clock_enrollment"] == "FIRST"
+                and not any(r["request"].get("case_id") == contract["case_id"] for r in c.inspect()),
+                "original production clock unavailable; no reset")
+        clock.initialize(contract)
+    protected(path, policy.sid)
+    loaded, _ = clock.attempt(p["production"]["operation_id"])
+    require(loaded == contract, "original immutable case clock contract differs")
+    return clock, contract
+
+
+def prior_fixture(policy, c, op):
+    row = c.get(operation_id=op["operation_id"])
+    if row is None:
+        return None
+    path = policy.audit / ("run-" + op["operation_id"].replace(":", "_")) / "summary.json"
+    require(row["released"] and path.is_file(), "original fixture unresolved; reconcile, never relaunch")
+    result = json.loads(protected(path, policy.sid).read_bytes())
+    require(result.get("job_id") == row["job_id"] and result.get("operation_id") == op["operation_id"]
+            and result.get("native_run_id") == op["run_id"] and result.get("mode") == op["mode"]
+            and result.get("preparation") == op["preparation"]
+            and result.get("worker_python_sha256") == policy.data["worker_python_sha256"]
+            and result.get("source_sha256") == policy.data["source_sha256"]
+            and result.get("status") == "OBSERVATION_COMPLETE",
+            "retained fixture result is not applicable")
+    for ref in result["evidence"]:
+        require(sha_file(protected(ref["path"], policy.sid)) == ref["sha256"], "fixture observation drift")
+    for ref in result["artifacts"]:
+        require(sha_file(canonical(ref["path"])) == ref["sha256"], "fixture artifact drift")
+    return result
+
+
+def production_phase_review(policy, results):
+    """Consume an actual retained, independently reviewed phase classification.
+
+    This entry measures the COMSOL native invocation. The frozen scientific
+    contract must authorize that precise interval, including the observed
+    internal preparation and interruption semantics. The first test never
+    emits this review or a VERIFIED capability by itself.
+    """
+    ref = policy.data["phase_review"]
+    if ref is None:
+        return None
+    review = read_ref(ref, policy.sid)
+    expected = [content_digest(r) for r in results]
+    require(review.get("method") == "COMSOL_RUNALL_CALL"
+            and review.get("decision") == "ORIGINAL_CONTRACT_PHASE_VERIFIED"
+            and review.get("contract_sha256") == policy.data["clock_contract"]["contract_sha256"]
+            and review.get("production_mph_sha256") == policy.data["production"]["preparation"]["mph_sha256"]
+            and review.get("source_sha256") == policy.data["source_sha256"]
+            and review.get("worker_python_sha256") == policy.data["worker_python_sha256"]
+            and review.get("fixture_digests") == expected
+            and review.get("reviewer") and review.get("phase_observations"),
+            "actual installed-method phase evidence/review does not match frozen contract")
+    for item in review["phase_observations"]:
+        require(sha_file(protected(item["path"], policy.sid)) == item["sha256"],
+                "native phase observation changed")
+    return review
+
+
+def run_one(policy, c, history_check, op, *, clock=None, contract=None, worker_factory=OwnedComsolWorker):
+    p = policy.data
+    production = op["mode"] == "production"
+    require(production == (clock is not None and contract is not None), "wrong independent clock domain")
+    if production:
+        state = clock.status()
+        require(state["can_reserve"] and state["remaining_settled_ns"] > 0, "original native clock not admissible")
+        remaining = state["remaining_settled_ns"]
+    else:
+        previous = prior_fixture(policy, c, op)
+        if previous is not None:
+            return previous
+        remaining = (op["stop_seconds"] or op["cap_seconds"]) * NS
+    prep = op["preparation"]
+    require(sha_file(canonical(prep["model_path"])) == prep["mph_sha256"], "verified input MPH changed")
+    for key in ("result_path", "progress_path"):
+        path = canonical(prep[key], False)
+        require(path.is_relative_to(Path(p["output_root"])) and not path.exists(), "fresh scoped output required")
+    scope = scope_for(policy, op)
+    require(scope["expires_ns"] > time.time_ns(), "no current grant time")
+    audit = RunAudit(policy.audit, op["operation_id"], policy.identity, policy.sha)
+    refs = []
+    def record(kind, data):
+        ref = audit.record(kind, data)
+        refs.append(ref)
+        return ref
+    request = dict(scope=scope, case_id=op["case_id"], output_root=p["output_root"],
+                   native_run_id=op["run_id"], clock_path=p["production_clock"] if production else str(audit.folder),
+                   policy_sha256=policy.sha, preparation=prep, mode=op["mode"])
+    def admit(roots, rows):
+        history_check(roots, rows, op["operation_id"])
+        policy.check_submission(rows)
+        if production:
+            for j in rows:
+                q = j["request"]
+                if q.get("case_id") == op["case_id"] or q.get("task_case_id") == op["case_id"]:
+                    require(j["kind"] == "native_solve" and q.get("clock_path") == p["production_clock"],
+                            "incompatible prior case/clock binding")
+    row = c.reserve(op["operation_id"], request, p["executor_id"],
+                    "native_solve" if production else "native_fixture", check_history=admit)
+    require(not row["existing"], "original operation already reserved; no duplicate")
+    record("reservation", row)
+    worker = worker_factory(python=policy.python, scope=scope, row=row, run_id=op["run_id"],
+                            preparation=prep, recheck=policy.recheck)
+    stop_lock = Lock()
+    finished = Event()
+    stop_state = {}
+    armed = {}
+    started_event = {}
+    returned_event = {}
+    outer_deadline = time.monotonic_ns() + max(0, scope["expires_ns"] - time.time_ns())
+    def terminate(reason):
+        with stop_lock:
+            if not stop_state:
+                stop_state.update(reason=reason, requested_ns=time.time_ns(), requested_mono_ns=time.monotonic_ns())
+            if worker.controller is not None and worker.job.active():
+                worker.controller.owned_stop(row["job_id"], op["run_id"])
+    def watchdog():
+        while not finished.is_set():
+            now = time.monotonic_ns()
+            if now >= outer_deadline or time.time_ns() >= scope["expires_ns"]:
+                terminate("OUTER_CAP_OR_AUTHORIZATION")
+            elif armed and not returned_event and now >= armed["deadline_mono_ns"]:
+                terminate("SOLVE_BUDGET")
+            elif time.time_ns() >= (p["authorization_expires_ns"] or 2**63 - 1):
+                terminate("AUTHORIZATION_EXPIRED")
+            elif sha_file(policy.path) != policy.sha:
+                terminate("POLICY_CHANGED")
+            finished.wait(.01)
+    def verify_launch():
+        policy.recheck()
+        require(not stop_state and time.monotonic_ns() < outer_deadline, "owned operation stopped/expired")
+        actual = c.get(job_id=row["job_id"])
+        require(actual and not actual["released"] and actual["owner"] == row["owner"],
+                "original claim lost")
+    worker.recheck = verify_launch
+    def clock_event(phase, event, observation):
+        if production:
+            policy.clock_receipt(contract, phase, event, observation)
+            return clock.append(phase, event)
+    def native_event(at, proof):
+        return dict(operation_id=op["operation_id"], native_run_id=op["run_id"],
+                    at_ns=at, evidence_sha256=content_digest(proof))
+    if production:
+        grant = content_digest(request)
+        event = dict(native_event(time.time_ns(), row), provider=scope["route"],
+                     claim_id=row["job_id"], owner=row["owner"], resource_id=c.resource_id,
+                     case_id=op["case_id"], grant_sha256=grant)
+        clock_event("reserve", event, row)
+    watch = Thread(target=watchdog, daemon=True, name="owned-native-watchdog")
+    watch.start()
+    error = None
+    proof = None
+    saved = None
+    prepared = None
+    try:
+        c.transition(row["job_id"], row["owner"], "launching")
+        identity = worker.launch()
+        record("owned_worker", identity)
+        c.transition(row["job_id"], row["owner"], "running", details={"worker": identity})
+        prepared = worker.prepare_held(record)
+        verify_launch()
+        def arm(ready):
+            require(not armed and not stop_state, "duplicate/expired barrier")
+            now = time.monotonic_ns()
+            # Before the release message, arm an independent conservative
+            # stop boundary. Never extend it using a later worker timestamp.
+            data = dict(ready=ready, armed_ns=time.time_ns(), armed_mono_ns=now,
+                        deadline_mono_ns=min(outer_deadline, now + remaining))
+            record("watchdog_armed_before_release", data)
+            armed.update(data)
+            require(time.monotonic_ns() < armed["deadline_mono_ns"] and not stop_state,
+                    "budget expired before solver release")
+        def started(obs):
+            require(armed and not started_event, "unexpected start without barrier")
+            started_event.update(obs)
+            clock_event("start", native_event(obs["at_ns"], obs), obs)
+        def returned(obs):
+            require(started_event and not returned_event, "unbound return")
+            returned_event.update(obs)
+            if production:
+                clock_event("end", native_event(obs["call_end_ns"], obs), obs)
+        worker.solve_once(arm=arm, started=started, returned=returned, record=record)
+        if op["mode"] == "stop":
+            raise RuntimeError("fixture returned before forced stop; deadline NOT_VERIFIED")
+        require(not stop_state, "owned stop requested during call")
+        saved = worker.save_and_close(record)
+    except BaseException as exc:
+        error = {"type": type(exc).__name__, "message": str(exc)[:8192]}
+        record("error", error)
+        terminate("EXECUTION_ERROR")
+    finally:
+        try:
+            if worker.job is not None:
+                if error is not None:
+                    terminate("EXECUTION_ERROR")
+                until = time.monotonic() + 10
+                while worker.job.active() and time.monotonic() < until:
+                    time.sleep(.01)
+                if worker.job.active():
+                    terminate("EXIT_UNCONFIRMED")
+                    raise RuntimeError("owned process exit not confirmed")
+                proof = worker.controller.verify_terminal(scope, row, op["run_id"])
+                record("owned_terminal", proof)
+        finally:
+            finished.set()
+            watch.join(timeout=5)
+            worker.close()
+    artifacts = []
+    for key in ("progress_path", "result_path"):
+        path = Path(prep[key])
+        if path.is_file():
+            artifacts.append({"path": str(path), "sha256": sha_file(path)})
+    elapsed = None
+    if armed:
+        end_mono = returned_event.get("call_end_mono_ns") if returned_event else time.monotonic_ns()
+        elapsed = max(0, end_mono - armed["armed_mono_ns"])
+    # This is a persisted independent call-window measurement (upper bound
+    # on forced exit), not a replacement for the original numerical clock.
+    record("call_clock_settlement", dict(armed=armed, started=started_event, returned=returned_event,
+                stop=stop_state, terminal=proof, call_window_ns=elapsed, basis="CALL_BOUNDARY_OBSERVATION"))
+    complete = bool(proof and started_event and armed and (
+        (op["mode"] == "normal" and not error and saved and proof["exit_code"] == 0)
+        or (op["mode"] == "stop" and stop_state.get("reason") == "SOLVE_BUDGET"
+            and not returned_event and proof["exit_code"] == 124)
+        or (production and returned_event and proof["exit_code"] == 0 and saved and not error)))
+    released = False
+    if proof:
+        actual = c.get(job_id=row["job_id"])
+        if production:
+            # Never use a process exit timestamp as an invented phase end.
+            # Even a failed call with a real end can be settled and released.
+            if started_event and returned_event:
+                clock_event("terminal", native_event(proof["exit_observed_ns"], proof), proof)
+                c.release(row["job_id"], row["owner"], {"native_stopped": True, "evidence": proof})
+                released = True
+        elif actual["state"] in ("running", "stopping"):
+            c.release(row["job_id"], row["owner"], {"native_stopped": True, "evidence": proof})
+            released = True
+    result = dict(mode=op["mode"], operation_id=op["operation_id"], native_run_id=op["run_id"],
+                  job_id=row["job_id"], preparation=prep, worker_python_sha256=p["worker_python_sha256"],
+                  source_sha256=p["source_sha256"], status="OBSERVATION_COMPLETE" if complete else "BLOCKED_OR_FAILED",
+                  native_phase_verified=False, scientific_status="NOT_EVALUATED",
+                  prepared=prepared, saved=saved, terminal=proof, error=error, stop=stop_state,
+                  call_window_ns=elapsed, resource_released=released, evidence=refs, artifacts=artifacts)
+    if production:
+        result["case_clock"] = clock.status()
+    durable(audit.folder / "summary.json", result)
+    return result
+
+
+def run(policy):
+    c, check = open_domain(policy)
+    results = []
+    for op in sorted(policy.data["fixtures"], key=lambda x: x["mode"] != "normal"):
+        result = run_one(policy, c, check, op)
+        results.append(result)
+        if result["status"] != "OBSERVATION_COMPLETE":
+            return {"status": "FIXTURE_NOT_COMPLETE", "fixtures": results, "production": "NOT_RUN"}
+    review = production_phase_review(policy, results)
+    if review is None:
+        return {"status": "PHASE_CONTRACT_UNVERIFIED", "fixtures": results, "production": "NOT_RUN",
+                "next_action": "Review retained actual vendor phase/stop observations against original contract; no inferred VERIFIED."}
+    clock, contract = open_clock(policy, c)
+    result = run_one(policy, c, check, policy.data["production"], clock=clock, contract=contract)
+    return {"status": result["status"], "fixtures": results, "production": result}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["identity", "check", "run"])
+    parser.add_argument("--policy", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.command == "identity":
+            result = dict(host=windows_admin(), source_sha256=source_digest())
+        else:
+            if args.policy is None:
+                parser.error("--policy required")
+            policy = LocalPolicy(args.policy)
+            if args.command == "check":
+                c, _ = open_domain(policy)
+                result = dict(status="DOMAIN_CHECKED", roots=[str(x) for x in c.roots()],
+                              active=[x for x in c.inspect() if not x["released"]])
+            else:
+                result = run(policy)
+        print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
+    except (ValueError, PermissionError, OSError, RuntimeError) as exc:
+        parser.exit(1, json.dumps({"status": "BLOCKED", "error": str(exc)}, ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    main()

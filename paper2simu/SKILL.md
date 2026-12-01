@@ -222,3 +222,8 @@ Read [Round 12 integration](../docs/round12-integration.md). Use an independentl
 ## Round 13: schema-bound host integration and unified acceptance
 
 Read [Round 13 integration](../docs/round13-integration.md) and use the single [Unified L1/L2/L3/XH acceptance prompt](../prompts/unified-acceptance.md) for every device with the explicitly frozen target commit. Use generated actual schema plus independently verified OS/worker/Provider isolation, no silent privilege downgrade. Preserve the original journal, staged independent grants, thread-only lookup without replay, old veto, actual independent adoption and original four-hour deadline. No automatic deployment, solver writes or distributed production fencing. The evidence integrity CLI never grants approval.
+
+
+## Actual local saved-model entry (baseline only)
+
+For the explicitly authorized UNATTENDED BASELINE_SINGLE_WRITER route, read [the concrete PC10 native entry](../docs/pc10-native-entry-v066.md). Use the actual protected local administrator task policy and `python -I -m server.pc10_native_entry run --policy <actual-policy>`; do not route the first native fixture through a nonexistent external Gateway verifier. Default START_NOW when actually admitted; no invented appointments or recurring approval. The first normal/stop tests use separate models and durable independent call-clock evidence. Reuse verified results; the actual native numerical phase and original resource/clock gates remain required for production. Do not infer phase verification from runAll timestamps or a Python/COMSOL process exit. The baseline host uses the original canonical resource/history/clock; no strict downgrade. No candidate installation, compile test, or policy template is a production grant.

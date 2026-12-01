@@ -102,3 +102,8 @@ continue within original 14400 s cumulative actual-solve budget, six
 frozen QoIs and strict <15% relative error (near-zero contract unchanged).
 Report actual results, or exact remaining deployment dependency. Do not
 declare success from source code or another BLOCKED planning exercise.
+
+
+## Concrete local host follow-up
+
+Use [pc10-native-entry-v066.md](pc10-native-entry-v066.md) for the actual local-admin baseline launcher, fixed Worker IPC, independent fixture audit and concrete clock authority. No external native_first_fixture_grant implementation is assumed. Production phase equivalence, original resource clearance and actual COMSOL field acceptance remain required. No invented appointment.

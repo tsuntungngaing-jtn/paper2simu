@@ -1,0 +1,168 @@
+"""Fixed-command standalone COMSOL worker for the local native supervisor.
+
+Only the original Job-owned process and its actual launching pipe server are
+accepted. A ready message does not start the solver. The host must arm its
+deadline and send the matching one-time release. Call-boundary evidence is
+not a claim about internal numerical-solver phases.
+"""
+import argparse
+import ctypes
+from ctypes import wintypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import time
+from multiprocessing.connection import Client
+
+from .comsol_held_solve import HeldComsolSolve
+
+PREPARE = {"action", "model_path", "mph_sha256", "study_tag", "output_root",
+           "result_path", "version", "cores", "progress_path"}
+
+
+def verify_host(pipe, expected_pid):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    peer = kernel.GetNamedPipeServerProcessId
+    peer.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG)]
+    peer.restype = wintypes.BOOL
+    pid = wintypes.ULONG()
+    if not peer(pipe.fileno(), ctypes.byref(pid)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if pid.value != expected_pid or os.getppid() != expected_pid:
+        raise PermissionError("unexpected launching pipe server")
+    in_job = wintypes.BOOL()
+    probe = kernel.IsProcessInJob
+    probe.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    probe.restype = wintypes.BOOL
+    if not probe(wintypes.HANDLE(-1), None, ctypes.byref(in_job)) or not in_job.value:
+        raise PermissionError("worker is not in its owned Job Object")
+
+
+def receive(pipe):
+    data = json.loads(pipe.recv_bytes(65536))
+    if not isinstance(data, dict):
+        raise ValueError("object request required")
+    return data
+
+
+def reply(pipe, action, ok=True, **fields):
+    data = dict(fields, action=action, ok=ok, worker_pid=os.getpid(),
+                at_ns=time.time_ns(), monotonic_ns=time.monotonic_ns())
+    pipe.send_bytes(json.dumps(data, allow_nan=False).encode())
+
+
+def prepare(req):
+    import mph
+    from .windows_job import lock_input
+    if set(req) != PREPARE:
+        raise ValueError("exact prepare request required")
+    if (not isinstance(req["version"], str)
+            or not re.fullmatch(r"[0-9]+\.[0-9]+", req["version"])
+            or type(req["cores"]) is not int
+            or not 1 <= req["cores"] <= (os.cpu_count() or 1)):
+        raise ValueError("actual installed version and bounded core count required")
+    root = Path(req["output_root"]).resolve(strict=True)
+    progress = Path(req["progress_path"])
+    if (not progress.is_absolute() or progress.parent.resolve(strict=True) != progress.parent
+            or not progress.is_relative_to(root) or os.path.lexists(progress)):
+        raise ValueError("fresh progress log in approved output root required")
+    client = mph.Client(host="localhost", port=None, cores=req["cores"], version=req["version"])
+    if not client.standalone or client.version != req["version"]:
+        raise RuntimeError("dedicated standalone client/version mismatch")
+    adapter = HeldComsolSolve(client, model_path=req["model_path"], mph_sha256=req["mph_sha256"],
+                             study_tag=req["study_tag"], output_root=req["output_root"],
+                             result_path=req["result_path"])
+    # Actual vendor progress bytes are retained, not interpreted as numerical
+    # start/stop timestamps merely because a log exists.
+    client.java.showProgress(str(progress))
+    with lock_input(adapter.source):
+        adapter.prepare_held()
+    return adapter
+
+
+def save_reopen(adapter):
+    from .windows_job import lock_input
+    adapter.save_and_close()
+    with lock_input(adapter.target):
+        model = adapter.client.load(str(adapter.target))
+        try:
+            tags = list(model.java.study(adapter.study_tag).getSolverSequences("SolverSequence"))
+            if len(tags) != 1 or model.java.sol(str(tags[0])).isEmpty():
+                raise RuntimeError("reopened study lacks a nonempty solution")
+        finally:
+            adapter.client.remove(model)
+        with adapter.target.open("rb") as f:
+            sha = hashlib.file_digest(f, "sha256").hexdigest()
+    return {"result_path": str(adapter.target), "result_sha256": sha,
+            "solver_tag": str(tags[0]), "reopened_nonempty": True}
+
+
+def serve(pipe, prepare_model=prepare, save_model=save_reopen):
+    expected = "prepare"
+    adapter = None
+    action = "invalid"
+    evidence = {}
+    try:
+        while True:
+            req = receive(pipe)
+            action = req.get("action")
+            evidence = {}
+            if action == "exit" and set(req) == {"action"}:
+                reply(pipe, action)
+                return
+            if action != expected:
+                raise RuntimeError("unexpected/replayed action")
+            if action == "prepare":
+                adapter = prepare_model(req)
+                reply(pipe, action, held=True, comsol_version=adapter.client.version,
+                      vendor_build=str(adapter.client.java.getComsolVersion()),
+                      solver_tag=str(adapter.sequence.tag()))
+                expected = "solve"
+            elif action == "solve":
+                if set(req) != {"action", "nonce"} or not isinstance(req["nonce"], str) or not re.fullmatch(r"[0-9a-f]{32}", req["nonce"]):
+                    raise ValueError("one-time solve nonce required")
+                nonce = req["nonce"]
+                reply(pipe, action, phase="ready", nonce=nonce)
+                release = receive(pipe)
+                if release != {"action": "release", "nonce": nonce}:
+                    raise PermissionError("no matching host release; solve not called")
+                reply(pipe, action, phase="call_started", nonce=nonce)
+                evidence["nonce"] = nonce
+                evidence["call_start_ns"] = time.time_ns()
+                evidence["call_start_mono_ns"] = time.monotonic_ns()
+                try:
+                    adapter.solve_once()
+                finally:
+                    evidence["call_end_ns"] = time.time_ns()
+                    evidence["call_end_mono_ns"] = time.monotonic_ns()
+                reply(pipe, action, phase="call_return", **evidence)
+                expected = "save"
+            elif action == "save":
+                if set(req) != {"action"}:
+                    raise ValueError("unexpected save arguments")
+                reply(pipe, action, **save_model(adapter))
+                expected = "exit"
+    except EOFError:
+        return
+    except Exception as exc:
+        reply(pipe, action, False, error_type=type(exc).__name__,
+              error=str(exc)[:8192], **evidence)
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pipe", required=True)
+    parser.add_argument("--host-pid", required=True, type=int)
+    args = parser.parse_args()
+    if not re.fullmatch(r"\\\\\.\\pipe\\P2S-Native-[0-9a-f]{32}", args.pipe) or args.host_pid <= 0:
+        parser.error("exact local pipe and launching host PID required")
+    with Client(args.pipe, family="AF_PIPE", authkey=None) as pipe:
+        verify_host(pipe, args.host_pid)
+        serve(pipe)
+
+
+if __name__ == "__main__":
+    main()
