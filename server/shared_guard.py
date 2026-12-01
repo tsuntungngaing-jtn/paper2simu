@@ -30,6 +30,31 @@ def configure(runtime):
     runtime._native_context = threading.local()
 
 
+def coordination_configuration(runtime):
+    """Configuration presence only, no DB access, grant or resource observation."""
+    path = bool(runtime.coordination_path)
+    resource = bool(runtime.resource_id)
+    ordinary_required = bool(path or resource or runtime.reconciliation_trust
+                             or getattr(runtime, 'legacy_isolated_migration', False))
+    if path and resource:
+        ordinary_state = isolated_state = 'CONFIGURED_UNVERIFIED'
+    else:
+        ordinary_state = 'REQUIRED_MISSING' if ordinary_required else 'UNCONFIGURED_OPTIONAL'
+        isolated_state = 'REQUIRED_MISSING'
+    return {'db_path_present': path, 'resource_id_present': resource,
+            'ordinary_state': ordinary_state, 'isolated_state': isolated_state,
+            'resource_occupancy': 'UNKNOWN', 'write_admission': 'NOT_EVALUATED'}
+
+
+def admission_failure(runtime, error, scope):
+    result = blocked(error)
+    result.update(failure_scope=scope, native_execution_attempted=False,
+                  resource_occupancy='UNKNOWN', write_admission=(
+                      'DENIED' if scope == 'ORDINARY_NATIVE_ADMISSION' else 'NOT_EVALUATED'),
+                  coordination_configuration=coordination_configuration(runtime))
+    return result
+
+
 def coordinator(runtime, required=False, enroll=False):
     if not runtime.coordination_path and not runtime.resource_id and not required and not runtime.reconciliation_trust and not getattr(runtime, 'legacy_isolated_migration', False):
         return None
@@ -200,7 +225,7 @@ def invoke(runtime, function, *args, claim=None, **kwargs):
         c.transition(claim['job_id'], runtime.runtime_id, 'launching')
         c.transition(claim['job_id'], runtime.runtime_id, 'running')
     except (ValueError, OSError) as exc:
-        return blocked(exc)
+        return admission_failure(runtime, exc, 'ORDINARY_NATIVE_ADMISSION')
     context.active = True
     context.uncertain = False
     try:

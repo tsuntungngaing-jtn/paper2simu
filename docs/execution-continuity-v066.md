@@ -139,3 +139,23 @@ profile, complete production definitions, original native clock and
 independent hard stop, actual native submit/terminal and six QoIs; no
 soft deadline. Keep 0/644 and 0/20 until proven. No production status
 change based on a planner or CI.
+
+## Operation-scoped recovery and fresh start
+
+PC10 reports old v0.4.0 P044 worked, current fresh run has no MPH or submit, and an isolated status query returns COORDINATION_CONFIGURATION_REQUIRED. The precise live failing tool and actual configured resource must be obtained on PC10; these reports are not proof of current permission or occupancy.
+
+| Actual finding | Scope | Next action |
+| --- | --- | --- |
+| COORDINATION_CONFIGURATION_REQUIRED on isolated/coordinated status | That metadata query requires missing DB path/resource ID; no native execution attempted | Inspect runtime metadata and actual approved launcher config; check ordinary authorized route separately. Do not interpret as a write denial or active job. |
+| Both coordination settings absent and no trust/legacy opt-in | Existing ordinary runtime permits an optional unconfigured coordinator, but an isolated query requires configuration | Check original task and provider authorization; do not unset an existing setting or use a different resource to bypass required history. |
+| Partial settings or missing required coordination on actual native call | Selected operation denied | Restore the authenticated original resource binding from the actual approved launcher/config. If original binding cannot be established, report precisely which input is missing; never invent a DB/resource. |
+| Configured ledger with HISTORY_UNRESOLVED or actual unreleased claim | Relevant history/resource gate | Verify exact original IDs, immutable bytes, actual process identity/termination and native session state. Use existing historical_ledger / legacy_isolated_migration or original owner's authorized release mechanism as applicable. Preserve original evidence. No auto-release based on a queue or port. |
+| Detached selected session | Connection prerequisite | Restore actual authorized session/connector, reconcile original jobs, inspect native model inventory. |
+| Fresh requested, old native run verified terminal and resource actually eligible | New operation, not old-job continuation | Reuse approved input definitions, create fresh native model with distinct operation ID, save/reopen/read back. Keep original physical-case accounting and output lineage. |
+| Submit window expired or HARD_DEADLINE_UNSUPPORTED / native solve clock unverified | Affected submit/solve | Diagnose that exact submission gate; independently admitted non-solving work may continue. Do not relax the native-time contract. |
+
+Run the smallest live checks needed for the selected operation. Metadata `coordination_configuration` in current runtime_info/queue status describes **presence of configuration only**. `ordinary_state` and `isolated_state` differentiate optional unconfigured and required missing configuration; CONFIGURED_UNVERIFIED is not a valid ledger or grant. The isolated/coordinated status error adds `failure_scope=COORDINATED_STATUS_LOOKUP`, `native_execution_attempted=false`, `resource_occupancy=UNKNOWN` and `write_admission=NOT_EVALUATED`. Actual ordinary native admission errors are labeled `ORDINARY_NATIVE_ADMISSION` before the callback is invoked. Preserve exact failure response; the labels are diagnostic, not authorization.
+
+Do not require an isolated status success for a compatible separately authorized ordinary native operation. Conversely, the optional behavior of the old unconfigured runtime is never authorization to drop the original resource checks for a task that requires them. If there is a real unresolved original claim, do not start a duplicate job or a second writer. A user request to start fresh changes the planned operation, not the evidence of prior termination or resource authority. Preserve prior results and same-case elapsed native-solve time. No requirement to resume an ended job.
+
+The success target of a production reproduction is the actual native model and actual comparable solution, not repeated software regression. Do not impose new teaching-case experiments or reviewer bootstrap as unconditional steps. A real admitted P044 build/save/reopen is the useful first field evidence. Only run the minimal additional tests demanded by an actual selected route or error. Record actual build/solve outcome, relevant blocker and one concrete repair; if several independent mandatory blockers remain, report them separately.
