@@ -58,13 +58,38 @@ def plan_route(request):
         return blocked("ORIGINAL_JOB_UNRESOLVED")
     if request.get("independent_veto") is not False:
         return blocked("VETO_OR_UNKNOWN")
-    if request.get("writer") != "A04":
+    profile = request.get("execution_profile", "STRICT_MULTI_AGENT")
+    if profile not in {"STRICT_MULTI_AGENT","BASELINE_SINGLE_WRITER"}:
+        return blocked("TASK_PROFILE_UNRESOLVED")
+    baseline = profile == "BASELINE_SINGLE_WRITER"
+    if baseline:
+        # A route preference is not authority. Require the explicitly
+        # approved baseline and actual compatible single-writer endpoint;
+        # do not convert a strict task or an unresolved review to baseline.
+        if (request.get("profile_authorization")!="VERIFIED" or request.get("strict_required") is not False
+                or request.get("strict_runtime") is not False or request.get("writer")!="SINGLE_EXECUTOR"
+                or request.get("writer_isolation")!="VERIFIED_SINGLE_WRITER"
+                or request.get("task_open") is not True or request.get("human_hold") is not False
+                or (operation in {"build","solve","replay"} and request.get("resource_admission")!="VERIFIED")
+                or request.get("review_requirement") not in {"ADVISORY","INDEPENDENT_REQUIRED"}
+                or (operation in {"build","solve","replay"} and request.get("review_requirement")=="INDEPENDENT_REQUIRED"
+                    and request.get("independent_review")!="VERIFIED")
+                or request.get("execution_mode") not in {"UNATTENDED","SUPERVISED","HUMAN_REQUIRED"}
+                or (operation in {"build","solve","replay"} and request.get("execution_mode")=="HUMAN_REQUIRED"
+                    and request.get("human_review")!="VERIFIED")):
+            return blocked("BASELINE_SCOPE_OR_WRITER_UNVERIFIED")
+    elif request.get("writer") != "A04":
         return blocked("EXCLUSIVE_WRITER_REQUIRED")
-    if request.get("clock_phase") != "OPEN":
-        return blocked("CASE_CLOCK_NOT_OPEN")
-    remaining = request.get("remaining_seconds")
-    if type(remaining) not in (int, float) or not math.isfinite(remaining) or remaining <= 0:
-        return blocked("CASE_BUDGET_EXHAUSTED_OR_UNKNOWN")
+    # Strict retains its previous gate. In the explicitly approved
+    # baseline, non-solve build/readback/inspect can progress while actual
+    # solve-time enforcement is being prepared. A closed task or resource
+    # denial is never bypassed. A new solve still needs the original clock.
+    if not baseline or operation in {"solve","replay"}:
+        if request.get("clock_phase") != "OPEN":
+            return blocked("CASE_CLOCK_NOT_OPEN")
+        remaining = request.get("remaining_seconds")
+        if type(remaining) not in (int, float) or not math.isfinite(remaining) or remaining <= 0:
+            return blocked("CASE_BUDGET_EXHAUSTED_OR_UNKNOWN")
     hard = request.get("require_hard_deadline")
     if type(hard) is not bool:
         return blocked("DEADLINE_REQUIREMENT_UNKNOWN")

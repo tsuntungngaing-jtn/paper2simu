@@ -44,3 +44,8 @@ COMSOL direct saved-scalar candidate is now implemented using MPh on an independ
 See [production follow-up](pc10-production-followup-v066.md). Native and MCP lanes share actual A04 permission, historical migration and immutable case-budget requirements. An elapsed-wall-time route is not automatically compatible with a native-solve-time contract. Offline projections do not satisfy production hard-stop gates.
 
 S04–S07: [PC10 production infrastructure candidates](pc10-s04-s07-integration.md) add a common trusted-host endpoint and Native Solve Clock. Route planning must explicitly declare NATIVE_SOLVE_TIME and verified persistent phase stop; no implicit production enrollment.
+
+
+## Execution continuity clarification (S15–S21)
+
+See [execution continuity](execution-continuity-v066.md). Strict independent-signature/host infrastructure applies to selected strict tasks and endpoints, not every explicitly authorized compatible baseline single-executor task. Ordinary baseline operations can use the established provider without the experimental reviewer service; real read-only specialist advice is optional unless required by contract. Never downgrade a strict task on failure, disable a resource guard, disregard a veto or hold, duplicate an unresolved job or relax a required deadline. Separate build/readback from solve-only gates. The new continuity planner and worker preflight are diagnostic/advisory only; no new production approval or native solve adapter.
