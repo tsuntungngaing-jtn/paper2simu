@@ -84,6 +84,23 @@ class AutonomousTests(unittest.TestCase):
     def test_expiry_and_human_hold(self):
         s=self.fixture.scope();self.now+=1001
         with self.assertRaises(PermissionError):self.sign(s,"A07")
+    def test_readonly_commissioning_no_policy_then_install_and_hold(self):
+        from server.autonomous_a04_review import FixtureTaskGate
+        f=self.fixture;missing=[True]
+        def load():
+            if missing[0]:raise FileNotFoundError("not commissioned")
+            return self.policy
+        gate=FixtureTaskGate(resource_id="resource",endpoint_id="endpoint",root=str(f.root),
+                             host_sid="S-1-5-21-4000",load_policy=load,load_trust=lambda:f.trust)
+        with self.assertRaises(PermissionError):gate.authorize(f.scope(),self.now)
+        self.assertIsNone(gate.pinned)
+        missing[0]=False
+        self.assertTrue(gate.authorize(f.scope(),self.now))
+        self.policy["human_hold"]=True
+        with self.assertRaises(PermissionError):gate.authorize(f.scope(),self.now)
+        self.policy["human_hold"]=False
+        self.policy["plan_revision"]="rev2"
+        with self.assertRaises(PermissionError):gate.authorize(f.scope(),self.now)
     def test_private_key_provisioning_is_explicit_and_non_overwriting(self):
         from server.a04_autonomous_signer_host import initialize_key,_key_file,public_record
         p=self.fixture.base/"private.key"

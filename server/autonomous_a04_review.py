@@ -118,3 +118,40 @@ def review_and_sign(*,policy,scope,review,role,observe_reviewer,private_key,now_
        "expires_ns":min(scope["expires_ns"],now+policy["max_grant_ns"])}
     a["signature"]=base64.b64encode(private_key.sign(canonical({"protocol":"paper2simu-a04-build/1","decision":a}))).decode()
     return {"decision":"ALLOW","approval":a,"review_record":record}
+
+class FixtureTaskGate:
+    """Resource-side commissioning gate: missing policy permits no mutation.
+    An administrator can install the final actual-provider-bound policy after
+    read-only inspection. A material change after first admission requires a
+    separately approved recommissioning; the operator hold is live.
+    """
+    def __init__(self,*,resource_id,endpoint_id,root,host_sid,load_policy,load_trust):
+        self.resource_id=resource_id;self.endpoint_id=endpoint_id
+        self.root=root;self.host_sid=host_sid
+        self.load_policy=load_policy;self.load_trust=load_trust;self.pinned=None
+    def authorize(self,scope,now):
+        try:
+            current=validate_policy(_json_clone(self.load_policy()))
+            trust=_json_clone(self.load_trust())
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            raise PermissionError("actual protected task policy/trust not commissioned") from exc
+        check(current["execution_mode"] in {"UNATTENDED","SUPERVISED"},"automatic fixture mode required")
+        check(current["resource_id"]==self.resource_id and current["endpoint_id"]==self.endpoint_id and
+              current["output_root"]==self.root,"task policy resource mismatch")
+        check(self.host_sid not in set(current["service_sids"].values())|set(current["reviewer_sids"].values())|
+              {current["a04_peer"]["sid"]},"native host cannot be reviewer, signer or A04 worker")
+        check(isinstance(trust,dict) and set(trust)=={"resource_id","endpoint_id","reviewers"} and
+              trust["resource_id"]==self.resource_id and trust["endpoint_id"]==self.endpoint_id and
+              isinstance(trust["reviewers"],dict) and set(trust["reviewers"])==set(current["principals"].values()),
+              "autonomous trust roster mismatch")
+        for role,principal in current["principals"].items():
+            entry=trust["reviewers"][principal]
+            check(isinstance(entry,dict) and set(entry)=={"kind","public_key"} and entry["kind"]==KINDS[role],
+                  "autonomous trust duty mismatch")
+        material=content_digest({"policy":{k:v for k,v in current.items() if k!="human_hold"},"trust":trust})
+        check(self.pinned is None or self.pinned==material,"material task/trust changed; approved recommissioning required")
+        authorize_scope(current,scope,now)
+        # Pin only an otherwise permitted task; actual dual signatures and
+        # native state remain checked by BuildEndpoint on each invocation.
+        if self.pinned is None:self.pinned=material
+        return True

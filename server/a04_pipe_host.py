@@ -116,20 +116,18 @@ def serve(config_path):
               "unresolved original write")
     policy_path=cfg.get("autonomous_policy")
     if policy_path is not None:
-        from .autonomous_a04_review import validate_policy,authorize_scope
-        check(not Path(policy_path).is_relative_to(root),"protected task policy outside output root required")
-        initial=validate_policy(protected_json(policy_path))
-        check(initial["resource_id"]==cfg["resource_id"] and initial["endpoint_id"]==cfg["endpoint_id"] and
-              initial["output_root"]==str(root),"task policy resource mismatch")
-        check(me["sid"] not in set(initial["service_sids"].values())|set(initial["reviewer_sids"].values()),
-              "native host cannot be a review service or reviewer")
-        def task_authorize(scope,now):
-            current=protected_json(policy_path)
-            check(all(current[k]==initial[k] for k in initial if k not in {"human_hold"}),
-                  "task policy changed; approved recommissioning required")
-            trust=protected_json(cfg["trust"])
-            check(set(trust["reviewers"])==set(current["principals"].values()),"autonomous trust roster mismatch")
-            return authorize_scope(current,scope,now)
+        from .autonomous_a04_review import FixtureTaskGate
+        path=Path(policy_path)
+        _canonical_directory(path.parent)
+        check(path.is_absolute() and str(path.resolve())==str(path) and not path.is_relative_to(root),
+              "protected task policy outside output root required")
+        # A policy may be absent at first commissioning: only inspect is
+        # possible. No unsigned or unscoped write route is enabled.
+        task_gate=FixtureTaskGate(resource_id=cfg["resource_id"],endpoint_id=cfg["endpoint_id"],
+                                  root=str(root),host_sid=me["sid"],
+                                  load_policy=lambda:protected_json(policy_path),
+                                  load_trust=lambda:protected_json(cfg["trust"]))
+        task_authorize=task_gate.authorize
     else:
         task_authorize=None
     import mph
