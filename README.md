@@ -215,3 +215,5 @@ PC10 production follow-up (v0.6.6-dev): [contract reconciliation, unlimited subm
 S04–S07 production candidates: [integration contract](docs/pc10-s04-s07-integration.md). Signed legacy isolated import, scoped A04 endpoint admission, persistent native solve clock and common independent timer bridge. Native vendor phase instrumentation and actual deployment validation remain NOT_RUN.
 
 A04 exclusive native build candidate: [PC10 fixture endpoint and field operation manual](docs/a04-pc10-exclusive-build.md). Windows local named-pipe peer identity, independent signed exact-action write scopes, dedicated MPh create/parameter/save/reopen and per-worker MCP proxy. Actual PC10 acceptance NOT_RUN; no production cutover or P044 solve.
+
+First-time reviewer enrollment and recovery: [workflow](docs/reviewer-enrollment-workflow-v066.md). PENDING_ENROLLMENT triggers bounded inventory and preparation with explicit owners, then a persistent external-decision wait; never repeat searches for unissued signatures or bypass admission. Documentation policy only; no runtime or PC10 deployment change.

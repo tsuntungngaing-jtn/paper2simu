@@ -29,3 +29,7 @@ Fluent 生产作业尚未提交，而短时停止演练已单独完成。生产 
 
 ## Central revision
 Use the existing plan/journal and [central reliability contract](central-reliability-v0.6.3.md). An incident must retain a stable ID; generate scoped read-only diagnostic candidates and separately approve any repair. Do not count repeated reports as progress or let native admission block independent diagnostics. Failure transfer must not depend on completion of the failed node.
+
+## First enrollment and external decisions
+
+For missing reviewer or resource-side enrollment use [first enrollment workflow](reviewer-enrollment-workflow-v066.md). Treat preparation as a READY dependency node while an external decision is WAITING_EXTERNAL. Assign an actual owner and stable request identity; collect already accessible facts, prepare the exact review packet, then request only the missing decision. A repeated unchanged pending status is not a new investigation trigger. Store the blocker and request in the original journal and resume record; reuse an authorized active scheduler only if one already exists. A changed material binding or new decision invalidates only dependent work. Never use dependency-scoped progress to bypass a mandatory grant, actual ACL, unresolved native claim, or deadline enforcement.
