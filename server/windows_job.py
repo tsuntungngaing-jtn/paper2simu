@@ -92,7 +92,7 @@ def process_identity(pid):
 
 class OwnedJob:
     def __init__(self, command, cwd, *, before_create):
-        self.job = win32job.CreateJobObject(None, None)
+        self.job = win32job.CreateJobObject(None, "")
         self.process = self.thread = None
         try:
             info = win32job.QueryInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation)
