@@ -93,6 +93,9 @@ class OwnedComsolWorker:
             raise RuntimeError("native worker error: " + str(response.get("error", response)))
         return response
 
+    def hello(self, record):
+        return self._ok(self._receive("hello", record))
+
     def prepare_held(self, record):
         from .windows_job import lock_input
         with lock_input(self.preparation["model_path"]):

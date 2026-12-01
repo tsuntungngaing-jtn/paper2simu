@@ -13,9 +13,14 @@ Use the dedicated installed interpreter that can import the exact central
 candidate under -I. From the actual elevated Windows administrator process:
 
     & $WorkerPython -I -m server.pc10_native_entry identity
+    & $WorkerPython -I -m server.pc10_native_entry register --request $ActualRequest --policy $ActualProtectedPolicy --approve
     & $WorkerPython -I -m server.pc10_native_entry run --policy $ActualProtectedPolicy
 
-identity reports actual SID/PID/birth and source fingerprint. run checks
+identity reports actual SID/PID/birth and source fingerprint. register
+records the explicit actual elevated local administrator approval of an
+exact request, in an existing protected directory, without overwriting an
+old policy. It does not sign independent scientific evidence. Reuse an
+already applicable registered policy. run checks
 the existing protected task policy, opens/restores the real Coordinator
 (or explicitly first-enrolls it if authorized), invokes the normal and
 deadline fixtures, retains real receipts, and submits the saved model only
@@ -125,3 +130,5 @@ repeat general multi-agent experiments. Use the original verified P044
 MPH as the production input and original 14400 s case budget. Extract
 and compare the six frozen QoIs from the actual saved solution with the
 existing score contract; no scientific PASS from this launcher alone.
+
+The original domain and production clock file identities are pinned in the private audit directory after first verification. A missing or replaced ledger is not automatically initialized again. Before model load, the child reports its actual source/interpreter fingerprint. Deadline timers run separately from the policy/disk observer.

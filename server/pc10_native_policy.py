@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sys
 import time
 
 from .native_first import digest
@@ -30,8 +31,11 @@ POLICY_FIELDS = {"schema", "host", "administrator_sid", "execution_profile", "ex
 
 
 def sha_file(path):
+    h = hashlib.sha256()
     with Path(path).open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
 def source_digest():
@@ -192,7 +196,8 @@ class LocalPolicy:
                     "private host state must be outside all writable output roots")
             protected(path if path.is_dir() else path.parent, self.sid)
         self.python = canonical(p["worker_python"])
-        require(sha_file(self.python) == p["worker_python_sha256"] and source_digest() == p["source_sha256"],
+        require(Path(sys.executable).resolve(strict=True) == self.python
+                and sha_file(self.python) == p["worker_python_sha256"] and source_digest() == p["source_sha256"],
                 "worker interpreter or loaded source fingerprint differs")
         # This is a real administrator resource disposition, not a proof
         # derived from an empty queue. It binds retained actual evidence.
@@ -270,3 +275,26 @@ def durable(path, obj):
         f.write("\n")
         f.flush()
         os.fsync(f.fileno())
+
+def register_policy(request, target):
+    """Actual administrator's explicit approval of exact local request.
+
+    Only an existing protected private directory is used. No unrelated
+    ACL changes, no credential creation, no overwritten grant.
+    """
+    me = windows_admin()
+    p = validate_policy(json.loads(canonical(request).read_bytes()))
+    require(p["administrator_sid"] == me["sid"]
+            and p["host"].casefold() == socket.gethostname().casefold(),
+            "request does not bind actual approving administrator/host")
+    target = canonical(target, False)
+    protected(target.parent, me["sid"])
+    require(not target.exists(), "protected policy already exists; never overwrite an approval")
+    # A real admin explicitly invoking this command is the local authority.
+    # Retained actual resource observations and all source/clock bindings
+    # are still independently checked by LocalPolicy and the resource guard.
+    durable(target, p)
+    accepted = LocalPolicy(target)
+    return {"status": "LOCAL_POLICY_REGISTERED", "policy": str(target),
+            "policy_sha256": accepted.sha, "administrator": me,
+            "resource_id": p["resource_id"], "native_execution": "NOT_RUN"}

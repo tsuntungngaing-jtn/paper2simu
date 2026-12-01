@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
 from multiprocessing.connection import Client
 
@@ -94,7 +95,10 @@ def save_reopen(adapter):
         finally:
             adapter.client.remove(model)
         with adapter.target.open("rb") as f:
-            sha = hashlib.file_digest(f, "sha256").hexdigest()
+            h = hashlib.sha256()
+            for block in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(block)
+            sha = h.hexdigest()
     return {"result_path": str(adapter.target), "result_sha256": sha,
             "solver_tag": str(tags[0]), "reopened_nonempty": True}
 
@@ -161,6 +165,9 @@ def main():
         parser.error("exact local pipe and launching host PID required")
     with Client(args.pipe, family="AF_PIPE", authkey=None) as pipe:
         verify_host(pipe, args.host_pid)
+        from .pc10_native_policy import source_digest
+        reply(pipe, "hello", source_sha256=source_digest(),
+              python=str(Path(sys.executable).resolve(strict=True)))
         serve(pipe)
 
 
