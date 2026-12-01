@@ -13,7 +13,8 @@ snapshot facts, not proof of today's live capabilities.
 
 * BASELINE_SINGLE_WRITER: the established single-executor native/MCP workflow
   (0.4.5-style); explicitly select it for a compatible, already authorized
-  task and endpoint. Retain real sole writer ownership, original resource,
+  task and endpoint. A retained valid baseline approval suffices within
+  its original scope; no new reviewer enrollment is needed to resume it. Retain real sole writer ownership, original resource,
   provider permission, job reconciliation, task limits, live readback and
   scientific contract. A00 may act as sole executor only in this explicit
   baseline, not as a second writer or A04 impersonator. Use existing native

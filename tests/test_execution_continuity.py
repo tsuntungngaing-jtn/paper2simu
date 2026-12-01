@@ -1,4 +1,6 @@
-import copy
+import asyncio
+import os
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,6 +77,40 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(plan_continuity(q)["status"],"BLOCKED")
         q=baseline();q["routes"]["comsol_mcp"]["operations"]=["inspect"]
         self.assertEqual(plan_continuity(q)["status"],"BLOCKED")
+    def test_existing_runtime_call_remains_available_without_reviewer_service(self):
+        # The actual existing Runtime.call path, with a controlled fake
+        # native callback and a dedicated temporary resource. No vendor solve.
+        from server.runtime import Runtime
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            env={"COMSOL_TOOL_ROLE":"operator","PAPER2SIMU_REQUIRE_A04_GATE":"0",
+                 "PAPER2SIMU_COORDINATION_DB":"","PAPER2SIMU_RESOURCE_ID":"",
+                 "PAPER2SIMU_RECONCILIATION_TRUST":"","PAPER2SIMU_LEGACY_ISOLATED_MIGRATION":"0"}
+            with patch.dict(os.environ,env):
+                rt=Runtime(output_root=root)
+                try:
+                    q=baseline()
+                    self.assertEqual(plan_continuity(q)["status"],"CANDIDATE")
+                    observations=[]
+                    def operation():
+                        observations.append("called")
+                        return {"success":True,"readback":"mocked native result"}
+                    self.assertEqual(asyncio.run(rt.call(operation))["readback"],"mocked native result")
+                    self.assertEqual(observations,["called"])
+                    self.assertFalse(rt.queue_status()["strict_a04_gate_enabled"])
+                    # Strict runtime remains enforced independently of the
+                    # candidate planner's declarations.
+                    rt.require_a04_gate=True
+                    self.assertEqual(asyncio.run(rt.call(operation))["error"],"A04_SCOPED_ENDPOINT_REQUIRED")
+                    self.assertEqual(observations,["called"])
+                    self.assertTrue(rt.queue_status()["strict_a04_gate_enabled"])
+                    self.assertEqual(rt.submit_study(None,None,require_hard_deadline=True)["error"],
+                                     "A04_SCOPED_ENDPOINT_REQUIRED")
+                    rt.require_a04_gate=False
+                    self.assertEqual(rt.submit_study(None,None,require_hard_deadline=True)["error"],
+                                     "HARD_DEADLINE_UNSUPPORTED")
+                finally:
+                    rt.executor.shutdown()
     def test_preflight_missing_path_reports_actual_error_not_model_access(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t).resolve()/"missing"
