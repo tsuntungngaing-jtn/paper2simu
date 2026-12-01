@@ -61,3 +61,7 @@ Use a stable blocker signature from request ID, blocked node, material missing f
 - Production remains blocked when fixture-only capability or another required gate is missing. P044's physical case, historical jobs and frozen score contract remain unchanged; 0/14400 is the last reported observation, not a new clock initialization. Never restart a canceled schedule or a sealed case.
 
 This change corrects the Skill and prompt decision policy, not the live MCP, Windows ACL, roster or field evidence. Source review and CI cannot supply the external decisions.
+
+## Autonomous reviewer service enrollment
+
+For UNATTENDED or SUPERVISED follow [autonomous review](autonomous-review-v066.md): enroll actual independent AI worker/service principals, not necessarily two humans. Administrator approves initial scope, separation and protected service keys once; thereafter real independent workers submit decisions and services issue per-action signatures automatically. WAITING_EXTERNAL is only for real unavailable setup, changed scope, active hold or mandatory human mode, not routine autonomous review or unavailable optional UI. Existing actual resource and historical evidence gates remain.

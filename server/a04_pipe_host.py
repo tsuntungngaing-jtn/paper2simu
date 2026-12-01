@@ -97,7 +97,7 @@ def serve(config_path):
     cfg=protected_json(config_path)
     fields={"mode","pipe","service_sid","worker_sids","registry","trust","journal","audit_dir","output_root",
             "coordination_db","resource_id","endpoint_id","comsol_version","approved_commit","config_review_sha256"}
-    check(set(cfg)==fields and cfg["mode"]=="ISOLATED_FIXTURE_ONLY","exact fixture-only config required")
+    check(set(cfg) in (fields,fields|{"autonomous_policy"}) and cfg["mode"]=="ISOLATED_FIXTURE_ONLY","exact fixture-only config required")
     check(os.environ.get("PAPER2SIMU_REQUIRE_A04_GATE")=="1","strict fixture runtime configuration required")
     from .native_first import digest
     check(digest(cfg["config_review_sha256"]) and re.fullmatch(r"[0-9a-f]{40}",cfg["approved_commit"]),"approved candidate/config fingerprint required")
@@ -114,6 +114,22 @@ def serve(config_path):
     with closing(journal._db()) as db:
         check(db.execute("SELECT 1 FROM intents LEFT JOIN results USING(operation_id) WHERE results.operation_id IS NULL").fetchone() is None,
               "unresolved original write")
+    policy_path=cfg.get("autonomous_policy")
+    if policy_path is not None:
+        from .autonomous_a04_review import FixtureTaskGate
+        path=Path(policy_path)
+        _canonical_directory(path.parent)
+        check(path.is_absolute() and str(path.resolve())==str(path) and not path.is_relative_to(root),
+              "protected task policy outside output root required")
+        # A policy may be absent at first commissioning: only inspect is
+        # possible. No unsigned or unscoped write route is enabled.
+        task_gate=FixtureTaskGate(resource_id=cfg["resource_id"],endpoint_id=cfg["endpoint_id"],
+                                  root=str(root),host_sid=me["sid"],
+                                  load_policy=lambda:protected_json(policy_path),
+                                  load_trust=lambda:protected_json(cfg["trust"]))
+        task_authorize=task_gate.authorize
+    else:
+        task_authorize=None
     import mph
     client=mph.Client(cores=1,version=cfg["comsol_version"])
     host={"process":me,"source_sha256":source_digest(),"python_sha256":file_sha(Path(sys.executable)),
@@ -152,7 +168,7 @@ def serve(config_path):
                                   "state":provider._state(model_id),"model_sha256":provider.state_digest(model_id)}
                     else:
                         endpoint=BuildEndpoint(provider=provider,journal=journal,trust=protected_json(cfg["trust"]),
-                                               coordinator=c,history_check=history)
+                                               coordinator=c,history_check=history,authorize_scope=task_authorize)
                         response=endpoint.dispatch(request,observe)
             except DispatchUncertain:
                 response={"decision":"UNKNOWN","error":"original operation retained; reconcile before further writes"}
