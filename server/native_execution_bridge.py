@@ -9,17 +9,19 @@ the original claim; no speculative release or replacement submission.
 from threading import Lock, Timer
 import time
 from pathlib import Path
-from .a04_resource_gate import require_write
+from .a04_resource_gate import FIELDS, PEER, require_write
+from .execution_continuity import BASELINE, plan_continuity
 from .native_first import digest
-from .review_authority import require_verified, content_digest
+from .review_authority import ReviewAuthority, require_verified, content_digest
 from . import shared_guard
 from .native_solve_accounting import NS
 
 class NativeExecutionBridge:
     def __init__(self,*,runtime,clock,authority,observe_peer,observe_phase,owned_stop,
-                 verify_terminal,now_ns=time.time_ns,timer_factory=Timer):
+                 verify_terminal,now_ns=time.time_ns,timer_factory=Timer, observe_baseline=None):
         self.runtime=runtime; self.clock=clock; self.authority=authority
         self.observe_peer=observe_peer; self.observe_phase=observe_phase
+        self.observe_baseline=observe_baseline
         self.owned_stop=owned_stop; self.verify_terminal=verify_terminal
         self.now_ns=now_ns; self.timer_factory=timer_factory
         if not all(callable(fn) for fn in (observe_peer,observe_phase,owned_stop,verify_terminal)):
@@ -27,11 +29,56 @@ class NativeExecutionBridge:
         self._lock=Lock(); self._timer=None; self._stop_attempted=False
         self._scope=None; self._row=None; self._run=None; self._gate=None
 
+    def _write_gate(self, scope):
+        # Explicit enrollment only: missing strict configuration does not select baseline.
+        if self.observe_baseline is None:
+            if getattr(self.runtime, "require_a04_gate", None) is not True:
+                raise PermissionError("strict A04 endpoint configuration required")
+            return require_write(scope=scope, authority=self.authority,
+                                 observe_peer=self.observe_peer, now_ns=self.now_ns)
+        if (getattr(self.runtime, "require_a04_gate", None) is not False
+                or getattr(self.runtime, "tool_role", None) != "operator"
+                or not callable(self.observe_baseline)):
+            raise PermissionError("incompatible baseline endpoint")
+        if (not isinstance(self.authority, ReviewAuthority) or not isinstance(scope, dict)
+                or set(scope) != FIELDS or any(not isinstance(scope[k], str) or not scope[k].strip()
+                                               for k in FIELDS - {"expires_ns"})
+                or not digest(scope["model_sha256"]) or not digest(scope["plan_sha256"])
+                or scope["plan_sha256"] != self.authority.plan_sha256
+                or type(scope["expires_ns"]) is not int or self.now_ns() >= scope["expires_ns"]):
+            raise PermissionError("invalid or expired baseline solve scope")
+        root = Path(scope["output_root"])
+        if not root.is_absolute() or root.resolve(strict=True) != root or not root.is_dir():
+            raise PermissionError("canonical enrolled output root required")
+        peer = self.observe_peer()
+        if (not isinstance(peer, dict) or set(peer) != PEER or peer["role"] != "SINGLE_EXECUTOR"
+                or any(peer[k] != scope[k] for k in ("actor_id", "session_id", "endpoint_id"))
+                or not isinstance(peer["os_identity"], str) or not peer["os_identity"].strip()
+                or type(peer["process_id"]) is not int or peer["process_id"] <= 0
+                or type(peer["process_created_ns"]) is not int
+                or not 0 < peer["process_created_ns"] <= self.now_ns()):
+            raise PermissionError("actual bound single-writer identity required")
+        # original_job_state describes the *prior* operation, not this
+        # bridge's already verified reservation. _claim checks the latter.
+        observation = self.observe_baseline(dict(scope), dict(peer))
+        if (not isinstance(observation, dict) or observation.get("execution_profile") != BASELINE
+                or observation.get("solver") != scope["solver"] or observation.get("operation") != scope["operation"]
+                or observation.get("require_hard_deadline") is not True
+                or observation.get("budget_mode") != "NATIVE_SOLVE_TIME"):
+            raise PermissionError("scoped baseline solve authorization required")
+        decision = plan_continuity(observation)
+        if decision["status"] != "CANDIDATE" or decision["route"] != scope["route"]:
+            raise PermissionError("baseline continuity denied: " + str(decision["reason"]))
+        binding = {"scope": scope, "peer": peer, "profile": BASELINE}
+        require_verified(self.authority, "native_baseline_solve_grant",
+                         {"binding": binding, "observation": observation})
+        if self.now_ns() >= scope["expires_ns"]:
+            raise PermissionError("baseline grant expired during verification")
+        return {"binding_sha256": content_digest(binding), "binding": binding}
+
     def reserve(self,scope,*,native_run_id,capability_receipt):
         if self._row is not None: raise ValueError("bridge already bound to original operation")
-        if not getattr(self.runtime,"require_a04_gate",False):
-            raise PermissionError("strict A04 endpoint configuration required")
-        gate=require_write(scope=scope,authority=self.authority,observe_peer=self.observe_peer,now_ns=self.now_ns)
+        gate=self._write_gate(scope)
         if scope["operation"] not in {"solve","replay"} or not isinstance(native_run_id,str) or not native_run_id.strip():
             raise ValueError("one actual solve operation/run identity required")
         if scope["resource_id"]!=self.runtime.resource_id or Path(scope["output_root"])!=self.runtime.output_root:
@@ -90,7 +137,7 @@ class NativeExecutionBridge:
 
     def begin_preparation(self):
         self._claim("reserved")
-        gate=require_write(scope=self._scope,authority=self.authority,observe_peer=self.observe_peer,now_ns=self.now_ns)
+        gate=self._write_gate(self._scope)
         if gate["binding_sha256"]!=self._gate["binding_sha256"]: raise PermissionError("original peer changed")
         self.c.transition(self._row["job_id"],self._row["owner"],"launching")
 
@@ -110,7 +157,7 @@ class NativeExecutionBridge:
         validation requirements, not inferred from process launch.
         """
         self._claim("launching")
-        gate=require_write(scope=self._scope,authority=self.authority,observe_peer=self.observe_peer,now_ns=self.now_ns)
+        gate=self._write_gate(self._scope)
         if gate["binding_sha256"]!=self._gate["binding_sha256"]: raise PermissionError("original peer changed")
         view=self.clock.status()
         remaining=view["remaining_settled_ns"]
@@ -199,8 +246,7 @@ def reconcile_terminal(*, runtime, clock, authority, operation_id, end_event, te
     for event in (end_event,terminal_event):
         if event.get("operation_id")!=operation_id or event.get("native_run_id")!=run:
             raise ValueError("terminal event belongs to another operation")
-    clock.append("end",end_event)
-    result=clock.append("terminal",terminal_event)
+    result=clock.settle_terminal(end_event,terminal_event)
     c.release(row["job_id"],row["owner"],{"native_stopped":True,"evidence":proof})
     return dict(result,resource_retained=False,existing=False)
 

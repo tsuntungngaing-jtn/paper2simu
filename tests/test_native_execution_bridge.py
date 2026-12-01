@@ -85,6 +85,57 @@ class NativeBridgeTests(unittest.TestCase):
         scope["expires_ns"]=self.now
         with self.assertRaises(PermissionError):
             require_write(scope=scope,authority=self.authority,observe_peer=lambda:self.peer,now_ns=lambda:self.now)
+    def baseline_observation(self, scope):
+        return dict(execution_mode="UNATTENDED", execution_profile="BASELINE_SINGLE_WRITER",
+                    solver=scope["solver"],operation="solve",writer="SINGLE_EXECUTOR",
+                    profile_authorization="VERIFIED",strict_runtime=False,strict_required=False,
+                    original_job_state="VERIFIED_IDLE",task_open=True,human_hold=False,
+                    independent_veto=False,review_requirement="ADVISORY",resource_admission="VERIFIED",
+                    writer_isolation="VERIFIED_SINGLE_WRITER",clock_phase="OPEN",remaining_seconds=240,
+                    budget_mode="NATIVE_SOLVE_TIME",require_hard_deadline=True,
+                    routes={scope["route"]:dict(state="VERIFIED",operations=["solve"],evidence_sha256=H,
+                        native_solve_clock="VERIFIED_PERSISTENT_PHASE_STOP",hard_deadline="VERIFIED_ISOLATED")})
+
+    def test_baseline_grant_is_separate_and_rechecked(self):
+        scope=self.scope("comsol")
+        obs=self.baseline_observation(scope)
+        self.bridge.observe_baseline=lambda scope,peer: dict(obs)
+        self.peer["role"]="SINGLE_EXECUTOR"
+        def reserve():
+            return self.bridge.reserve(scope,native_run_id="run",capability_receipt=self.capability(scope))
+        with self.assertRaises(PermissionError):
+            reserve()
+        self.runtime.require_a04_gate=False
+        self.bridge.authority=ReviewAuthority(H,H,lambda kind,payload:kind!="native_baseline_solve_grant")
+        with self.assertRaisesRegex(ValueError,"verification rejected"):
+            reserve()
+        self.assertEqual(self.c.inspect(),[])
+        self.bridge.authority=self.authority
+        reserve()
+        self.bridge.begin_preparation()
+        obs["human_hold"]=True
+        with self.assertRaisesRegex(PermissionError,"OPERATOR_HOLD"):
+            self.bridge.before_native_solve()
+        self.assertIsNone(self.bridge._timer)
+        self.assertFalse(self.c.get(operation_id="op1")["released"])
+
+    def test_baseline_success_with_controlled_callbacks(self):
+        scope=self.scope("comsol")
+        scope["route"]="comsol_java_mph"
+        self.runtime.require_a04_gate=False
+        self.peer["role"]="SINGLE_EXECUTOR"
+        self.bridge.observe_baseline=lambda scope,peer: self.baseline_observation(scope)
+        def prepare(): self.now+=20*NS
+        def solve(): self.now+=40*NS
+        def save(): self.now+=30*NS
+        adapter=SimpleNamespace(route=scope["route"],prepare_held=prepare,solve_once=solve,save_and_close=save)
+        result=execute_enrolled(self.bridge,scope,native_run_id="baseline-run",
+                                capability_receipt=self.capability(scope),adapter=adapter)
+        self.assertFalse(result["resource_retained"])
+        self.assertEqual(result["verified_elapsed_ns"],40*NS)
+        self.assertEqual(result["remaining_settled_ns"],200*NS)
+        self.assertTrue(self.c.get(operation_id="op1")["released"])
+
     def test_both_solvers_same_case_budget(self):
         for solver,op,duration in [("fluent","op1",40),("comsol","op2",50)]:
             scope=self.scope(solver,op)

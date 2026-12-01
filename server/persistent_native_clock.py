@@ -113,6 +113,24 @@ class PersistentNativeClock:
             return self._view(c,a)
 
     def append(self,phase,event):
+        with self.db() as db:
+            contract,attempts=self._load(db)
+            return self._append(db,contract,attempts,phase,event)
+
+    def settle_terminal(self,end_event,terminal_event):
+        """Settle independently observed end and terminal in one transaction.
+        A rejected terminal event does not persist a partial new end.
+        """
+        if (not isinstance(end_event,dict) or not isinstance(terminal_event,dict)
+                or end_event.get("operation_id")!=terminal_event.get("operation_id")
+                or end_event.get("native_run_id")!=terminal_event.get("native_run_id")):
+            raise ValueError("matching observed end and terminal events required")
+        with self.db() as db:
+            contract,attempts=self._load(db)
+            self._append(db,contract,attempts,"end",end_event)
+            return self._append(db,contract,attempts,"terminal",terminal_event)
+
+    def _append(self,db,c,a,phase,event):
         if phase not in {"reserve","start","end","terminal","never_started"} or not isinstance(event,dict):
             raise ValueError("unsupported native phase")
         op=event.get("operation_id")
@@ -122,35 +140,33 @@ class PersistentNativeClock:
                 or not digest(event["evidence_sha256"]) or type(event["at_ns"]) is not int
                 or not 0<=event["at_ns"]<=self.now_ns()):
             raise ValueError("exact authenticated native event required")
-        with self.db() as db:
-            c,a=self._load(db)
-            old=a.get(op,{})
-            if phase in old:
-                if old[phase]!=event: raise ValueError("conflicting original native event")
-                return self._view(c,a)
-            if phase=="reserve":
-                if old or not self._view(c,a)["can_reserve"]:
-                    raise ValueError("native clock exhausted or original operation unresolved")
-                if (event["resource_id"]!=c["resource_id"] or event["case_id"]!=c["case_id"]
-                        or not digest(event["grant_sha256"])):
-                    raise ValueError("native reserve contract mismatch")
-                if any(row["operation_id"]==op or row["native_run_id"]==event["native_run_id"] for row in c["history"]):
-                    raise ValueError("historical native operation already exists")
-                if any(p["reserve"]["native_run_id"]==event["native_run_id"] for p in a.values()):
-                    raise ValueError("native run already bound")
-            else:
-                allowed=({"start","never_started"} if set(old)=={"reserve"} else
-                         {"end"} if set(old)=={"reserve","start"} else
-                         {"terminal"} if set(old)=={"reserve","start","end"} else set())
-                if phase not in allowed or event["native_run_id"]!=old["reserve"]["native_run_id"]:
-                    raise ValueError("original phase/run identity mismatch")
-                if event["at_ns"]<max(e["at_ns"] for e in old.values()):
-                    raise ValueError("native phase clock regressed")
-            require_verified(self.authority,"native_clock_event",{"contract_sha256":c["contract_sha256"],"phase":phase,"event":event})
-            db.execute("INSERT INTO events(operation_id,phase,payload,sha256) VALUES (?,?,?,?)",
-                       (op,phase,encoded(event),content_digest(event)))
-            a.setdefault(op,{})[phase]=event
+        old=a.get(op,{})
+        if phase in old:
+            if old[phase]!=event: raise ValueError("conflicting original native event")
             return self._view(c,a)
+        if phase=="reserve":
+            if old or not self._view(c,a)["can_reserve"]:
+                raise ValueError("native clock exhausted or original operation unresolved")
+            if (event["resource_id"]!=c["resource_id"] or event["case_id"]!=c["case_id"]
+                    or not digest(event["grant_sha256"])):
+                raise ValueError("native reserve contract mismatch")
+            if any(row["operation_id"]==op or row["native_run_id"]==event["native_run_id"] for row in c["history"]):
+                raise ValueError("historical native operation already exists")
+            if any(p["reserve"]["native_run_id"]==event["native_run_id"] for p in a.values()):
+                raise ValueError("native run already bound")
+        else:
+            allowed=({"start","never_started"} if set(old)=={"reserve"} else
+                     {"end"} if set(old)=={"reserve","start"} else
+                     {"terminal"} if set(old)=={"reserve","start","end"} else set())
+            if phase not in allowed or event["native_run_id"]!=old["reserve"]["native_run_id"]:
+                raise ValueError("original phase/run identity mismatch")
+            if event["at_ns"]<max(e["at_ns"] for e in old.values()):
+                raise ValueError("native phase clock regressed")
+        require_verified(self.authority,"native_clock_event",{"contract_sha256":c["contract_sha256"],"phase":phase,"event":event})
+        db.execute("INSERT INTO events(operation_id,phase,payload,sha256) VALUES (?,?,?,?)",
+                   (op,phase,encoded(event),content_digest(event)))
+        a.setdefault(op,{})[phase]=event
+        return self._view(c,a)
 
     def attempt(self,operation_id):
         with self.db() as db:

@@ -21,3 +21,7 @@ Based on PC10 operator report 2026-11-30 and the existing main/PR #44. All field
 ## Acceptance
 
 L1 synthetic: two-root import, hash and duplicate denial; actual peer scope/expiry and old endpoint fail-closed; two solver adapter fixtures accumulate only solving; watchdog idempotence, restart reconciliation and clock mode separation. Run existing full Linux/Windows and verification gates. L2 PC10: obtain actual two-root requests/state examples, independent signatures and protected coordination/trust/clock locations; prove A04 positive and non-A04 negative at actual provider and OS boundary. L3 licensed minimal COMSOL and RM11 Fluent: verify true start/stop, save/load exclusions, lost controller, owned process termination/latency, original clock preserved on recovery. XH: same authoritative ledger and resource fencing, no duplicated execution. Production blocked until applicable evidence; don't substitute CI or old RM11 history for these receipts.
+
+
+## PC10 last-mile follow-up
+See [native last-mile](native-last-mile-v066.md). The central candidate adds explicit compatible baseline solve admission and held COMSOL/owned controller components, atomic terminal settlement and Windows Job Object creation fix. It does not provide the production launcher, actual observation or trusted grant issuer. First production enrollment and existing-domain recovery are distinct; maintain actual historical/resource authority. No duplicate deployment-wide tests for an admitted baseline route.
