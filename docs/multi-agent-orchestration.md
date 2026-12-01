@@ -20,3 +20,5 @@ When requested, apply [the execution trace companion](../paper2simu-execution-tr
 
 ## Central revision
 For unattended work bind actual worker, role bundle hash, task revision and scope to every dispatch. A00 consumes the existing READY view; A06 proposes scoped recovery, A05 checks independent progress and scope, A08 records actual consumer dispositions without inferred use. Retain original max concurrency, unique Executor and all vetoes. A candidate is not authorization. A host that cannot actually dispatch or enforce ACL must report the specific blocker rather than fabricate a role instance.
+
+For an explicitly selected unattended/supervised task use [autonomous review](autonomous-review-v066.md). Independent AI review is distinct from human approval. Optional human UI absence must not block routine scoped work, but actual reviewer services, evidence, protected authorization and native guards remain mandatory. A review veto requires a fresh independently reviewed correction, not human override or automatic acceptance. A04 fixture automatic signers are not production ReviewAuthority issuers.

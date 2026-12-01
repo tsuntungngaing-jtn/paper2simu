@@ -217,3 +217,5 @@ S04–S07 production candidates: [integration contract](docs/pc10-s04-s07-integr
 A04 exclusive native build candidate: [PC10 fixture endpoint and field operation manual](docs/a04-pc10-exclusive-build.md). Windows local named-pipe peer identity, independent signed exact-action write scopes, dedicated MPh create/parameter/save/reopen and per-worker MCP proxy. Actual PC10 acceptance NOT_RUN; no production cutover or P044 solve.
 
 First-time reviewer enrollment and recovery: [workflow](docs/reviewer-enrollment-workflow-v066.md). PENDING_ENROLLMENT triggers bounded inventory and preparation with explicit owners, then a persistent external-decision wait; never repeat searches for unissued signatures or bypass admission. Documentation policy only; no runtime or PC10 deployment change.
+
+Autonomous review candidate: [unattended/supervised mode and protected independent AI signer services](docs/autonomous-review-v066.md). Callable fixture-only implementation; real PC10 enrollment, native commercial solve and production authorization remain separate field gates.

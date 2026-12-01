@@ -138,9 +138,11 @@ class DispatchUncertain(RuntimeError):
     pass
 
 class BuildEndpoint:
-    def __init__(self,*,provider,journal,trust,now_ns=time.time_ns,coordinator,history_check):
+    def __init__(self,*,provider,journal,trust,now_ns=time.time_ns,coordinator,history_check,authorize_scope=None):
         self.provider=provider;self.journal=journal;self.trust=_json_clone(trust);self.now_ns=now_ns
         self.coordinator=coordinator;self.history_check=history_check;self.lock=Lock()
+        self.authorize_scope=authorize_scope
+        check(authorize_scope is None or callable(authorize_scope),"protected task policy callback required")
         check(not journal.path.is_relative_to(provider.root),"private journal outside writable output required")
         check(coordinator.resource_id==provider.resource_id,"canonical resource mismatch")
     def dispatch(self,request,observe_peer):
@@ -148,6 +150,8 @@ class BuildEndpoint:
             check(isinstance(request,dict) and set(request)=={"scope","approvals"},"exact request envelope required")
             request=_json_clone(request);scope=request["scope"];approvals=request["approvals"]
             peer=observe_peer();now=self.now_ns()
+            if self.authorize_scope is not None:
+                check(self.authorize_scope(scope,now) is True,"task policy denied")
             signatures=validate(scope,peer,self.trust,approvals,self.provider,now)
             record={"scope":scope,"observed_peer":peer,"approvals":approvals,"at_ns":now,"approval_sha256":signatures}
             # The same canonical resource ledger excludes other participating native calls.
@@ -160,6 +164,8 @@ class BuildEndpoint:
                 self.coordinator.transition(claim["job_id"],claim["owner"],"running")
                 check(observe_peer()==peer,"peer changed before dispatch")
                 validate(scope,peer,self.trust,approvals,self.provider,self.now_ns())
+                if self.authorize_scope is not None:
+                    check(self.authorize_scope(scope,self.now_ns()) is True,"task policy denied before mutation")
                 # Errors or missing readback leave intent and claim unresolved.
                 result=self.provider.apply(scope["model_id"],scope["action"],scope["arguments"])
                 receipt={"decision":"ALLOW","scope_sha256":content_digest(scope),"operation_id":scope["operation_id"],
