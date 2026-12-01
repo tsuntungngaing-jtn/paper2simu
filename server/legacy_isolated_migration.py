@@ -5,6 +5,7 @@ request, state and retained terminal evidence. Does not synthesize an old
 owner/job_id, change an active claim, or alter scientific/time outcomes.
 """
 import argparse
+import base64
 from contextlib import closing, contextmanager
 import hashlib
 import json
@@ -86,10 +87,9 @@ def _open(c,trust,roots,write=False):
     except (OSError,sqlite3.Error) as exc:
         raise CoordinationError("legacy isolated ledger unavailable") from exc
 
-def verify(c, roots, folder, packet, trust_path):
+def _verified_statement(c, roots, folder, s, trust_path):
+    """Read the original records and verify the resource scope before review."""
     try:
-        _keys(packet,"statement review approval")
-        s=packet["statement"]
         _keys(s,"schema folder operation_id request_sha256 state_sha256 host_id resource_id terminal_evidence scope scientific_status historical_budget")
         _require(s["schema"]=="legacy-isolated/1" and s["scope"]=="CLEAR_THIS_LEGACY_FOLDER_ONLY"
                  and s["scientific_status"]=="UNVERIFIED" and s["historical_budget"]=="UNCHANGED","invalid legacy migration scope")
@@ -117,6 +117,37 @@ def verify(c, roots, folder, packet, trust_path):
         _keys(trust,"host_id resource_id principals")
         _require(s["host_id"]==trust["host_id"]==socket.gethostname().casefold()
                  and s["resource_id"]==trust["resource_id"]==c.resource_id,"wrong resource or host")
+        return trust, end
+    except (OSError, KeyError, TypeError, OverflowError) as exc:
+        raise CoordinationError("legacy statement evidence invalid") from exc
+
+
+def prepare_review(c, roots, folder, statement, trust_path, role, principal, review=None):
+    """Prepare the existing protocol's unsigned body for a separately enrolled signer."""
+    trust, stopped_at = _verified_statement(c, roots, folder, statement, trust_path)
+    _require(role in {"independent_reviewer", "resource_admin"}, "unsupported migration review role")
+    entry = trust["principals"].get(principal)
+    _require(isinstance(entry, dict) and entry.get("role") == role, "unregistered migration signer")
+    signed_at = time.time()
+    body = dict(protocol="paper2simu-reconciliation-v1", role=role, principal=principal,
+                statement=statement, signed_at=signed_at)
+    if role == "independent_reviewer":
+        _require(review is None, "unexpected prior review")
+    else:
+        _require(isinstance(review, dict), "independent review required before admin preparation")
+        reviewer_key = _signer(review, "independent_reviewer", trust, statement)
+        _require(principal != review["principal"] and
+                 base64.b64decode(entry["public_key"], validate=True) != reviewer_key and
+                 stopped_at <= review["signed_at"] <= signed_at, "independent prior review required")
+        body["review"] = review
+    return body
+
+
+def verify(c, roots, folder, packet, trust_path):
+    try:
+        _keys(packet,"statement review approval")
+        s=packet["statement"]
+        trust, end = _verified_statement(c, roots, folder, s, trust_path)
         review,approval=packet["review"],packet["approval"]
         key1=_signer(review,"independent_reviewer",trust,s)
         key2=_signer(approval,"resource_admin",trust,s,review)
@@ -158,6 +189,12 @@ def main():
     add=sub.add_parser("append")
     add.add_argument("folder",type=Path)
     add.add_argument("packet",type=Path)
+    prepare = sub.add_parser("prepare-review", help="emit an unsigned body for an enrolled S04 reviewer")
+    prepare.add_argument("folder", type=Path)
+    prepare.add_argument("statement", type=Path)
+    prepare.add_argument("role", choices=("independent_reviewer", "resource_admin"))
+    prepare.add_argument("principal")
+    prepare.add_argument("--review", type=Path, help="signed first review for the administrator")
     args=parser.parse_args()
     try:
         path=Path(os.environ["PAPER2SIMU_COORDINATION_DB"])
@@ -167,6 +204,10 @@ def main():
         if args.action=="init":
             initialize(c,trust)
             result={"initialized":str(sidecar(c))}
+        elif args.action == "prepare-review":
+            review = json.loads(args.review.read_bytes()) if args.review else None
+            statement = json.loads(args.statement.read_bytes())
+            result = prepare_review(c, c.roots(), args.folder, statement, trust, args.role, args.principal, review)
         else:
             result=append(c,args.folder,json.loads(args.packet.read_bytes()),trust)
         print(json.dumps(result))
