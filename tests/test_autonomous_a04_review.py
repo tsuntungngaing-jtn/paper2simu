@@ -75,7 +75,7 @@ class AutonomousTests(unittest.TestCase):
         f=self.fixture;s=f.scope();req=self.request(s)
         req["scope"]["arguments"]["name"]="other"
         with self.assertRaises(PermissionError):self.endpoint.dispatch(req,lambda:f.peer)
-        req=self.request(s);self.endpoint.dispatch(req,lambda:f.peer)
+        s=f.scope();req=self.request(s);self.endpoint.dispatch(req,lambda:f.peer)
         with self.assertRaises(PermissionError):self.endpoint.dispatch(req,lambda:f.peer)
     def test_missing_independent_ai_review_blocks(self):
         f=self.fixture;s=f.scope()
