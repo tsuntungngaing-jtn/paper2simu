@@ -164,6 +164,10 @@ def production_phase_review(policy, results):
             and review.get("source_sha256") == policy.data["source_sha256"]
             and review.get("worker_python_sha256") == policy.data["worker_python_sha256"]
             and review.get("fixture_digests") == expected
+            and review.get("vendor_build") and review.get("production_solver_tag")
+            and all(r.get("prepared") and r["prepared"].get("vendor_build") == review["vendor_build"]
+                    and r["prepared"].get("comsol_version") == policy.data["production"]["preparation"]["version"]
+                    for r in results)
             and review.get("reviewer") and review.get("phase_observations"),
             "actual installed-method phase evidence/review does not match frozen contract")
     for item in review["phase_observations"]:
@@ -172,10 +176,12 @@ def production_phase_review(policy, results):
     return review
 
 
-def run_one(policy, c, history_check, op, *, clock=None, contract=None, worker_factory=OwnedComsolWorker):
+def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_review=None,
+            worker_factory=OwnedComsolWorker):
     p = policy.data
     production = op["mode"] == "production"
-    require(production == (clock is not None and contract is not None), "wrong independent clock domain")
+    require(production == (clock is not None and contract is not None and phase_review is not None),
+            "wrong independent clock domain or missing production phase review")
     if production:
         state = clock.status()
         require(state["can_reserve"] and state["remaining_settled_ns"] > 0, "original native clock not admissible")
@@ -283,6 +289,7 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, worker_f
     proof = None
     saved = None
     prepared = None
+    exit_mono = None
     try:
         c.transition(row["job_id"], row["owner"], "launching")
         identity = worker.launch()
@@ -293,6 +300,11 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, worker_f
                 "actual worker source/interpreter differs before native preparation")
         c.transition(row["job_id"], row["owner"], "running", details={"worker": identity})
         prepared = worker.prepare_held(record)
+        if production:
+            require(prepared.get("vendor_build") == phase_review["vendor_build"]
+                    and prepared.get("solver_tag") == phase_review["production_solver_tag"]
+                    and prepared.get("comsol_version") == prep["version"],
+                    "actual production solver/build differs from phase review")
         verify_launch()
         def arm(ready):
             nonlocal solve_timer
@@ -342,7 +354,8 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, worker_f
                     terminate("EXIT_UNCONFIRMED")
                     raise RuntimeError("owned process exit not confirmed")
                 proof = worker.controller.verify_terminal(scope, row, op["run_id"])
-                record("owned_terminal", proof)
+                exit_mono = time.monotonic_ns()
+                record("owned_terminal", dict(proof, exit_observed_mono_ns=exit_mono))
         finally:
             finished.set()
             outer_timer.cancel()
@@ -360,7 +373,8 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, worker_f
             artifacts.append({"path": str(path), "sha256": sha_file(path)})
     elapsed = None
     if armed:
-        end_mono = returned_event.get("call_end_mono_ns") if returned_event else time.monotonic_ns()
+        end_mono = returned_event.get("call_end_mono_ns") if returned_event else exit_mono
+        require(type(end_mono) is int, "owned call-end/exit observation unavailable")
         elapsed = max(0, end_mono - armed["armed_mono_ns"])
     # This is a persisted independent call-window measurement (upper bound
     # on forced exit), not a replacement for the original numerical clock.
@@ -413,7 +427,8 @@ def run(policy):
         return {"status": "PHASE_CONTRACT_UNVERIFIED", "fixtures": results, "production": "NOT_RUN",
                 "next_action": "Review retained actual vendor phase/stop observations against original contract; no inferred VERIFIED."}
     clock, contract = open_clock(policy, c)
-    result = run_one(policy, c, check, policy.data["production"], clock=clock, contract=contract)
+    result = run_one(policy, c, check, policy.data["production"], clock=clock, contract=contract,
+                     phase_review=review)
     return {"status": result["status"], "fixtures": results, "production": result}
 
 

@@ -102,7 +102,7 @@ against the original frozen scientific contract, with method
 COMSOL_RUNALL_CALL, decision ORIGINAL_CONTRACT_PHASE_VERIFIED, contract
 and production model hashes, actual source/interpreter fingerprints,
 fixture_digests (canonical content_digest of normal then stop summaries),
-reviewer, and phase_observations [{path,sha256}]. Only accept if actual
+actual vendor_build, production_solver_tag, reviewer, and phase_observations [{path,sha256}]. Only accept if actual
 observations support that this invocation interval is the originally
 authorized chargeable phase. Do not approve a different accounting
 contract or invent a raw observation. If the installed method cannot
@@ -132,3 +132,5 @@ and compare the six frozen QoIs from the actual saved solution with the
 existing score contract; no scientific PASS from this launcher alone.
 
 The original domain and production clock file identities are pinned in the private audit directory after first verification. A missing or replaced ledger is not automatically initialized again. Before model load, the child reports its actual source/interpreter fingerprint. Deadline timers run separately from the policy/disk observer.
+
+Controlled runner regressions exercise the actual entry, real Coordinator and PersistentNativeClock with noncommercial doubles; they prove first-fixture replay and distinct production accounting logic, not a COMSOL result. The production worker verifies the reviewed actual solver/build after loading and before release.

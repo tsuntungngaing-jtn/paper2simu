@@ -255,7 +255,9 @@ class LocalPolicy:
                 path = self.audit / ("clock-" + content_digest(payload) + ".json")
                 try:
                     row = json.loads(protected(path, self.sid).read_bytes())
-                    return row.get("kind") == kind and row.get("payload") == payload
+                    return (row.get("kind") == kind and row.get("payload") == payload
+                            and row.get("host", {}).get("sid") == self.sid
+                            and content_digest(row.get("observation")) == payload["event"]["evidence_sha256"])
                 except (OSError, ValueError):
                     return False
             return False
