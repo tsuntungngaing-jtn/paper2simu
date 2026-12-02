@@ -489,14 +489,29 @@ def attach_phase_review(policy, review_path):
             "native_execution_authorized":False}
 
 
-def run(policy):
-    c, check = open_domain(policy)
+def _run_fixtures(policy, c, check):
     results = []
     for op in sorted(policy.data["fixtures"], key=lambda x: x["mode"] != "normal"):
+        require(op["mode"] in {"normal", "stop"}, "fixture scope only")
         result = run_one(policy, c, check, op)
         results.append(result)
         if result["status"] != "OBSERVATION_COMPLETE":
             return {"status": "FIXTURE_NOT_COMPLETE", "fixtures": results, "production": "NOT_RUN"}
+    return {"status": "FIXTURE_OBSERVATIONS_COMPLETE", "fixtures": results, "production": "NOT_RUN"}
+
+
+def run_fixtures(policy):
+    """Run only the original registered fixtures, never open the production clock."""
+    c, check = open_domain(policy)
+    return _run_fixtures(policy, c, check)
+
+
+def run(policy):
+    c, check = open_domain(policy)
+    fixtures = _run_fixtures(policy, c, check)
+    if fixtures["status"] != "FIXTURE_OBSERVATIONS_COMPLETE":
+        return fixtures
+    results = fixtures["fixtures"]
     review = production_phase_review(policy, results)
     if review is None:
         return {"status": "PHASE_CONTRACT_UNVERIFIED", "fixtures": results, "production": "NOT_RUN",
@@ -569,7 +584,7 @@ def run_queue(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "check", "progress", "run", "run-queue"])
+    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "check", "progress", "run", "run-fixtures", "run-queue"])
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--request", type=Path)
     parser.add_argument("--resource-receipt",type=Path,help="existing actual protected resource disposition")
@@ -623,6 +638,8 @@ def main():
             if args.command == "progress":
                 from .pc10_progress import progress
                 result=progress(policy)
+            elif args.command == "run-fixtures":
+                result = run_fixtures(policy)
             elif args.command == "check":
                 c, check = open_domain(policy)
                 result = dict(status="DOMAIN_CHECKED", roots=[str(x) for x in c.roots()],

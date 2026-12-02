@@ -42,6 +42,10 @@ Next == \/ Lease("a") \/ Lease("b") \/ Release \/ Review \/ Veto \/ ClearVeto
         \/ Submit \/ Disconnect \/ ReconcileIdle \/ ReconcileRunning \/ Complete
         \/ Edit \/ Accept \/ Tick \/ CloseCase
 Spec == Init /\ [][Next]_s
+FairSpec == Spec /\ WF_s(Submit) /\ WF_s(Complete)
+ReadyToSubmit == ENABLED Submit
+ReadyProgress == ReadyToSubmit ~> (~ReadyToSubmit)
+RunningProgress == (s.job = "RUNNING") ~> (s.job # "RUNNING")
 TypeOK == /\ s.writer \in {"NONE", "a", "b"}
           /\ s.job \in {"IDLE", "RUNNING", "UNKNOWN_RUNNING", "UNKNOWN_IDLE"}
           /\ s.rev \in 0..2 /\ s.review \in -1..2 /\ s.solved \in -1..2

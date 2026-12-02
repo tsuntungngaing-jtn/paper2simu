@@ -203,3 +203,6 @@ No central source revision can supply absent site authority. Do not repeat
 general acceptance rounds; do not merge or cut over based on this guidance.
 This document is not a claim of CI execution, actual restoration or new
 scientific results.
+
+## EC implementation follow-up
+See [EC01–EC06](execution-contract-ec-v066.md) for non-elevated read-only diagnostics, explicit contract conflict handling, candidate installation and the original registered fixture-only entry. No change to actual resource admission or strict policy.

@@ -2,7 +2,7 @@
 import argparse, hashlib, importlib.util, json, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
-TESTS=['test_recovery_memory.py','test_release.py','test_multi_agent_v051.py','test_agent_coordination.py','test_supervision_decision.py','test_portable_workflow.py','test_verification_gate.py','test_verification_properties.py','test_runtime_reliability.py','test_runtime_recovery_gate.py','test_runtime_capability_contract.py','test_historical_evidence.py','test_historical_ledger.py','test_historical_recovery.py']
+TESTS=['test_recovery_memory.py','test_release.py','test_multi_agent_v051.py','test_agent_coordination.py','test_supervision_decision.py','test_portable_workflow.py','test_verification_gate.py','test_verification_properties.py','test_runtime_reliability.py','test_runtime_recovery_gate.py','test_runtime_capability_contract.py','test_historical_evidence.py','test_historical_ledger.py','test_historical_recovery.py','test_pc10_preflight.py']
 
 
 def invoke(args,cwd=ROOT,timeout=240):

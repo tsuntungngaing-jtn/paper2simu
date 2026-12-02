@@ -247,6 +247,25 @@ class EntryIntegration(unittest.TestCase):
         self.assertEqual(again, result)
         self.assertEqual(len(ControlledWorker.created), 2)
 
+    def test_fixture_only_does_not_open_production_clock_or_submit(self):
+        from unittest.mock import patch
+        with patch.object(self.entry, "open_clock", side_effect=AssertionError("production clock forbidden")), \
+             patch.object(self.entry, "production_phase_review", side_effect=AssertionError("production review forbidden")):
+            result = self.entry.run_fixtures(self.policy)
+            self.assertEqual(result["status"], "FIXTURE_OBSERVATIONS_COMPLETE")
+            self.assertEqual(result["production"], "NOT_RUN")
+            self.assertFalse(Path(self.policy.data["production_clock"]).exists())
+            self.assertEqual(len(ControlledWorker.created), 2)
+            self.assertEqual(self.entry.run_fixtures(self.policy), result)
+            self.assertEqual(len(ControlledWorker.created), 2)
+
+    def test_fixture_only_respects_original_domain_failure(self):
+        from unittest.mock import patch
+        with patch.object(self.entry, "open_domain", side_effect=PermissionError("unverified original domain")):
+            with self.assertRaises(PermissionError):
+                self.entry.run_fixtures(self.policy)
+        self.assertEqual(len(ControlledWorker.created), 0)
+
     def test_reviewed_controlled_production_reuses_fixtures_and_real_clock(self):
         from server.review_authority import content_digest
         from server.pc10_native_policy import sha_file

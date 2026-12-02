@@ -1,6 +1,25 @@
-param([string]$Python = "python")
+param([string]$Python = "python", [string]$PC10CandidateDir = "")
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+if ($PC10CandidateDir) {
+    if (-not [System.IO.Path]::IsPathRooted($PC10CandidateDir)) {
+        throw "Specify a new absolute candidate directory."
+    }
+    $Target = [System.IO.Path]::GetFullPath($PC10CandidateDir)
+    if (Test-Path -LiteralPath $Target) { throw "Candidate directory already exists; no overwrite." }
+    $CandidateVenv = Join-Path $Target "venv"
+    & $Python -m venv $CandidateVenv
+    if ($LASTEXITCODE -ne 0) { throw "Candidate venv creation failed." }
+    $CandidatePython = Join-Path $CandidateVenv "Scripts\python.exe"
+    & $CandidatePython -m pip install "${RepoRoot}[isolated]"
+    if ($LASTEXITCODE -ne 0) { throw "Candidate dependency installation failed." }
+    & $CandidatePython -m pip check
+    if ($LASTEXITCODE -ne 0) { throw "Candidate dependency check failed." }
+    & $CandidatePython -I -m server.pc10_preflight --skill (Join-Path $RepoRoot "paper2simu\SKILL.md")
+    if ($LASTEXITCODE -ne 0) { throw "Candidate diagnostic failed." }
+    Write-Host "Candidate installed; no production cutover, elevation, license checkout or native solve."
+    return
+}
 Push-Location -LiteralPath $RepoRoot
 try {
     & $Python -m venv .venv
