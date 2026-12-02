@@ -398,6 +398,16 @@ class EntryIntegration(unittest.TestCase):
             reopened=ClosedLoopController(p.data["research"]["controller_root"]).state("P044")
             self.assertEqual(reopened["budgets"]["solve_count"],2)
             self.assertEqual(ControlledWorker.created.count(hit[0]),1)
+            from server import pc10_progress
+            with patch.object(pc10_progress,"protected",side_effect=lambda p,sid:Path(p)):
+                progress=pc10_progress.progress(p)
+            self.assertEqual(progress["evidence_status"],"ORIGINAL_LEDGER_READBACK")
+            self.assertEqual(progress["counts"]["submitted_observed"],2)
+            self.assertEqual(progress["counts"]["native_terminal_observed"],2)
+            self.assertEqual(progress["counts"]["comparable_results_observed"],2)
+            self.assertEqual(progress["counts"]["strict_numeric_target_met"],1)
+            self.assertIsNone(progress["counts"]["independent_scientific_pass"])
+
 
     def test_original_exhausted_clock_archives_and_does_not_submit(self):
         from unittest.mock import patch

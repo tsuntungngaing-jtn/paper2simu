@@ -142,3 +142,7 @@ native parameter readback, vendor phase semantics, forced stop accounting,
 live ACK loss and next-case production transition remain PC10 site tests.
 No production installation, P044 submission or resource clearance is performed
 by this central code revision. No new version/PR; retain 0.6.6.dev0.
+
+
+## R10 actual progress
+Use the read-only native progress projection described in [R06–R10](pc10-registration-lifecycle-v066.md) to separate observed native solve starts, terminals, comparable six-QoI readbacks, strict numeric matches and independent scientific acceptance. Counts are for original planned production operations, not test fixtures, and unknowns are explicit. No new dispatch or scientific gate.

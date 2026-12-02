@@ -569,10 +569,12 @@ def run_queue(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "check", "run", "run-queue"])
+    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "check", "progress", "run", "run-queue"])
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--request", type=Path)
     parser.add_argument("--resource-receipt",type=Path,help="existing actual protected resource disposition")
+    parser.add_argument("--window-receipt",type=Path,help="existing protected management window authorization for unregistered draft")
+    parser.add_argument("--output-draft",type=Path,help="new private output draft; never overwrite original")
     parser.add_argument("--phase-review",type=Path,help="existing actual reviewed phase evidence")
     parser.add_argument("--queue",type=Path,help="protected ordered queue of already approved policies")
     parser.add_argument("--skill",type=Path,help="readback exact installed Skill file identity")
@@ -596,7 +598,12 @@ def main():
             if args.request is None:
                 parser.error("prepare-registration requires --request")
             from .pc10_enrollment import prepare_registration
-            result=prepare_registration(args.request,args.resource_receipt)
+            result=prepare_registration(args.request,args.resource_receipt,window_path=args.window_receipt)
+            if args.output_draft is not None:
+                path=canonical(args.output_draft,False)
+                protected(path.parent,windows_admin()["sid"])
+                durable(path,result["draft"])
+                result["output_draft"]={"path":str(path),"sha256":sha_file(path)}
         elif args.command == "attach-phase-review":
             if args.policy is None or args.phase_review is None or not args.approve:
                 parser.error("attach-phase-review requires --policy --phase-review --approve")
@@ -613,7 +620,10 @@ def main():
             if args.policy is None:
                 parser.error("--policy required")
             policy = LocalPolicy(args.policy)
-            if args.command == "check":
+            if args.command == "progress":
+                from .pc10_progress import progress
+                result=progress(policy)
+            elif args.command == "check":
                 c, check = open_domain(policy)
                 result = dict(status="DOMAIN_CHECKED", roots=[str(x) for x in c.roots()],
                               active=[x for x in c.inspect() if not x["released"]],
@@ -630,7 +640,11 @@ def main():
                                   current_resource_admission=observation)
             else:
                 result = run(policy)
+                from .pc10_progress import progress
+                result["production_progress"]=progress(policy)
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
+        if args.command=="prepare-registration" and result["status"]=="REGISTRATION_DRAFT_BLOCKED":
+            parser.exit(2)
     except (ValueError, PermissionError, OSError, RuntimeError) as exc:
         parser.exit(1, json.dumps({"status": "BLOCKED", "error": str(exc)}, ensure_ascii=False) + "\n")
 

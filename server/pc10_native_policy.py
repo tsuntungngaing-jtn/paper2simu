@@ -30,6 +30,9 @@ POLICY_FIELDS = {"schema", "host", "administrator_sid", "execution_profile", "ex
                  "clock_enrollment", "clock_contract", "fixtures", "production", "phase_review"}
 
 
+OPTIONAL_POLICY_FIELDS = {"research", "window_authorization"}
+
+
 def sha_file(path):
     h = hashlib.sha256()
     with Path(path).open("rb") as f:
@@ -126,7 +129,7 @@ def protected(path, sid):
 
 
 def validate_policy(p):
-    require(isinstance(p, dict) and set(p) in (POLICY_FIELDS, POLICY_FIELDS | {"research"})
+    require(isinstance(p, dict) and POLICY_FIELDS <= set(p) <= POLICY_FIELDS | OPTIONAL_POLICY_FIELDS
             and p["schema"] == "pc10-native-policy/1",
             "exact local task policy required")
     require(p["execution_profile"] == BASELINE and p["execution_mode"] == MODE
@@ -249,6 +252,9 @@ class LocalPolicy:
             path = protected(ref["path"], self.sid)
             require(digest(ref["sha256"]) and sha_file(path) == ref["sha256"], "resource observation drift")
         self.receipt = receipt
+        if p.get("window_authorization") is not None:
+            from .pc10_enrollment import read_window
+            read_window(p,p["window_authorization"],self.sid)
         if "research" in p:
             root = protected(p["research"]["controller_root"], self.sid)
             require(root.is_dir() and not any(root.is_relative_to(r) for r in self.roots),
@@ -262,6 +268,10 @@ class LocalPolicy:
         ref = p["resource_receipt"]
         require(sha_file(protected(ref["path"], self.sid)) == ref["sha256"],
                 "actual resource receipt changed")
+        if p.get("window_authorization") is not None:
+            window_ref=p["window_authorization"]
+            require(sha_file(protected(window_ref["path"],self.sid))==window_ref["sha256"],
+                    "actual window authorization changed")
         require(p["authorization_expires_ns"] is None or time.time_ns() < p["authorization_expires_ns"],
                 "actual task authorization expired")
         # The administrator must maintain exclusion for uncoordinated clients;
@@ -327,8 +337,8 @@ def register_policy(request, target):
     """
     me = windows_admin()
     p = validate_policy(json.loads(canonical(request).read_bytes()))
-    from .pc10_enrollment import verify_enrollment_paths
-    verify_enrollment_paths(p,me["sid"])
+    from .pc10_enrollment import verify_registration_binding
+    verify_registration_binding(p,me["sid"])
     require(p["administrator_sid"] == me["sid"]
             and p["host"].casefold() == socket.gethostname().casefold(),
             "request does not bind actual approving administrator/host")

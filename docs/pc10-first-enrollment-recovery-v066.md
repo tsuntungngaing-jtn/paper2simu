@@ -79,3 +79,7 @@ actual license scope unknown, production MCP not changed. No broad new
 acceptance loop; recover the actual missing prerequisites and proceed with
 P044 if admissible. No new version, no new PR. All six QoIs and original
 14,400-second cumulative actual solve contract retained.
+
+
+## R06–R10 lifecycle integration (supersedes the first-error draft preparation)
+See [registration lifecycle repair](pc10-registration-lifecycle-v066.md). The original unregistered draft is preserved while all three actual deployment fingerprints are migrated together. Known nested gaps, original mode evidence and expired window are reported together. New registration requires the actual retained original enrollment binding; incomplete history is never defaulted to zero. An applicable actual protected management window may be consumed only for a new unregistered draft. Use read-only progress to distinguish actual native evidence from CI and independent scientific acceptance.
