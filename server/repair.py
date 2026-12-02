@@ -43,6 +43,14 @@ class RepairController:
         self._plans[plan['repair_id']] = plan
         return dict(plan)
 
+    def propose_conditional(self, case_id: str, assignments: list[dict]) -> dict:
+        """Existing repair controller proposes a bounded epistemic alternative.
+
+        No mutation, simulated user approval or native grant. Original
+        mandatory reviews and actual provider gates are unchanged.
+        """
+        return self.ctrl.propose_exploration(case_id, assignments)
+
     def apply(self, repair_id: str, admitted: bool) -> dict:
         plan = self._plans[repair_id]
         case_id = plan['case_id']

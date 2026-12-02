@@ -1,0 +1,100 @@
+{
+  "schema": "pc10-native-policy/1",
+  "host": "ACTUAL_HOST",
+  "administrator_sid": "ACTUAL_ADMIN_SID",
+  "execution_profile": "BASELINE_SINGLE_WRITER",
+  "execution_mode": "UNATTENDED",
+  "strict_required": false,
+  "review_requirement": "ADVISORY",
+  "human_hold": false,
+  "independent_veto": false,
+  "resource_id": "ACTUAL_RESOURCE",
+  "executor_id": "ACTUAL_EXECUTOR",
+  "endpoint_id": "ACTUAL_ENDPOINT",
+  "coordination_db": "ABSOLUTE_PROTECTED_ORIGINAL_COORDINATOR_PATH",
+  "enrollment": "RESTORE",
+  "roots": [
+    "ACTUAL_ENROLLED_OUTPUT_ROOT"
+  ],
+  "output_root": "ACTUAL_ENROLLED_OUTPUT_ROOT",
+  "resource_receipt": {
+    "path": "ABSOLUTE_ACTUAL_RESOURCE_RECEIPT",
+    "sha256": "ACTUAL_SHA256"
+  },
+  "reconciliation_trust": null,
+  "legacy_migration": false,
+  "worker_python": "ACTUAL_INSTALLED_PYTHON",
+  "worker_python_sha256": "ACTUAL_SHA256",
+  "source_sha256": "ACTUAL_SHA256",
+  "audit_dir": "EXISTING_PROTECTED_AUDIT_DIR",
+  "authorization_expires_ns": null,
+  "submission_window_expires_ns": 0,
+  "max_submissions": null,
+  "historical_submission_count": 0,
+  "counted_job_ids": [],
+  "production_clock": "ACTUAL_ORIGINAL_NATIVE_CLOCK_PATH",
+  "clock_enrollment": "RESTORE",
+  "clock_contract": {
+    "case_id": "ORIGINAL_PHYSICAL_CASE",
+    "budget_seconds": 14400,
+    "contract_sha256": "ACTUAL_FROZEN_CONTRACT_SHA256",
+    "history": []
+  },
+  "fixtures": [
+    {
+      "mode": "normal",
+      "operation_id": "ACTUAL_NORMAL_OPERATION_ID",
+      "run_id": "ACTUAL_NORMAL_RUN_ID",
+      "case_id": "fixture:normal",
+      "preparation": {
+        "model_path": "ACTUAL_NORMAL_MPH",
+        "mph_sha256": "ACTUAL_SHA256",
+        "study_tag": "ACTUAL_STUDY_TAG",
+        "output_root": "ACTUAL_ENROLLED_OUTPUT_ROOT",
+        "result_path": "FRESH_NORMAL_RESULT_PATH",
+        "version": "6.4",
+        "cores": 1,
+        "progress_path": "FRESH_NORMAL_PROGRESS_LOG"
+      },
+      "cap_seconds": 180,
+      "stop_seconds": null
+    },
+    {
+      "mode": "stop",
+      "operation_id": "ACTUAL_STOP_OPERATION_ID",
+      "run_id": "ACTUAL_STOP_RUN_ID",
+      "case_id": "fixture:stop",
+      "preparation": {
+        "model_path": "ACTUAL_STOP_MPH",
+        "mph_sha256": "ACTUAL_SHA256",
+        "study_tag": "ACTUAL_STUDY_TAG",
+        "output_root": "ACTUAL_ENROLLED_OUTPUT_ROOT",
+        "result_path": "FRESH_STOP_RESULT_PATH",
+        "version": "6.4",
+        "cores": 1,
+        "progress_path": "FRESH_STOP_PROGRESS_LOG"
+      },
+      "cap_seconds": 180,
+      "stop_seconds": 1
+    }
+  ],
+  "production": {
+    "mode": "production",
+    "operation_id": "ACTUAL_PRODUCTION_OPERATION_ID",
+    "run_id": "ACTUAL_PRODUCTION_RUN_ID",
+    "case_id": "ORIGINAL_PHYSICAL_CASE",
+    "preparation": {
+      "model_path": "ACTUAL_PRODUCTION_MPH",
+      "mph_sha256": "ACTUAL_SHA256",
+      "study_tag": "ACTUAL_STUDY_TAG",
+      "output_root": "ACTUAL_ENROLLED_OUTPUT_ROOT",
+      "result_path": "FRESH_PRODUCTION_RESULT_PATH",
+      "version": "6.4",
+      "cores": 1,
+      "progress_path": "FRESH_PRODUCTION_PROGRESS_LOG"
+    },
+    "cap_seconds": 18000,
+    "stop_seconds": null
+  },
+  "phase_review": null
+}

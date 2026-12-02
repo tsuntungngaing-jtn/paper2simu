@@ -38,3 +38,7 @@ For missing reviewer or resource-side enrollment use [first enrollment workflow]
 ## Execution continuity clarification (S15–S21)
 
 See [execution continuity](execution-continuity-v066.md). Strict independent-signature/host infrastructure applies to selected strict tasks and endpoints, not every explicitly authorized compatible baseline single-executor task. Ordinary baseline operations can use the established provider without the experimental reviewer service; real read-only specialist advice is optional unless required by contract. Never downgrade a strict task on failure, disable a resource guard, disregard a veto or hold, duplicate an unresolved job or relax a required deadline. Separate build/readback from solve-only gates. The new continuity planner and worker preflight are diagnostic/advisory only; no new production approval or native solve adapter.
+
+
+## Conditional research progress
+For selected unattended conditional exploration, follow [the confirmed design](hybrid-autonomous-research-v066.md). Missing paper facts create candidate work, not a mandatory human decision. A not-well-posed candidate or unadmitted native operation stays blocked; continue other original eligible work. Do not create a new physical case or time budget for a candidate branch.

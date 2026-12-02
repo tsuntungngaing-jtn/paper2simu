@@ -13,12 +13,12 @@ class ExecutionAcceptanceTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.ctrl = ClosedLoopController(self.tmp.name)
 
-    def start(self, tolerance=None):
+    def start(self, tolerance=None, case_id='c'):
         spec = {} if tolerance is None else {'acceptance_spec': {'criteria': [
             {'id': 'T', 'metric': 'relative_error', 'reference': 100,
              'tolerance': tolerance, 'unit': 'K'}]}}
-        self.ctrl.start('c', spec)
-        self.ctrl.record_execution('c', 'r', 'COMPLETED')
+        self.ctrl.start(case_id, spec)
+        self.ctrl.record_execution(case_id, 'r', 'COMPLETED')
 
     def test_no_criteria_executes_and_delivers_without_pass(self):
         self.start()
@@ -32,8 +32,9 @@ class ExecutionAcceptanceTests(unittest.TestCase):
     def test_explicit_fifteen_percent_and_custom_tolerance(self):
         for tolerance, expected in [(0.15, 'PASS'), (0.05, 'FAIL')]:
             with self.subTest(tolerance=tolerance):
-                self.start(tolerance)
-                result = self.ctrl.evaluate_acceptance('c', 'r', 1, 1, {'T': {'value': 110, 'unit': 'K'}})
+                case_id = "tolerance-" + str(tolerance)
+                self.start(tolerance, case_id)
+                result = self.ctrl.evaluate_acceptance(case_id, 'r', 1, 1, {'T': {'value': 110, 'unit': 'K'}})
                 self.assertEqual(result['status'], expected)
                 self.assertEqual(result['evidence_authentication'], 'caller_supplied_unverified')
 

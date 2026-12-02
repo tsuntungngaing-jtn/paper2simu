@@ -30,3 +30,13 @@ fault_class, official_reference, hypotheses, proposed_action, falsifier, rollbac
 
 ## Evaluation
 diagnostic accuracy, recovery success, repeated failure, native calls. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Use original incident evidence and advisory SRE R06/R13/R15/R17; compare known-good behavior, retain negative findings, avoid unchanged probes. Existing mandatory review and authority remain unchanged.
+
+## EA01/EA06/EA07 causal recovery
+Use [execution recovery](../../docs/execution-recovery-ea-v066.md). Distinguish transport, actual runtime, original session/claim, historical migration, authority and native numerical failures. Compare known-good and failing evidence, propose one falsifiable hypothesis/minimal reversible change, targeted original-failure regression and actual validation. Do not repeat unchanged probes, execute repairs or infer a terminal state. External missing evidence is not a code defect.
+
+## RAR native evidence and adoption
+Use [RAR](../../docs/comsol-resource-adoption-rar-v066.md) for repeated COMSOL enrollment blockers. Prefer actual vendor-native observations and original job evidence; the existing real resource administrator owns disposition and enrollment authority. Do not infer a grant from license status, manufacture historical identities, issue a decision as an Agent, or bypass the original guard. Reuse Fluent staged native diagnostics where applicable.

@@ -72,6 +72,30 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(plan_continuity(q)["reason"],"INDEPENDENT_REVIEW_MISSING")
         q["independent_review"]="VERIFIED"
         self.assertEqual(plan_continuity(q)["status"],"CANDIDATE")
+    def test_blocked_native_solve_becomes_candidate_only_after_all_evidence(self):
+        q = baseline(operation="solve")
+        q.update(resource_admission="UNKNOWN", original_job_state="UNKNOWN",
+                 budget_mode="NATIVE_SOLVE_TIME", require_hard_deadline=True,
+                 clock_phase="UNKNOWN", remaining_seconds=None)
+        self.assertEqual(plan_continuity(q)["reason"], "ORIGINAL_JOB_UNRESOLVED")
+        q["original_job_state"] = "VERIFIED_TERMINAL_RELEASED"
+        self.assertEqual(plan_continuity(q)["reason"], "RESOURCE_ADMISSION_UNRESOLVED")
+        q["resource_admission"] = "VERIFIED"
+        self.assertEqual(plan_continuity(q)["reason"], "CASE_CLOCK_NOT_OPEN")
+        q.update(clock_phase="OPEN", remaining_seconds=14400)
+        route = q["routes"]["comsol_mcp"]
+        route["native_solve_clock"] = "VERIFIED_PERSISTENT_PHASE_STOP"
+        self.assertEqual(plan_continuity(q)["status"], "BLOCKED")
+        route["hard_deadline"] = "VERIFIED_ISOLATED"
+        result = plan_continuity(q)
+        self.assertEqual(result["status"], "CANDIDATE")
+        self.assertEqual(result["route"], "comsol_mcp")
+        self.assertFalse(result["native_execution_authorized"])
+        self.assertFalse(result["execution_performed"])
+        self.assertEqual(q["remaining_seconds"], 14400)
+        q["independent_veto"] = True
+        self.assertEqual(plan_continuity(q)["status"], "BLOCKED")
+
     def test_no_cross_route_or_old_success(self):
         q=baseline();q["routes"]["comsol_mcp"]["state"]="UNKNOWN"
         self.assertEqual(plan_continuity(q)["status"],"BLOCKED")

@@ -18,6 +18,11 @@ def register_controller_tools(mcp, runtime):
         return controller.start(case_id, spec)
 
     @mcp.tool()
+    async def workflow_resume(case_id: str, spec: dict) -> dict:
+        """Resume the original exact scientific contract without resetting counters."""
+        return controller.resume(case_id, spec)
+
+    @mcp.tool()
     async def workflow_status(case_id: str) -> dict:
         """Read persisted controller state. Reviewer-safe."""
         return controller.state(case_id)
@@ -26,9 +31,44 @@ def register_controller_tools(mcp, runtime):
     async def workflow_step(case_id: str, target: str) -> dict:
         """Attempt a legal state transition. Illegal transitions are rejected."""
         try:
+            from .autonomous_exploration import enabled
+            case = controller.state(case_id)
+            if enabled(case.get('spec') or {}) and target in ('MODEL_BUILD', 'SOLVE_READY', 'SOLVING'):
+                task = 'model_build' if target == 'MODEL_BUILD' else 'solve'
+                admission = controller.admit(case_id, task)
+                if not admission['success']:
+                    return admission
             return controller.store.transition(case_id, target)
         except Exception as error:
             return {'success': False, 'status': 'FAIL', 'error': str(error)}
+
+    @mcp.tool()
+    async def workflow_propose_exploration(case_id: str, assignments: list[dict]) -> dict:
+        """Record bounded scientific hypotheses; no grant or native write."""
+        return controller.propose_exploration(case_id, assignments)
+
+    @mcp.tool()
+    async def workflow_select_exploration(case_id: str, candidate_id: str) -> dict:
+        """Select an existing conditional candidate; never confirm paper facts or grant native execution."""
+        return controller.select_exploration(case_id, candidate_id)
+
+    @mcp.tool()
+    async def workflow_calibration_fit(case_id: str, parameter_id: str, value: float, unit: str,
+                                       target_claim_id: str, method: str, run_id: str,
+                                       data_ids: list[str], bounds: list[float] | None = None) -> dict:
+        """Retain fitted provenance against current recorded run; not independent evidence."""
+        return controller.record_calibration_fit(case_id, parameter_id=parameter_id, value=value,
+            unit=unit, target_claim_id=target_claim_id, method=method, run_id=run_id,
+            data_ids=data_ids, bounds=bounds)
+
+    @mcp.tool()
+    async def workflow_calibration_holdout(case_id: str, parameter_id: str, claim_id: str,
+                                           partition: dict, holdout_run_id: str, score: dict,
+                                           evidence_paths: list[str], used_for_refit: bool = False) -> dict:
+        """Register separate holdout record against current run; caller evidence still needs A07 review."""
+        return controller.record_calibration_holdout(case_id, parameter_id=parameter_id, claim_id=claim_id,
+            partition=partition, holdout_run_id=holdout_run_id, score=score,
+            evidence_paths=evidence_paths, used_for_refit=used_for_refit)
 
     @mcp.tool()
     async def decision_resolve(case_id: str, decision_id: str, action: str, payload: dict | None = None) -> dict:

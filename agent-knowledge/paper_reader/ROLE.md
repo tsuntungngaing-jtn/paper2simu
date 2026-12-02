@@ -23,3 +23,7 @@ input_candidates, source_locations, conflicts, uncertainties
 
 ## Evaluation
 extraction accuracy, unit accuracy, source traceability, unknown recall. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Return missing paper facts and plausible extraction/derivation paths; an AI hypothesis never confirms a paper fact. Existing mandatory review and authority remain unchanged.

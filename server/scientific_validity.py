@@ -11,7 +11,7 @@ from typing import Any
 
 SCIENTIFIC_STATUSES = (
     "PASS", "FAIL", "BLOCKED", "NOT_RUN", "CONDITIONAL",
-    "INSUFFICIENT_EVIDENCE",
+    "INSUFFICIENT_EVIDENCE", "CALIBRATED_NOT_INDEPENDENTLY_VALIDATED",
 )
 NUMERICAL_STATES = {"PASS", "FAIL", "BLOCKED", "NOT_RUN"}
 
@@ -23,6 +23,10 @@ def evaluate_scientific_validity(
     parameter_beliefs: list[dict[str, Any]] | None = None,
     required_checks_status: str | None = None,
     conclusion_stable: bool | None = None,
+    calibration_ledger=None,
+    model_revision=None,
+    spec_revision=None,
+    holdout_run_id: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate FINAL scientific claims without turning missing evidence into PASS.
 
@@ -90,6 +94,25 @@ def evaluate_scientific_validity(
     if required_checks_status != "PASS":
         return result("INSUFFICIENT_EVIDENCE", "Unrecognized required-check status")
 
+    # Fitting is not independent validation, regardless of other PASS flags.
+    from .calibration import CalibrationLedger
+    fitted = [b for b in beliefs if (b.get("origin") == "fitted"
+              or b.get("status") in ("fitted", "calibrated")
+              or "FITTED" in (b.get("provenance") or []))]
+    if isinstance(calibration_ledger, CalibrationLedger):
+        fitted.extend(calibration_ledger.parameters())
+    for b in fitted:
+        parameter = b.get("parameter_id") or b.get("parameter") or b.get("quantity_id")
+        if (not isinstance(calibration_ledger, CalibrationLedger) or not parameter
+                or not calibration_ledger.current_validation(parameter, model_revision=model_revision,
+                    spec_revision=spec_revision, holdout_run_id=holdout_run_id)):
+            return result("CALIBRATED_NOT_INDEPENDENTLY_VALIDATED",
+                          "Fitted parameter lacks current separate holdout evidence",
+                          fitted_parameter=parameter)
+        retained = calibration_ledger.get(parameter)
+        if any(k in b and b[k] != retained[k] for k in ("value", "unit")):
+            return result("CALIBRATED_NOT_INDEPENDENTLY_VALIDATED",
+                          "Fitted value differs from retained calibration record")
     if conclusion_stable is False:
         return result("INSUFFICIENT_EVIDENCE", "Scientific conclusion changes under plausible parameter endpoints",
                       conclusion_stable=False)

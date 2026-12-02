@@ -28,3 +28,7 @@ variable_classes, design_matrix, prediction, falsifier, holdout, budget
 
 ## Evaluation
 budgeted improvement, holdout error, identifiability, invalid parameter proposals. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Propose bounded multiple candidates, sensitivities and independent validation using existing physical case budget. Existing mandatory review and authority remain unchanged.

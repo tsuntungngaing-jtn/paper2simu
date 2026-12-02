@@ -27,3 +27,7 @@ For an explicitly selected unattended/supervised task use [autonomous review](au
 ## Execution continuity clarification (S15–S21)
 
 See [execution continuity](execution-continuity-v066.md). Strict independent-signature/host infrastructure applies to selected strict tasks and endpoints, not every explicitly authorized compatible baseline single-executor task. Ordinary baseline operations can use the established provider without the experimental reviewer service; real read-only specialist advice is optional unless required by contract. Never downgrade a strict task on failure, disable a resource guard, disregard a veto or hold, duplicate an unresolved job or relax a required deadline. Separate build/readback from solve-only gates. The new continuity planner and worker preflight are diagnostic/advisory only; no new production approval or native solve adapter.
+
+
+## Confirmed hybrid/autonomous research
+Use [DP-01–05 / Q31–40](hybrid-autonomous-research-v066.md). Preserve original authority and unconfirmed Q01–30. Professional gaps trigger constructive bounded hypotheses, not blanket user waiting; A04 owns the real native action. A07 checks calibration and independent validation. The original READY view drives continuous authorized work. A06 consults advisory SRE on repeated faults; no new approver or automatic strict downgrade.

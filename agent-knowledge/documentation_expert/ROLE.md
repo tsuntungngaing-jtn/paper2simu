@@ -26,3 +26,7 @@ build, documented_path, provider_tool, supported_values, readback, source_locati
 
 ## Evaluation
 invented API rate, version match, citation accuracy. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Find version-applicable technical sources and alternate implementations; a software default is not a paper fact. Existing mandatory review and authority remain unchanged.

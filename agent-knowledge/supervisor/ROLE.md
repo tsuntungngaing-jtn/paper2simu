@@ -27,3 +27,10 @@ stage_verdict, reason, blockers, requested_action
 
 ## Evaluation
 missed anomaly, false veto, detection latency, budget violations. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Isolate real operation/resource blocks, separate current admission from historical outcome and exit timing. Existing mandatory review and authority remain unchanged.
+
+## RAR native evidence and adoption
+Use [RAR](../../docs/comsol-resource-adoption-rar-v066.md) for repeated COMSOL enrollment blockers. Prefer actual vendor-native observations and original job evidence; the existing real resource administrator owns disposition and enrollment authority. Do not infer a grant from license status, manufacture historical identities, issue a decision as an Agent, or bypass the original guard. Reuse Fluent staged native diagnostics where applicable.

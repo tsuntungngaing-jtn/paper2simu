@@ -1,0 +1,118 @@
+# PC10 R06–R10 — coordinated registration lifecycle repair
+
+Source: PC10 recovery report after d60d0fe and the unregistered P044 draft;
+the 2026-12-02 full-chain issue table. The old elevated preparation exited
+on stale worker_python before checking original resource, clock or window.
+The uploaded draft has missing identities, missing nested case/history,
+unverified FIRST declarations, and expired submission window. No vendor solve
+was submitted. SRE companion review: e445e9193522fefa996e75c6d44de5bb6558a1fe
+(advisory, not authorization).
+
+## R06/R07: one read-only preparation, no first-error loop
+
+From the actual elevated, dedicated installed candidate interpreter:
+
+    python -I -m server.pc10_native_entry prepare-registration --request <original unregistered draft> --output-draft <new private draft path>
+
+This automatically migrates the observable worker_python,
+worker_python_sha256 and source_sha256 together in the returned draft.
+Host/SID may only be filled or matched; a conflicting host/SID is a blocker.
+Original bytes are retained. The optional output file is new and exclusive;
+its parent must already be protected. This does not register a policy,
+initialize storage, authorize execution or imply a new actual allocation.
+
+The same invocation reports all recognized missing/invalid/conflicting
+registration prerequisites, including top-level identities, original
+clock_contract.case_id/history/budget/hash, production.case_id and operation
+and preparation fields, actual mode evidence, count/limit and window.
+Invalid independent evidence is reported without stopping the rest of the
+preflight. Exit 2 means a blocked draft; inspect the JSON blockers, not
+a generic interpreter failure. Complete validation is still required at
+registration. The phase review may be null until actual fixture evidence.
+No original history is set to [] merely because the last balance said 0.
+
+## R08: original FIRST or RESTORE
+
+Use --resource-receipt <actual existing protected disposition>. In the
+same actual administrator resource receipt retain enrollment_binding:
+executor_id, endpoint_id, coordination_db, production_clock, audit_dir,
+enrollment, clock_enrollment, case_id, clock_contract_sha256,
+original_inventory [{path,sha256}]. This is the original resource
+disposition, not an extra approval layer. It must include real local
+resource/license/all-entry control and retained actual original inventory;
+FIRST cannot follow from absence of a file or from an unverified draft.
+RESTORE needs the exact original ledgers. Existing pins are checked.
+Unknown remote overlap and historical FAILED remain governed by the
+existing current admission and shared guard, not by the draft helper.
+
+If the original draft lacks case_id/history, the same binding may include
+clock_contract, the exact original complete frozen object. Its digest must
+match clock_contract_sha256, and all previously known non-null fields must
+match; only missing fields are filled. Its actual interval inventory is
+checked by the existing accounting projection; FIRST requires settled
+inventory. A prior mode declaration may change in the unregistered copy
+only according to the actual protected binding. Do not replace an existing
+approved policy or a pinned ledger. Register verifies these actual
+bindings and paths again before publishing the policy. Existing registered
+policies remain usable under their original guards; new registrations
+require the real retained enrollment binding. This is not a site-wide
+search or proof of external resource control from file hashes alone.
+
+## R09: applicable operational window
+
+The old MCP submission_window module authorizes a single actual MCP process
+and uses its own monotonic time; do not transfer a token to the direct
+native lane or infer a new time from a past START_NOW approval.
+A valid original unregistered draft may retain its existing real window.
+For an expired draft, consume an actual applicable management authorization
+with --window-receipt <existing protected window JSON>, after resolving
+original resource and clock binding. The protected record has exact schema:
+
+    {"schema":"pc10-submission-window/1",
+     "scope_sha256":"<window_scope of resolved original draft>",
+     "previous_expires_ns":<original actual expiry>,
+     "expires_ns":<actual new expiry>,
+     "authorized_at_ns":<actual management authorization time>,
+     "observations":[{"path":"<actual retained authority evidence>","sha256":"<actual hash>"}]}
+
+window_scope hashes the complete draft except deployment fingerprint triple,
+phase review, window expiry and window_authorization reference. It binds
+resource, roots, original contract/history, operation identities, limits,
+historical count and actual resource disposition. The reference is retained
+in the newly registered policy and verified by LocalPolicy; no stale scope
+or quota change. The administrator must supply actual management evidence;
+this tool does not generate an authorization or extend a live registered
+policy. If a registered policy needs renewal, use the actual management
+procedure and preserve original policy/claim/clock identity; no automatic
+registered-policy renewal is implemented here. An absent or expired actual
+window blocks new submission, not independent research preparation or
+already-recorded evidence. No new approvals for ordinary scientific
+hypotheses. Task authorization and submission window remain distinct.
+
+## R10: progress readback, not a PASS alias
+
+    python -I -m server.pc10_native_entry progress --policy <original registered policy>
+
+Read-only progress projects the existing pinned Coordinator and native
+clock, verifies original operation/claim/terminal identity, and for bounded
+research uses the existing consume_summary and original six QoI definitions
+to compare actual retained output. The report has case, timestamp, planned
+production-operation denominator (fixtures excluded), observed solve
+submission/start, observed terminal, comparable result, strict numeric
+target (each error below tolerance), and independent scientific acceptance
+as separate counters/statuses. Unknown counters are explicit and missing
+ledgers are UNVERIFIED, not a zero-balance claim. CI is not observed by the
+native host; query the actual commit CI separately. The numeric target is
+NOT independent scientific PASS. This projection never makes an A07 claim.
+Fixed saved-model route has no six-scalar readback in this direct projection;
+its QoI and independent acceptance remain unverified until actual evidence.
+CLI run includes this projection after the returned execution result.
+
+## Continuation
+
+Reuse original approved resource authority, normal/short stop observations
+and phase attachment, original 14400 s budget and six strict thresholds.
+Do not repeat a broad acceptance round. Resolve real missing prerequisites
+at their source; start P044 through the actual approved entry only when
+admissible. All nine specialist roles and strict gates unchanged. No new
+production deployment or solver execution is claimed from this change.

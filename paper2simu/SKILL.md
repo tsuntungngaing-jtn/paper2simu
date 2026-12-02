@@ -4,13 +4,17 @@ description: Reproduce engineering papers, build reusable article knowledge pack
 license: MIT
 metadata:
   display_name: Paper2Simu
-  version: "0.6.6.dev0"
+  version: "0.6.6"
   compatibility: "COMSOL/Fluent native-first candidate + MCP fallback (separate installations)"
 ---
 
 # Paper2Simu — solver execution
 
 This is the canonical skill entrypoint. Root and ComsoFlent entries route here without additional acceptance policy. Preserve original attribution in NOTICE.md and LICENSE. This external agent harness is not an official solver product and does not install a Fluent connector.
+
+## Operation-scoped recovery
+
+Use adoption plan without receipts for ordinary resource planning. An unprivileged Windows process returns a diagnostic projection only. Protected evidence and registration retain the original authority checks. Independently commissioned normal/stop tests use the registered fixture-only policy and existing supervised worker. Their allocation, approved models, bounds, complete resource membership, original history, ownership and release proof are specific to that grant. Never recast a production job as a fixture. Reconcile a lost production acknowledgement against the original operation and accumulated clock.
 
 ## Route by deliverable
 
@@ -33,6 +37,22 @@ Freeze paper inputs and comparison criteria, consult the installed version's man
 Do **not** activate those prompts merely by loading this skill for a non-reproduction execution job. Thresholds, paper matching, input ledger layers (`lock` / `tentative` / …), \(J=\max e_i/\tau\), trial matrix, conservation acceptance, grid studies and scientific claims belong to the packaged task prompts. No universal paper-error, residual, conservation or mesh-change threshold is built into this skill’s execution code. Optional checks calculate or collect evidence and judge only against the active task criteria.
 
 Older references describe optional validation/RSI workflows and historical policies. Reading an API reference does not activate its old acceptance gates. Use validation interfaces only when requested by the task. See [interface and migration notes](../docs/execution-acceptance-separation.md).
+
+## COMSOL native-first contingency plan (v0.6.6-dev)
+
+Load [native-first backup and recovery plan](../docs/comsol-native-backup-plan-v066.md) when an actual COMSOL execution/recovery dependency fails. Plan A native remains first; B existing configured MCP is operation-compatible fallback only; C Terraform-inspired adoption uses existing RAR receipts; D Crossplane-inspired observe-only reconciles unknown jobs/ownership; E HTCondor is a dormant, separately approved compatibility study, not implemented or installed. Select by evidenced failure, not serial retry. Common resource/clock/strict review/authorization guards, original identity and budgets remain binding; no fallback from an unresolved running job. Continue independent authorized work and return to native only after actual safe route reconciliation. No Fluent changes.
+
+## RAR01–RAR06 COMSOL-native resource adoption (v0.6.6-dev)
+
+For persistent PC10 enrollment blockers load [native resource adoption](../docs/comsol-resource-adoption-rar-v066.md). Prefer installed official COMSOL FlexNet read-only status, original Batch artifacts and existing native provider/owned Worker; follow Fluent's proven historical staged launch, transcript and save/reopen discipline without changing Fluent. Use `server.comsol_native_observe` for explicit evidence, and `server.pc10_adoption` to materialize the existing resource receipt only from an actual protected administrator decision and original clock inventory, then plan the existing registration and real window. No inferred exclusivity, invented history, auto-renewal, separate state store or strict downgrade. Continue only admitted original native operations; fixture-only uses existing guards.
+
+## EC01–EC06 execution contract and staged diagnostics (v0.6.6-dev)
+
+For repeated registration/identity blockers load [EC01–EC06](../docs/execution-contract-ec-v066.md). Use the non-elevated read-only `python -I -m server.pc10_preflight` diagnostic before requiring the existing elevated enrollment path. Compare original contract copies without treating scientific multi-agent collaboration as strict resource authority or changing any policy flags. Missing legacy keys remain unverified, never proof of first enrollment. The existing registered baseline entry supports `run-fixtures` with the same resource/history/window guards and no production solve or clock initialization. Use the isolated candidate installation option and existing verification gates; no new authority, scheduler, profile downgrade or production cutover. A diagnostic or controlled fixture result is not commercial or scientific PASS.
+
+## Execution recovery first — EA01–EA08 (v0.6.6-dev)
+
+For recurring runtime/registration/connection failures or green CI without actual execution, load [execution recovery and solver boundary](../docs/execution-recovery-ea-v066.md) **before proposing another feature or rerunning unchanged diagnostics**. Compare the last observed working path, identify the first divergent boundary, resolve FIRST/RESTORE/UNKNOWN through actual retained inventory and resource authority, reuse PR53's existing native normal/stop fixtures, and continue original eligible work. Separate scientific judgment, provider/session execution and resource/clock ownership. Discover exact installed tool schemas; never alias legacy Fluent MCP tools to the official interface or mistake an offline router/readback provider for a live executor. One falsifiable minimal repair and targeted regression at a time. Report actual AVAILABLE/CONNECTED/RUNNABLE/CONVERGED/REPRODUCED/AUTONOMOUS evidence separately from CI. No new agents, state stores, blanket approvals, automatic external Skill installation, strict downgrade or budget/identity reset. Existing task authorization, A04/approved baseline writer, nine specialist responsibilities and independent scientific criteria remain binding.
 
 ## PC10 production follow-up (v0.6.6-dev)
 
@@ -222,3 +242,25 @@ Read [Round 12 integration](../docs/round12-integration.md). Use an independentl
 ## Round 13: schema-bound host integration and unified acceptance
 
 Read [Round 13 integration](../docs/round13-integration.md) and use the single [Unified L1/L2/L3/XH acceptance prompt](../prompts/unified-acceptance.md) for every device with the explicitly frozen target commit. Use generated actual schema plus independently verified OS/worker/Provider isolation, no silent privilege downgrade. Preserve the original journal, staged independent grants, thread-only lookup without replay, old veto, actual independent adoption and original four-hour deadline. No automatic deployment, solver writes or distributed production fencing. The evidence integrity CLI never grants approval.
+
+
+## Actual local saved-model entry (baseline only)
+
+For the explicitly authorized UNATTENDED BASELINE_SINGLE_WRITER route, read [the concrete PC10 native entry](../docs/pc10-native-entry-v066.md). Use the actual protected local administrator task policy and `python -I -m server.pc10_native_entry run --policy <actual-policy>`; do not route the first native fixture through a nonexistent external Gateway verifier. Default START_NOW when actually admitted; no invented appointments or recurring approval. The first normal/stop tests use separate models and durable independent call-clock evidence. Reuse verified results; the actual native numerical phase and original resource/clock gates remain required for production. Do not infer phase verification from runAll timestamps or a Python/COMSOL process exit. The baseline host uses the original canonical resource/history/clock; no strict downgrade. No candidate installation, compile test, or policy template is a production grant.
+
+
+## Confirmed hybrid autonomous research (MA-01–10)
+
+Read [the confirmed design and implementation](../docs/hybrid-autonomous-research-v066.md). DP-01–05 and Q31–40 are approved, Q01–30 remain unconfirmed. For explicitly authorized unattended scientific exploration select the existing case controller's conditional policy; use actual workflow_propose_exploration / workflow_select_exploration, bounded hypotheses, provenance and physical falsifiers. Scientific gaps are research work, not default human approval. Keep actual A04 native writer and necessary review, original physical case and hard deadline. Use workflow_calibration_fit / workflow_calibration_holdout and retain disjoint data/actual revisions; no numeric fit alone is scientific PASS. Continue eligible independent work and next preauthorized case on local failure/exhaustion. Local baseline PC10 uses operation-scoped original resource admission with protected current-state evidence; never change historical FAILED, release an unknown remote claim or downgrade strict mode. A06 uses SRE R06/R13/R15/R17 as advisory, not a new approval service. No new permission from candidate metadata or a Skill version. Verify actual native provider and deployment.
+
+
+## E01–E08: integrated bounded autonomous research
+Read [the actual direct execution integration](../docs/autonomous-research-execution-v066.md). When the original approved local advisory policy includes bounded parameter research, use the existing `pc10_native_entry run` / `run-queue` native route, Controller and original clock. A00/A01/A02/A03/A09 supply evidence-labeled seed hypotheses, real global parameter bindings and six frozen QoIs; the existing endpoint planner expands within approved limits and A04 verifies actual native readback. Recover original operation/clock/result before new submission; archive all attempts and competing fits, then advance only an existing approved next case. Missing historical operation_id stays absent, not invented. Never infer permissions, exact phase settlement or scientific PASS from a candidate, test double or a package version. Existing strict and independent paths remain. Verify actual deployment using identity, compare production MCP separately.
+
+
+## PC10 first enrollment recovery
+Use [the concrete registration recovery path](../docs/pc10-first-enrollment-recovery-v066.md). `prepare-registration` completes only actual observed host/SID/interpreter/source and protected original resource bindings, returns unresolved fields and window status without initializing state. Use original FIRST authority or exact RESTORE; no fabricated resource IDs or expiry. Existing `register` validates before publishing. Null `phase_review` is intentional for initial admitted fixtures; after actual review use `attach-phase-review` to bind it to the same immutable policy, then continue `run`. Do not repeat broad diagnostics, create new ledgers, or assume resource exclusivity from elevation. Preserve original time, history, strict review and R14 overlap gates.
+
+
+## R06–R10 deployment and enrollment lifecycle
+Read [actual registration lifecycle](../docs/pc10-registration-lifecycle-v066.md). Use the actual dedicated elevated interpreter's prepare-registration once, optionally writing a new private draft with --output-draft. Refresh the observable deployment triple together, preserve original draft and all scientific/authority fields, and handle all reported blockers rather than repeating first-error calls. Consume original protected enrollment and clock evidence; no guessed FIRST/RESTORE, no null history to zero. Use only actual applicable protected window authority; do not transfer old MCP tokens or extend a registered policy automatically. Use progress for separate original-case submission, native terminal, comparable result and strict numeric counts, never CI or numeric fit as independent scientific PASS. SRE companion methods at e445e919 are advisory. No new agent, approval layer or replacement ledger.

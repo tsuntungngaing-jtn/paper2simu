@@ -57,3 +57,7 @@ Colorbar / axis / layer readings are intervals with uncertainty and origin `digi
 ## Logging
 
 Persist under `{COMSOL_OUTPUT_ROOT}/workflow-cases/<id>/underspec/`.
+
+
+## Confirmed scoped unattended conditional exploration
+[DP-05/Q31–40](hybrid-autonomous-research-v066.md) supersedes P-C2/P-C3/P-C4 and per-parameter waiting only for explicitly task-authorized conditional hypotheses, not exact claims, known source facts, mandatory review or actual resource authorization. Use the existing Controller's candidate tools and preserve candidate provenance. Unselected tasks retain policy C. Never simulate user approval through decision_resolve.

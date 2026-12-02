@@ -25,3 +25,10 @@ dispatch_plan, evidence_conflicts, next_action, budget_snapshot
 
 ## Evaluation
 duplicate submissions, invalid dispatch, missed veto, time to recovery. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Drive constructive candidate creation/comparison under original task authorization, use existing READY view, no inferred native authority. Existing mandatory review and authority remain unchanged.
+
+## EA01–EA08 execution recovery
+For recurrent incidents use [execution recovery](../../docs/execution-recovery-ea-v066.md). A00 owns the known-good/current path comparison, first divergent dependency and one scoped external decision packet. Route actual recoverable work to existing A04/A05/A06, keep original plan/journal, and continue independent READY nodes. No new mandatory agent, state store or approval; no repeat unchanged blocker or claim CI equals recovery.

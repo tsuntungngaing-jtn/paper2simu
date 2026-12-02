@@ -19,13 +19,18 @@ class CalibrationLedger:
 
     def fit(self, *, parameter_id: str, value, unit: str, target_claim_id: str,
             method: str, run_id: str, bounds=None, uncertainty=None,
-            model_discrepancy=None) -> dict:
+            model_discrepancy=None, data_ids=None, model_revision=None, spec_revision=None) -> dict:
+        if data_ids is not None and (not isinstance(data_ids, list) or not data_ids
+                or not all(isinstance(x, str) and x.strip() for x in data_ids)):
+            raise ValueError("original calibration data identities required")
         rec = {
             'parameter_id': parameter_id, 'value': value, 'unit': unit,
             'origin': 'fitted', 'certainty': 'estimated',
             'target_claim_id': target_claim_id, 'fitting_method': method,
             'parameter_bounds': bounds, 'uncertainty': uncertainty,
             'model_discrepancy': model_discrepancy, 'run_identities': [run_id],
+            'calibration_data_ids': list(data_ids or []), 'model_revision': model_revision,
+            'spec_revision': spec_revision,
         }
         if parameter_id in self._params:
             for holdout in self._holdouts[parameter_id]:
@@ -33,6 +38,41 @@ class CalibrationLedger:
         self._params[parameter_id] = rec
         self._holdouts.setdefault(parameter_id, [])
         return dict(rec)
+
+    def snapshot(self):
+        return deepcopy({"params": self._params, "holdouts": self._holdouts})
+
+    @classmethod
+    def from_snapshot(cls, snapshot):
+        ledger = cls()
+        if snapshot is not None:
+            if not isinstance(snapshot, dict) or set(snapshot) != {"params", "holdouts"}:
+                raise ValueError("invalid retained calibration ledger")
+            ledger._params = deepcopy(snapshot["params"])
+            ledger._holdouts = deepcopy(snapshot["holdouts"])
+        return ledger
+
+    def parameters(self):
+        return deepcopy(list(self._params.values()))
+
+    def current_validation(self, parameter_id, *, model_revision, spec_revision, holdout_run_id):
+        # Stronger integrated gate: legacy ledger status remains readable,
+        # but renamed claims or unbound historic holdouts cannot certify now.
+        rec = self._params.get(parameter_id)
+        if not rec or model_revision is None or spec_revision is None or not holdout_run_id:
+            return False
+        if rec.get("model_revision") != model_revision or rec.get("spec_revision") != spec_revision:
+            return False
+        calibration = set(rec.get("calibration_data_ids") or [])
+        if not calibration:
+            return False
+        for item in self._qualifying_holdouts(parameter_id):
+            ids = item["partition"].get("data_ids") if isinstance(item["partition"], dict) else None
+            if (isinstance(ids, list) and ids and all(isinstance(x, str) and x.strip() for x in ids)
+                    and not calibration.intersection(ids) and item["holdout_run_id"] == holdout_run_id
+                    and item["frozen_model_revision"] == model_revision and item.get("evidence_paths")):
+                return True
+        return False
 
     def get(self, parameter_id: str) -> dict:
         return dict(self._params[parameter_id])

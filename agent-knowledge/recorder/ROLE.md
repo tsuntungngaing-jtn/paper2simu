@@ -26,3 +26,7 @@ summary, provenance, experience_candidate, missing_events
 
 ## Evaluation
 record completeness, provenance, secret leakage, false experience claims. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Retain candidate provenance, case/run IDs, calibration partitions, negative evidence and native clock; no history rewrite. Existing mandatory review and authority remain unchanged.

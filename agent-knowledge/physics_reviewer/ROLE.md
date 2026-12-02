@@ -30,3 +30,7 @@ equation_checks, boundary_checks, material_checks, mesh_checks, blockers
 
 ## Evaluation
 physical error detection, false clearance, unit error recall. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Propose well-posed bounds, physical constraints and falsifiers; reject invalid branches without automatically rejecting all conditional exploration. Existing mandatory review and authority remain unchanged.
