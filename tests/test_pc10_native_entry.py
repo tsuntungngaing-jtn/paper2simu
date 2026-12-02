@@ -460,3 +460,39 @@ class EntryIntegration(unittest.TestCase):
              patch.object(self.entry,"run",return_value={"production":{"handoff":False}}) as run:
             self.assertEqual(self.entry.run_queue(queue)["status"],"QUEUE_HOLD")
             self.assertEqual(run.call_count,1)
+
+
+    def test_attach_actual_review_preserves_immutable_policy_and_reuses_fixtures(self):
+        from server.review_authority import content_digest
+        from server.pc10_native_policy import sha_file
+        p=self.policy
+        first=self.entry.run(p)
+        self.assertEqual(first["status"],"PHASE_CONTRACT_UNVERIFIED")
+        self.assertFalse(Path(p.data["production_clock"]).exists())
+        evidence=self.root/"phase-observation.txt"
+        evidence.write_text("synthetic fixture evidence, not COMSOL approval")
+        review=self.root/"phase.json"
+        record={"method":"COMSOL_RUNALL_CALL","decision":"ORIGINAL_CONTRACT_PHASE_VERIFIED",
+                "contract_sha256":p.data["clock_contract"]["contract_sha256"],
+                "production_mph_sha256":p.data["production"]["preparation"]["mph_sha256"],
+                "source_sha256":p.data["source_sha256"],"worker_python_sha256":p.data["worker_python_sha256"],
+                "fixture_digests":[content_digest(r) for r in first["fixtures"]],
+                "vendor_build":"test-build","production_solver_tag":"sol1","reviewer":"synthetic only",
+                "phase_observations":[{"path":str(evidence),"sha256":sha_file(evidence)}]}
+        review.write_text(json.dumps(dict(record,contract_sha256="f"*64)))
+        with self.assertRaises(PermissionError):
+            self.entry.attach_phase_review(p,review)
+        self.assertFalse((p.audit/"attached-phase-review.json").exists())
+        review.write_text(json.dumps(record))
+        old_bytes=p.path.read_bytes()
+        attached=self.entry.attach_phase_review(p,review)
+        self.assertEqual(attached["status"],"PHASE_REVIEW_ATTACHED")
+        self.assertEqual(self.entry.attach_phase_review(p,review),attached)
+        self.assertIsNone(p.data["phase_review"])
+        self.assertEqual(p.path.read_bytes(),old_bytes)
+        self.assertEqual(len(ControlledWorker.created),2)
+        self.assertFalse(Path(p.data["production_clock"]).exists())
+        result=self.entry.run(p)
+        self.assertEqual(result["production"]["status"],"OBSERVATION_COMPLETE")
+        self.assertEqual(len(ControlledWorker.created),3)
+        self.assertEqual(result["production"]["case_clock"]["budget_ns"],14400*10**9)

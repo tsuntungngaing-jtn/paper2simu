@@ -327,6 +327,8 @@ def register_policy(request, target):
     """
     me = windows_admin()
     p = validate_policy(json.loads(canonical(request).read_bytes()))
+    from .pc10_enrollment import verify_enrollment_paths
+    verify_enrollment_paths(p,me["sid"])
     require(p["administrator_sid"] == me["sid"]
             and p["host"].casefold() == socket.gethostname().casefold(),
             "request does not bind actual approving administrator/host")
@@ -336,7 +338,21 @@ def register_policy(request, target):
     # A real admin explicitly invoking this command is the local authority.
     # Retained actual resource observations and all source/clock bindings
     # are still independently checked by LocalPolicy and the resource guard.
-    durable(target, p)
+    # Validate the complete ACL/source/resource/authorization policy on a
+    # private staged file before publishing the exact approved bytes.
+    # A failed registration must not strand a permanently invalid policy.
+    from uuid import uuid4
+    stage=target.with_name(".registration-"+uuid4().hex+".json")
+    try:
+        durable(stage,p)
+        accepted=LocalPolicy(stage)
+        require(time.time_ns()<p["submission_window_expires_ns"],"SUBMISSION_WINDOW_EXPIRED")
+        # No replace: create exact new target only. Windows hardlink uses the
+        # same private protected volume; remove staging before readback.
+        os.link(stage,target)
+    finally:
+        if stage.exists():
+            stage.unlink()
     accepted = LocalPolicy(target)
     return {"status": "LOCAL_POLICY_REGISTERED", "policy": str(target),
             "policy_sha256": accepted.sha, "administrator": me,

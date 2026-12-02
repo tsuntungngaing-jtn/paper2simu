@@ -138,3 +138,7 @@ Controlled runner regressions exercise the actual entry, real Coordinator and Pe
 
 ## Operation-specific admission (MA-07)
 See [WP1](hybrid-autonomous-research-v066.md#wp1-current-operationresource-admission). Domain opening checks identity, not the history of an unspecified operation. History and current-state evidence are evaluated in the original reservation; check with an exact --operation-id is diagnostic only. Existing strict and signed historical paths remain unchanged. No local boot or same-root lock alone clears remote uncertainty.
+
+
+## First enrollment recovery
+See [actual staged registration and phase attachment](pc10-first-enrollment-recovery-v066.md). Prepare the original draft from observed identities and actual protected binding; preserve the submission window, first/restore distinction and native resource guards. Register validates prior to publication. Phase evidence can be attached after actual completed fixtures to the same immutable registered policy. No inferred approval or replacement ledger.

@@ -149,7 +149,25 @@ def prior_fixture(policy, c, op):
     return result
 
 
-def production_phase_review(policy, results):
+def phase_reference(policy):
+    """Retained review can arrive after first fixture run, without editing the
+    immutable approved policy or starting a new domain/clock.
+    """
+    original=policy.data["phase_review"]
+    path=policy.audit/"attached-phase-review.json"
+    if not path.exists():
+        return original
+    require(original is None,"cannot override original phase reference")
+    record=json.loads(protected(path,policy.sid).read_bytes())
+    require(set(record)=={"policy_sha256","resource_id","case_id","review"}
+            and record["policy_sha256"]==policy.sha
+            and record["resource_id"]==policy.data["resource_id"]
+            and record["case_id"]==policy.data["clock_contract"]["case_id"],
+            "attached review does not bind original registered policy")
+    return record["review"]
+
+
+def production_phase_review(policy, results, *, supplied_ref=None):
     """Consume an actual retained, independently reviewed phase classification.
 
     This entry measures the COMSOL native invocation. The frozen scientific
@@ -157,7 +175,7 @@ def production_phase_review(policy, results):
     internal preparation and interruption semantics. The first test never
     emits this review or a VERIFIED capability by itself.
     """
-    ref = policy.data["phase_review"]
+    ref = phase_reference(policy) if supplied_ref is None else supplied_ref
     if ref is None:
         return None
     review = read_ref(ref, policy.sid)
@@ -440,6 +458,37 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
     return result
 
 
+def attach_phase_review(policy, review_path):
+    """Attach actual retained phase classification to the original policy.
+    No native submission, new clock or synthesized review.
+    """
+    policy.recheck()
+    require(policy.data["phase_review"] is None,"original phase reference already set")
+    path=protected(review_path,policy.sid)
+    ref={"path":str(path),"sha256":sha_file(path)}
+    target=policy.audit/"attached-phase-review.json"
+    record={"policy_sha256":policy.sha,"resource_id":policy.data["resource_id"],
+            "case_id":policy.data["clock_contract"]["case_id"],"review":ref}
+    # Never initialize a missing domain merely to attach a later review.
+    require((policy.audit/"domain.json").is_file()
+            and Path(policy.data["coordination_db"]).is_file(),
+            "original fixture Coordinator unavailable")
+    c,_=open_domain(policy)
+    results=[]
+    for op in sorted(policy.data["fixtures"],key=lambda x:x["mode"]!="normal"):
+        result=prior_fixture(policy,c,op)
+        require(result is not None,"original completed fixture observations required")
+        results.append(result)
+    production_phase_review(policy,results,supplied_ref=ref)
+    if target.exists():
+        require(json.loads(protected(target,policy.sid).read_bytes())==record,
+                "conflicting phase attachment; preserve original")
+    else:
+        durable(target,record)
+    return {"status":"PHASE_REVIEW_ATTACHED","review":ref,"policy_sha256":policy.sha,
+            "native_execution_authorized":False}
+
+
 def run(policy):
     c, check = open_domain(policy)
     results = []
@@ -520,9 +569,11 @@ def run_queue(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "register", "check", "run", "run-queue"])
+    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "check", "run", "run-queue"])
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--request", type=Path)
+    parser.add_argument("--resource-receipt",type=Path,help="existing actual protected resource disposition")
+    parser.add_argument("--phase-review",type=Path,help="existing actual reviewed phase evidence")
     parser.add_argument("--queue",type=Path,help="protected ordered queue of already approved policies")
     parser.add_argument("--skill",type=Path,help="readback exact installed Skill file identity")
     parser.add_argument("--operation-id", help="read-only diagnostic for one exact policy operation")
@@ -541,6 +592,15 @@ def main():
                 result["policy"]={"path":str(policy.path),"sha256":policy.sha,
                                   "resource_id":policy.data["resource_id"],
                                   "native_execution_authorized":False}
+        elif args.command == "prepare-registration":
+            if args.request is None:
+                parser.error("prepare-registration requires --request")
+            from .pc10_enrollment import prepare_registration
+            result=prepare_registration(args.request,args.resource_receipt)
+        elif args.command == "attach-phase-review":
+            if args.policy is None or args.phase_review is None or not args.approve:
+                parser.error("attach-phase-review requires --policy --phase-review --approve")
+            result=attach_phase_review(LocalPolicy(args.policy),args.phase_review)
         elif args.command == "run-queue":
             if args.queue is None:
                 parser.error("run-queue requires --queue")
