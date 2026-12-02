@@ -9,6 +9,9 @@ from .contracts import aggregate
 from .decisions import DecisionGate
 from .evidence import EvidenceLedger
 from .workflow_state import WorkflowStore
+from . import autonomous_exploration as exploration
+from .calibration import CalibrationLedger
+from .scientific_validity import evaluate_scientific_validity
 
 LAYER_ORDER = ('api', 'geometry', 'selection', 'physics', 'numerical', 'scientific', 'reopen')
 
@@ -40,6 +43,9 @@ class ClosedLoopController:
         extra = dict(self._default_budgets)
         spec = copy.deepcopy(spec or {})
         self._validate_acceptance(spec.get('acceptance_spec'))
+        explore = exploration.enabled(spec)
+        if case_id in self.store._cases:
+            raise ValueError("original case exists; resume without resetting budgets")
         case = self.store.create(case_id, **extra)
         self._specs[case_id] = spec
         self._evidence[case_id] = EvidenceLedger()
@@ -54,6 +60,10 @@ class ClosedLoopController:
                 current_task=(item.get('affects') or ['solve'])[0], candidates=item.get('candidates') or [],
                 sensitivity='unknown')
             if req:
+                if explore and exploration.scientific_gap(item):
+                    req.update(requires_user=False, status='exploration_pending',
+                               consequence_if_unresolved='Only dependent candidate/claim blocked',
+                               next_action='A01/A02/A03/A09 propose bounded evidence-labeled candidates')
                 decisions.append(req)
         case = self.store.get(case_id)
         case['pending_decisions'] = decisions
@@ -61,7 +71,10 @@ class ClosedLoopController:
         case['evidence_records'] = self._evidence[case_id].all()
         self.store.save(case)
         if not self.admit(case_id, spec.get('current_task', 'solve'))['success']:
-            return self.store.transition(case_id, 'WAITING_FOR_USER')
+            if not explore or any(d['requires_user'] for d in decisions
+                                  if spec.get('current_task', 'solve') in d['affected_tasks']):
+                return self.store.transition(case_id, 'WAITING_FOR_USER')
+            return self.store.transition(case_id, 'EVIDENCE_INTAKE')
         return self.store.transition(case_id, 'EVIDENCE_INTAKE')
 
     def state(self, case_id: str) -> dict:
@@ -75,12 +88,93 @@ class ClosedLoopController:
 
     def admit(self, case_id: str, task: str) -> dict:
         spec = self._specs.get(case_id) or self.store.get(case_id).get('spec') or {}
+        if exploration.enabled(spec):
+            case = self.store.get(case_id)
+            candidate = next((x for x in case.get('exploration_candidates', [])
+                              if x['candidate_id'] == case.get('active_exploration_candidate')), None)
+            return exploration.admission(spec, task, candidate)
         missing = spec.get('missing_information') or []
         blockers = [{'task': task, 'reason': m['description']}
                     for m in missing if not m.get('resolved') and task in (m.get('affects') or [])]
         allowed = not blockers
         return {'success': allowed, 'status': 'PASS' if allowed else 'BLOCKED',
                 'task': task, 'blockers': blockers}
+
+    def propose_exploration(self, case_id: str, assignments: list[dict]) -> dict:
+        case = self.store.get(case_id)
+        spec = self._specs[case_id]
+        proposal = exploration.validate_candidate(spec, copy.deepcopy(assignments))
+        candidates = list(case.get('exploration_candidates', []))
+        prior = next((x for x in candidates if x['candidate_id'] == proposal['candidate_id']), None)
+        if prior is not None:
+            return {**prior, 'existing': True}
+        if case['workflow_state'] in ('BUDGET_EXHAUSTED', 'PASS'):
+            raise ValueError("original case is terminal")
+        if len(candidates) >= spec['exploration_policy']['max_candidates']:
+            raise ValueError("original candidate budget exhausted")
+        candidates.append(proposal)
+        case['exploration_candidates'] = candidates
+        self.store.save(case)
+        return proposal
+
+    def select_exploration(self, case_id: str, candidate_id: str) -> dict:
+        case = self.store.get(case_id)
+        if case['workflow_state'] in ('SOLVING', 'BUDGET_EXHAUSTED', 'PASS'):
+            raise ValueError("reconcile active solve or original terminal case before changing candidate")
+        candidate = next((x for x in case.get('exploration_candidates', [])
+                          if x['candidate_id'] == candidate_id), None)
+        if candidate is None:
+            raise ValueError("unknown original candidate")
+        exploration.validate_candidate(self._specs[case_id], candidate['assignments'])
+        if case.get('active_exploration_candidate') != candidate_id:
+            case['active_exploration_candidate'] = candidate_id
+            case['spec_revision'] += 1
+            case['evidence_revision'] += 1
+            case['requires_revalidation'] = True
+            case.pop('acceptance_result', None)
+            case['accepted_assumptions'] = list(case.get('accepted_assumptions') or []) + [{
+                'candidate_id': candidate_id, 'spec_revision': case['spec_revision'],
+                'assignments': copy.deepcopy(candidate['assignments']), 'certainty': 'conditional',
+                'decision': 'autonomous_candidate_not_user_confirmed'}]
+            self.store.save(case)
+        return {**candidate, 'spec_revision': case['spec_revision'],
+                'dependency_admission': self.admit(case_id, self._specs[case_id].get('current_task', 'solve'))}
+
+    def record_calibration_fit(self, case_id, *, parameter_id, value, unit, target_claim_id,
+                               method, run_id, data_ids, bounds=None):
+        case = self.store.get(case_id)
+        run = case['runs'].get(run_id, {})
+        if (run.get('status') not in ('PASS', 'COMPLETED', 'SUCCESS')
+                or run.get('model_revision') != case['model_revision']
+                or run.get('spec_revision') != case['spec_revision']):
+            raise ValueError("current recorded calibration run required")
+        ledger = CalibrationLedger.from_snapshot(case.get('calibration_ledger'))
+        record = ledger.fit(parameter_id=parameter_id, value=value, unit=unit,
+                            target_claim_id=target_claim_id, method=method, run_id=run_id,
+                            bounds=bounds, data_ids=data_ids, model_revision=case['model_revision'],
+                            spec_revision=case['spec_revision'])
+        case['calibration_ledger'] = ledger.snapshot()
+        case.pop('acceptance_result', None)
+        self.store.save(case)
+        return record
+
+    def record_calibration_holdout(self, case_id, *, parameter_id, claim_id, partition,
+                                   holdout_run_id, score, evidence_paths, used_for_refit=False):
+        case = self.store.get(case_id)
+        run = case['runs'].get(holdout_run_id, {})
+        if (run.get('status') not in ('PASS', 'COMPLETED', 'SUCCESS')
+                or run.get('model_revision') != case['model_revision']
+                or run.get('spec_revision') != case['spec_revision']):
+            raise ValueError("current recorded hold-out run required")
+        ledger = CalibrationLedger.from_snapshot(case.get('calibration_ledger'))
+        record = ledger.record_holdout(parameter_id=parameter_id, claim_id=claim_id, partition=partition,
+                                       frozen_parameter_ids=[parameter_id], frozen_model_revision=case['model_revision'],
+                                       holdout_run_id=holdout_run_id, score=score, evidence_paths=evidence_paths,
+                                       used_for_refit=used_for_refit)
+        case['calibration_ledger'] = ledger.snapshot()
+        case.pop('acceptance_result', None)
+        self.store.save(case)
+        return record
 
     def resolve_decision(self, case_id: str, decision_id: str, action: str, **payload) -> dict:
         case = self.store.get(case_id)
@@ -211,6 +305,7 @@ class ClosedLoopController:
             case['workflow_state'] = 'BLOCKED'
         case['runs'][run_id] = {'status': status, 'verified': False, 'run_id': run_id,
                                 'details': copy.deepcopy(details or {}),
+                                'exploration_candidate': case.get('active_exploration_candidate'),
                                 'spec_revision': case['spec_revision'],
                                 'model_revision': case['model_revision']}
         case['current_run_id'] = run_id
@@ -340,9 +435,30 @@ class ClosedLoopController:
         status = aggregate([{**c, 'required': True} for c in checks])
         if run.get('status') not in ('PASS', 'COMPLETED', 'SUCCESS'):
             status = 'BLOCKED'
+        numeric_status = status
+        candidate = next((x for x in case.get('exploration_candidates', [])
+                          if x['candidate_id'] == run.get('exploration_candidate')), None)
+        beliefs = list((case.get('spec') or {}).get('parameter_beliefs') or [])
+        if candidate:
+            beliefs.extend(dict(a, parameter_id=a['quantity_id']) for a in candidate['assignments'])
+        ledger = CalibrationLedger.from_snapshot(case.get('calibration_ledger'))
+        beliefs.extend(ledger.parameters())
+        if status == 'PASS':
+            scientific = evaluate_scientific_validity(execution_status='PASS', numerical_status='PASS',
+                parameter_beliefs=beliefs, required_checks_status='PASS', calibration_ledger=ledger,
+                model_revision=model_revision, spec_revision=spec_revision, holdout_run_id=run_id)
+            if scientific['scientific_status'] != 'PASS':
+                status = scientific['scientific_status']
+            if status == 'PASS' and (candidate or (exploration.enabled(case.get('spec') or {}) and any(
+                    not m.get('resolved') and ('claim_validation' in (m.get('affects') or [])
+                                               or 'solve' in (m.get('affects') or []))
+                    for m in (case.get('spec') or {}).get('missing_information', [])))):
+                status = 'CONDITIONAL'
         result = {'status': status, 'criteria': checks, 'run_id': run_id,
                   'model_revision': model_revision, 'spec_revision': spec_revision,
-                  'scope': 'configured_criteria_only', 'evidence_authentication': 'caller_supplied_unverified'}
+                  'scope': 'configured_criteria_only', 'evidence_authentication': 'caller_supplied_unverified',
+                  'numeric_comparison_status': numeric_status, 'conditional_exploration': bool(candidate),
+                  'final_scientific_pass': False}
         case['acceptance_result'] = result
         self.store.save(case)
         return result

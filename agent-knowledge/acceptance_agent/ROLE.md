@@ -27,3 +27,7 @@ gate_results, qoi_evidence, verdict, limitations
 
 ## Evaluation
 false acceptance, reproducibility, independent scoring accuracy. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Consume existing calibration and independent holdout evidence; reject fit-only PASS and preserve exact claim constraints; refusal of PASS does not stop unrelated authorized trials. Existing mandatory review and authority remain unchanged.

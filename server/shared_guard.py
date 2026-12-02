@@ -87,7 +87,14 @@ def case_admission(runtime, case_id):
     return {'allowed': True}
 
 
-def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts=None):
+def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts=None,
+                  *, current_records=None):
+    # Only the actual protected baseline host supplies a verified current
+    # resource projection. This is not a historical release receipt.
+    current_records = current_records or {}
+    seen_current = set()
+    if set(current_records) & set(receipts or {}):
+        raise CoordinationError("CURRENT_AND_HISTORICAL_SCOPE_OVERLAP")
     legacy_receipts = legacy_receipts or {}
     legacy_ops = {s['operation_id'] for s in legacy_receipts.values()}
     if len(legacy_ops) != len(legacy_receipts) or operation_id in legacy_ops:
@@ -136,6 +143,14 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
                     if receipts[path]['manifest_sha256'] != hashlib.sha256(original).hexdigest():
                         raise ValueError('manifest changed during admission')
                     continue
+                if path in current_records:
+                    current = current_records[path]
+                    if (row.get('status') != 'failed' or current['historical_outcome'] != 'failed'
+                            or current['job_id'] != row['job_id'] or current['operation_id'] != op
+                            or current['manifest_sha256'] != hashlib.sha256(original).hexdigest()):
+                        raise ValueError('current resource association drift')
+                    seen_current.add(path)
+                    continue
                 if row.get('status') not in {'completed', 'cancelled'}:
                     raise ValueError('unresolved historical native state')
             except (OSError, ValueError, KeyError) as exc:
@@ -169,6 +184,8 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
                 raise CoordinationError('HISTORY_UNRESOLVED: '+str(folder)) from exc
     if seen_legacy != set(legacy_receipts):
         raise CoordinationError('LEGACY_MAPPING_ORIGINAL_MISSING')
+    if seen_current != set(current_records):
+        raise CoordinationError('CURRENT_RESOURCE_ORIGINAL_MISSING_OR_MISBOUND')
 
 
 def history_receipts(runtime, c, roots):

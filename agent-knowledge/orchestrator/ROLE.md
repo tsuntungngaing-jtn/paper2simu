@@ -25,3 +25,7 @@ dispatch_plan, evidence_conflicts, next_action, budget_snapshot
 
 ## Evaluation
 duplicate submissions, invalid dispatch, missed veto, time to recovery. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Drive constructive candidate creation/comparison under original task authorization, use existing READY view, no inferred native authority. Existing mandatory review and authority remain unchanged.

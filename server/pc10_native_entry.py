@@ -49,19 +49,24 @@ def open_domain(policy):
     require(set(c.roots()) == set(policy.roots), "actual original resource roots differ")
     bind_identity(policy, "domain.json", c.path,
                   {"resource_id": c.resource_id, "roots": sorted(str(x) for x in c.roots())})
-    # The original signed migration sidecars are still the authority for
-    # uncoordinated historical records. No bulk implicit clearance.
+    # Domain identity is not write admission. Check history only for a
+    # concrete operation inside its original Coordinator reservation.
     runtime = SimpleNamespace(reconciliation_trust=p["reconciliation_trust"],
                               legacy_isolated_migration=p["legacy_migration"])
     if runtime.reconciliation_trust:
         protected(runtime.reconciliation_trust, policy.sid)
-    def check(roots, rows, operation_id=None):
+    def check(roots, rows, operation_id):
         require(set(roots) == set(policy.roots), "resource membership changed")
+        from .current_resource_admission import current_records
+        current = current_records(policy, roots, operation_id)
         receipts = shared_guard.history_receipts(runtime, c, roots)
         legacy = shared_guard.legacy_receipts(runtime, c, roots)
-        shared_guard.check_history(roots, rows, operation_id, receipts, legacy)
-    with c.history_snapshot() as (roots, rows):
-        check(roots, rows)
+        shared_guard.check_history(roots, rows, operation_id, receipts, legacy,
+                                   current_records=None if current is None else current["records"])
+        return None if current is None else {
+            "observation": current["observation"],
+            "records": [dict(v, path=str(k)) for k, v in current["records"].items()],
+            "historical_disposition_changed": False}
     return c, check
 
 
@@ -208,8 +213,11 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
     request = dict(scope=scope, case_id=op["case_id"], output_root=p["output_root"],
                    native_run_id=op["run_id"], clock_path=p["production_clock"] if production else str(audit_path),
                    policy_sha256=policy.sha, preparation=prep, mode=op["mode"])
+    current_observation = {}
     def admit(roots, rows):
-        history_check(roots, rows, op["operation_id"])
+        observation = history_check(roots, rows, op["operation_id"])
+        if observation is not None:
+            current_observation.update(observation)
         policy.check_submission(rows)
         if production:
             for j in rows:
@@ -222,6 +230,8 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
     require(not row["existing"], "original operation already reserved; no duplicate")
     audit = RunAudit(policy.audit, op["operation_id"], policy.identity, policy.sha)
     record("reservation", row)
+    if current_observation:
+        record("current_resource_admission", current_observation)
     worker = worker_factory(python=policy.python, scope=scope, row=row, run_id=op["run_id"],
                             preparation=prep, recheck=policy.recheck)
     stop_lock = Lock()
@@ -265,6 +275,10 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
         actual = c.get(job_id=row["job_id"])
         require(actual and not actual["released"] and actual["owner"] == row["owner"],
                 "original claim lost")
+        if current_observation:
+            from .current_resource_admission import current_records
+            live = current_records(policy, policy.roots, op["operation_id"], idle=False)
+            record("current_resource_recheck", live["observation"])
     worker.recheck = verify_launch
     def clock_event(phase, event, observation):
         if production:
@@ -437,6 +451,7 @@ def main():
     parser.add_argument("command", choices=["identity", "register", "check", "run"])
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--request", type=Path)
+    parser.add_argument("--operation-id", help="read-only diagnostic for one exact policy operation")
     parser.add_argument("--approve", action="store_true", help="explicit local administrator approval of exact request")
     args = parser.parse_args()
     try:
@@ -451,9 +466,19 @@ def main():
                 parser.error("--policy required")
             policy = LocalPolicy(args.policy)
             if args.command == "check":
-                c, _ = open_domain(policy)
+                c, check = open_domain(policy)
                 result = dict(status="DOMAIN_CHECKED", roots=[str(x) for x in c.roots()],
-                              active=[x for x in c.inspect() if not x["released"]])
+                              active=[x for x in c.inspect() if not x["released"]],
+                              native_execution_authorized=False, operation_admission="NOT_EVALUATED")
+                if args.operation_id:
+                    require(args.operation_id in {o["operation_id"] for o in [*policy.data["fixtures"], policy.data["production"]]},
+                            "unknown original policy operation")
+                    with c.history_snapshot() as (roots, rows):
+                        require(not any(not row["released"] for row in rows), "original resource is claimed")
+                        observation = check(roots, rows, args.operation_id)
+                        policy.check_submission(rows)
+                    result.update(operation_admission="HISTORY_AND_SUBMISSION_CHECKED_NOT_RESERVED",
+                                  current_resource_admission=observation)
             else:
                 result = run(policy)
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))

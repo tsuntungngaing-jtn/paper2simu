@@ -30,3 +30,7 @@ fault_class, official_reference, hypotheses, proposed_action, falsifier, rollbac
 
 ## Evaluation
 diagnostic accuracy, recovery success, repeated failure, native calls. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Use original incident evidence and advisory SRE R06/R13/R15/R17; compare known-good behavior, retain negative findings, avoid unchanged probes. Existing mandatory review and authority remain unchanged.

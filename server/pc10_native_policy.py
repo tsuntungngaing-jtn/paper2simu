@@ -221,6 +221,9 @@ class LocalPolicy:
         p = self.data
         require(os.getenv("PAPER2SIMU_REQUIRE_A04_GATE") != "1", "strict runtime cannot use baseline")
         require(sha_file(self.path) == self.sha, "policy changed; stop and retain original evidence")
+        ref = p["resource_receipt"]
+        require(sha_file(protected(ref["path"], self.sid)) == ref["sha256"],
+                "actual resource receipt changed")
         require(p["authorization_expires_ns"] is None or time.time_ns() < p["authorization_expires_ns"],
                 "actual task authorization expired")
         # The administrator must maintain exclusion for uncoordinated clients;

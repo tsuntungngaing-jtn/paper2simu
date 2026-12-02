@@ -93,6 +93,8 @@ class WorkflowStore:
             raise INVALID(f'Cannot transition {current} -> {target}')
         if target == 'PASS':
             result = case.get('acceptance_result') or {}
+            if case.get('runs', {}).get(case.get('current_run_id'), {}).get('exploration_candidate'):
+                raise INVALID('Conditional candidate cannot certify strict reproduction PASS')
             if (not case.get('spec', {}).get('acceptance_spec') or result.get('status') != 'PASS'
                     or result.get('run_id') != case.get('current_run_id')
                     or result.get('model_revision') != case['model_revision']

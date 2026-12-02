@@ -27,3 +27,7 @@ operation_id, native_lineage, effective_readback, artifacts, terminal_state
 
 ## Evaluation
 native operation success, duplicate submissions, stale readback, editability. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Use selected candidate and actual authorized provider; record native readback, original case and clock; never grant itself approval. Existing mandatory review and authority remain unchanged.

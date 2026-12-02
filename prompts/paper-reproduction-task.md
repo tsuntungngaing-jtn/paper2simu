@@ -198,3 +198,7 @@
 
 ## START_NOW 已保存模型实际执行入口
 使用 [本地实际执行入口](../docs/pc10-native-entry-v066.md)，在真实管理员权限和已获准基线范围内，从原记录生成受保护的实际任务配置，直接运行 `python -I -m server.pc10_native_entry run --policy <actual-policy>`。不再依赖未实现的外部首次授权回调，不安排用户未要求的预约时段，不重复全量实验。首次实机正常和短截止使用独立模型与预算；真实原生阶段审查和原物理工况时钟符合合同后才提交已验证的 MPH。若缺真实资源处置或原生阶段证据，仅报告确切实际依赖及当前实机记录，禁止伪造回执。
+
+
+## 已确认自主科研合同（DP-01–05，Q31–40）
+读取 [实际集成规范](../docs/hybrid-autonomous-research-v066.md)。原授权内无人值守条件候选：主动补全论文缺失量，使用实际 workflow_propose_exploration / workflow_select_exploration，保留来源、范围、物理约束和证伪条件。不要把 AI 假设记为用户确认或论文事实。使用 workflow_calibration_fit / workflow_calibration_holdout，校准和验证分开，拒绝错误 PASS。A04 唯一写者、必要独立审核、原物理工况累计实际求解预算与原六项误差合同不变。局部故障继续其他获准工作，SRE 仅辅助查因。当前资源准入依据实际控制，原历史不改写；未知远端资源继续 HOLD。

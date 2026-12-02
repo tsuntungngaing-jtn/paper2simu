@@ -27,3 +27,7 @@ stage_verdict, reason, blockers, requested_action
 
 ## Evaluation
 missed anomaly, false veto, detection latency, budget violations. Measure against independent labeled evidence; do not claim benchmark results before testing.
+
+
+## Confirmed hybrid research behavior
+See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Isolate real operation/resource blocks, separate current admission from historical outcome and exit timing. Existing mandatory review and authority remain unchanged.

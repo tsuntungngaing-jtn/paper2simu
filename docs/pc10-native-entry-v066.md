@@ -134,3 +134,7 @@ existing score contract; no scientific PASS from this launcher alone.
 The original domain and production clock file identities are pinned in the private audit directory after first verification. A missing or replaced ledger is not automatically initialized again. Before model load, the child reports its actual source/interpreter fingerprint. Deadline timers run separately from the policy/disk observer.
 
 Controlled runner regressions exercise the actual entry, real Coordinator and PersistentNativeClock with noncommercial doubles; they prove first-fixture replay and distinct production accounting logic, not a COMSOL result. The production worker verifies the reviewed actual solver/build after loading and before release.
+
+
+## Operation-specific admission (MA-07)
+See [WP1](hybrid-autonomous-research-v066.md#wp1-current-operationresource-admission). Domain opening checks identity, not the history of an unspecified operation. History and current-state evidence are evaluated in the original reservation; check with an exact --operation-id is diagnostic only. Existing strict and signed historical paths remain unchanged. No local boot or same-root lock alone clears remote uncertainty.

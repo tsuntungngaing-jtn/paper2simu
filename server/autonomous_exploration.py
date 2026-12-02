@@ -1,0 +1,101 @@
+"""Conditional scientific planning for the existing case controller.
+
+The case policy is a scientific planning choice, never a resource grant.
+No native calls, new case clocks, simulated user approval or strict downgrade.
+"""
+import math
+from .review_authority import content_digest
+
+KINDS = {"paper_parameter", "paper_geometry", "paper_material", "paper_boundary", "paper_model_choice"}
+ORIGINS = {"digitized_estimate", "derived", "library", "documented_default", "assumption", "inferred", "fitted"}
+TASKS = {"solve", "physics_binding", "material_assignment", "geometry", "model_build", "calibration"}
+FIELDS = {"quantity_id", "value", "unit", "origin", "range", "basis", "constraints",
+          "evidence_refs", "falsifier", "calibration_refs", "validation_refs"}
+
+
+def enabled(spec):
+    p = spec.get("exploration_policy")
+    if p is None:
+        return False
+    if (not isinstance(p, dict) or set(p) != {"mode", "authorization_ref", "max_candidates"}
+            or p["mode"] != "UNATTENDED_CONDITIONAL"
+            or not isinstance(p["authorization_ref"], str) or not p["authorization_ref"].strip()
+            or type(p["max_candidates"]) is not int or not 1 <= p["max_candidates"] <= 100):
+        raise ValueError("explicit scoped conditional-exploration policy required")
+    return True
+
+
+def scientific_gap(item):
+    return item.get("kind") in KINDS and item.get("requires_user") is not True
+
+
+def _number(v):
+    return type(v) in (int, float) and math.isfinite(v)
+
+
+def validate_candidate(spec, assignments):
+    if not enabled(spec):
+        raise ValueError("conditional exploration not selected in original case policy")
+    gaps = {m.get("quantity_id") or m["description"]: m for m in spec.get("missing_information", [])
+            if not m.get("resolved") and scientific_gap(m)}
+    if not isinstance(assignments, list) or not assignments or len(assignments) > len(gaps):
+        raise ValueError("bounded candidate assignments to actual scientific gaps required")
+    seen = set()
+    for a in assignments:
+        if not isinstance(a, dict) or set(a) != FIELDS:
+            raise ValueError("candidate requires provenance, bounds, physics basis and falsifier")
+        q = a["quantity_id"]
+        if q not in gaps or q in seen or a["origin"] not in ORIGINS:
+            raise ValueError("cannot overwrite known facts, non-scientific gaps, or duplicate quantities")
+        seen.add(q)
+        if (not isinstance(a["unit"], str) or not a["unit"].strip()
+                or not all(isinstance(a[k], str) and a[k].strip() for k in ("basis", "falsifier"))
+                or not isinstance(a["constraints"], list) or not a["constraints"]
+                or not all(isinstance(x, str) and x.strip() for x in a["constraints"])):
+            raise ValueError("candidate must state units, physical constraints, basis and falsifier")
+        expected_unit = gaps[q].get("unit")
+        if expected_unit is not None and expected_unit != a["unit"]:
+            raise ValueError("candidate units differ from declared quantity")
+        bounds = a["range"]
+        if _number(a["value"]):
+            if (not isinstance(bounds, list) or len(bounds) != 2 or not all(_number(x) for x in bounds)
+                    or not bounds[0] <= a["value"] <= bounds[1]):
+                raise ValueError("finite physical hypothesis range required")
+        elif (gaps[q].get("kind") != "paper_model_choice" or not isinstance(a["value"], str)
+              or not a["value"].strip() or not isinstance(bounds, list)
+              or not all(isinstance(x, str) and x.strip() for x in bounds)
+              or a["value"] not in bounds):
+            raise ValueError("explicit categorical alternatives or numeric range required")
+        for k in ("evidence_refs", "calibration_refs", "validation_refs"):
+            if not isinstance(a[k], list) or not all(isinstance(x, str) and x.strip() for x in a[k]):
+                raise ValueError("explicit reference lists required")
+        if not a["evidence_refs"]:
+            raise ValueError("retain source/derivation/assumption evidence, not a bare guessed value")
+        if a["origin"] == "fitted" and not a["calibration_refs"]:
+            raise ValueError("fitted parameter requires original calibration data identity")
+        if set(a["calibration_refs"]) & set(a["validation_refs"]):
+            raise ValueError("calibration evidence cannot be reused as independent validation")
+    ordered = sorted(assignments, key=lambda a:a["quantity_id"])
+    return {"candidate_id": "hyp-" + content_digest(ordered)[:32],
+            "assignments": ordered, "scientific_status": "CONDITIONAL",
+            "native_execution_authorized": False}
+
+
+def admission(spec, task, candidate):
+    if not enabled(spec):
+        return None
+    assigned = {a["quantity_id"] for a in (candidate or {}).get("assignments", [])}
+    blocked, conditional = [], []
+    for m in spec.get("missing_information", []):
+        if m.get("resolved") or task not in (m.get("affects") or []):
+            continue
+        q = m.get("quantity_id") or m["description"]
+        if scientific_gap(m) and q in assigned and task in TASKS:
+            conditional.append(q)
+        else:
+            blocked.append({"task":task,"reason":m["description"],"quantity_id":q,
+                            "next_action":"A01/A02/A03/A09 construct bounded candidate" if scientific_gap(m)
+                                          else "resolve original mandatory dependency"})
+    return {"success":not blocked,"status":"BLOCKED" if blocked else "CONDITIONAL_READY" if conditional else "PASS",
+            "task":task,"blockers":blocked,"conditional_quantities":conditional,
+            "candidate_id":(candidate or {}).get("candidate_id"),"native_execution_authorized":False}
