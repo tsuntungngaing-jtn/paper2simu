@@ -109,10 +109,14 @@ def materialize(request, decision_path, target):
     enrollment.verify_enrollment_paths(check, sid)
     target = canonical(target, False)
     protected(target.parent, sid)
-    require(not any(target.is_relative_to(canonical(x)) for x in draft["roots"]),
-            "receipt must be outside original writable output roots")
-    require(request.read_bytes() == raw and sha_file(dp) == dr["sha256"],
-            "original request or decision changed")
+    roots = [canonical(x) for x in draft["roots"]]
+    require(not any(path.is_relative_to(root) for root in roots for path in
+                    (target, dp, canonical(decision["clock_contract_ref"]["path"]))),
+            "decision, original clock contract and receipt must be outside original writable output roots")
+    require(request.read_bytes() == raw and sha_file(dp) == dr["sha256"]
+            and sha_file(protected(decision["clock_contract_ref"]["path"], sid)) ==
+                decision["clock_contract_ref"]["sha256"],
+            "original request, decision or clock contract changed")
     # No overwrite; no Coordinator/clock creation. Existing register rechecks.
     durable(target, receipt)
     return {"status": "RESOURCE_RECEIPT_MATERIALIZED", "receipt": _ref(target),

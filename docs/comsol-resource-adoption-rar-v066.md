@@ -108,7 +108,13 @@ discipline and existing provider/Journal methods when actually authorized.
 
 ## Acceptance
 Offline tests exercise fixed lmstat argv (mock), native artifact observations,
-adoption conflicts and existing registration. Actual licensed query, resource
+adoption conflicts and existing registration. The controlled end-to-end
+regression materializes the original receipt from administrator-shaped fixture
+evidence, resolves the twelve non-window gaps, reports the one remaining
+window dependency, then consumes an explicitly supplied scoped test window.
+It asserts no new clock/Coordinator, no original draft overwrite, no reset
+of historical submission count, and no native execution authorization. The
+controlled test is not a claim of any PC10 field gaps being resolved. Actual licensed query, resource
 administrator decision, native artifact identity/phase, receipt issuance,
 registration, fixture and production require PC10 evidence. Neither code nor
 CI resolves the 13 fields without the actual site inputs. Do not count a

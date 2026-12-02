@@ -141,6 +141,68 @@ class Preparation(unittest.TestCase):
         self.assertIn("WINDOW_EVIDENCE_INVALID",{b["code"] for b in bad["blockers"]})
         self.assertEqual(bad["draft"]["submission_window_expires_ns"],1)
 
+    def test_adoption_materialize_to_original_registration_and_window(self):
+        # Controlled fixture evidence only. Windows ACL/admin and vendor
+        # resource ownership are deliberately mocked, not field acceptance.
+        from server import pc10_adoption as adoption
+        frozen = copy.deepcopy(self.p["clock_contract"])
+        self.p["clock_contract"].update(case_id=None, history=None)
+        self.p["production"]["case_id"] = None
+        self.p["submission_window_expires_ns"] = 1
+        self.p["historical_submission_count"] = 25
+        self.request.write_text(json.dumps(self.p))
+        original = self.request.read_bytes()
+        clock_file = self.root / "original-clock-contract.json"
+        clock_file.write_text(json.dumps(frozen))
+        decision_path = self.root / "admin-decision.json"
+        decision = dict(schema="pc10-adoption-decision/1",
+                        request_sha256=policy.sha_file(self.request),
+                        host=self.record["host"], administrator_sid="test-sid",
+                        resource_id=self.record["resource_id"], roots=self.record["roots"],
+                        disposition="EXCLUSIVE_ADMITTED",
+                        observations=self.record["observations"],
+                        allocation={k: self.record["enrollment_binding"][k]
+                                    for k in enrollment.BINDINGS},
+                        original_inventory=self.record["enrollment_binding"]["original_inventory"],
+                        clock_contract_ref={"path": str(clock_file),
+                                            "sha256": policy.sha_file(clock_file)})
+        decision_path.write_text(json.dumps(decision))
+        target = self.root / "materialized.json"
+        with patch.object(adoption, "windows_admin", return_value={"sid": "test-sid"}), \
+             patch.object(adoption, "canonical", side_effect=lambda path, *args: Path(path)), \
+             patch.object(adoption, "protected", side_effect=lambda path, sid: Path(path)), \
+             patch.dict("os.environ", {"PAPER2SIMU_REQUIRE_A04_GATE": "0"}):
+            r = adoption.materialize(self.request, decision_path, target)
+            self.assertEqual(r["status"], "RESOURCE_RECEIPT_MATERIALIZED")
+            self.assertFalse(r["native_execution_authorized"])
+            retained = target.read_bytes()
+            with self.assertRaises(FileExistsError):
+                adoption.materialize(self.request, decision_path, target)
+            self.assertEqual(target.read_bytes(), retained)
+            partial = adoption.plan(self.request, target)
+            self.assertEqual({b["field"] for b in partial["blockers"]},
+                             {"submission_window_expires_ns"})
+            request = partial["management_window_request"]
+            self.assertEqual(request["status"], "REQUEST_ONLY_NOT_AUTHORIZATION")
+            self.assertIsNone(request["expires_ns"])
+            self.assertIsNone(request["authorized_at_ns"])
+            self.assertEqual(partial["draft"]["clock_contract"], frozen)
+            self.assertEqual(partial["draft"]["historical_submission_count"], 25)
+            window = self.root / "actual-window.json"
+            now = time.time_ns()
+            window.write_text(json.dumps(dict(schema="pc10-submission-window/1",
+                scope_sha256=request["scope_sha256"], previous_expires_ns=1,
+                expires_ns=now+10**12, authorized_at_ns=now,
+                observations=self.record["observations"])))
+            ready = adoption.plan(self.request, target, window)
+            self.assertEqual(ready["status"], "REGISTRATION_DRAFT_READY")
+            self.assertEqual(ready["draft"]["historical_submission_count"], 25)
+            self.assertEqual(ready["draft"]["clock_contract"], frozen)
+            self.assertFalse(ready["native_execution_authorized"])
+            self.assertFalse(Path(ready["draft"]["production_clock"]).exists())
+            self.assertFalse(Path(ready["draft"]["coordination_db"]).exists())
+            self.assertEqual(self.request.read_bytes(), original)
+
     def test_combined_migration_does_not_create_state(self):
         # Cross-product regression for prior first-error behavior; all four
         # independent conditions are retained instead of short-circuiting.
