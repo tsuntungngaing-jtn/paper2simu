@@ -317,7 +317,7 @@ class EntryIntegration(unittest.TestCase):
         from server import pc10_enrollment as enrollment
         p = self.independent_fixture_policy()
         p.update(administrator_sid=self.policy.sid, host=socket.gethostname(),
-                 worker_python=sys.executable, worker_python_sha256=native.sha_file(sys.executable),
+                 worker_python=str(Path(sys.executable).resolve()), worker_python_sha256=native.sha_file(sys.executable),
                  source_sha256=native.source_digest())
         record = self.root / "offline-test-observation"
         record.write_text("controlled allocation")
