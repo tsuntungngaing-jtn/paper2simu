@@ -14,7 +14,7 @@ import time
 
 from .pc10_native_policy import (POLICY_FIELDS, OPTIONAL_POLICY_FIELDS, canonical,
                                  protected, require, sha_file, source_digest,
-                                 read_ref, windows_admin, validate_policy)
+                                 read_ref, windows_admin, validate_policy, fixture_only, fixture_grant_digest)
 from .review_authority import content_digest
 from .native_first import digest
 from .native_solve_accounting import project
@@ -338,7 +338,35 @@ def verify_enrollment_paths(p,sid):
         verify_ledger_path(p,sid,k,mode,pin)
 
 
+def verify_fixture_binding(p, receipt, sid):
+    """Use an actual protected allocator decision tied to this test-only policy.
+
+    The allocator certifies scope and the complete participating roots, including
+    remote consumers. Token elevation or absence of a job is never that proof.
+    """
+    require(receipt.get("disposition") == "EXCLUSIVE_ADMITTED"
+            and receipt.get("resource_id") == p["resource_id"]
+            and receipt.get("administrator_sid") == sid
+            and receipt.get("host", "").casefold() == p["host"].casefold()
+            and set(receipt.get("roots", [])) == set(p["roots"]),
+            "actual exclusive resource decision for these roots required")
+    binding = receipt.get("independent_fixture_binding")
+    require(isinstance(binding, dict) and set(binding) == {
+            "scope_sha256", "allocation", "resource_inventory", "fencing_evidence", "test_authority"}
+            and binding["scope_sha256"] == fixture_grant_digest(p)
+            and binding["allocation"] == "INDEPENDENT_FIXTURES_ONLY",
+            "protected decision must bind independent test resource, operations and budget")
+    for field in ("resource_inventory", "fencing_evidence", "test_authority"):
+        _refs(binding[field], sid)
+    require(receipt.get("current_admission") is None,
+            "test-only allocation cannot reinterpret disputed production history")
+
+
 def verify_registration_binding(p,sid):
+    if fixture_only(p):
+        verify_fixture_binding(p, read_ref(p["resource_receipt"], sid), sid)
+        verify_ledger_path(p, sid, "coordination_db", "enrollment", "domain.json")
+        return
     evidence=resolve_binding(p,read_ref(p["resource_receipt"],sid),sid)
     require(all(p[k]==evidence[k] for k in ("resource_id",*BINDINGS,"clock_contract"))
             and p["production"]["case_id"]==evidence["production.case_id"],

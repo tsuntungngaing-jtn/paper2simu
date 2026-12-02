@@ -198,7 +198,7 @@ def consume_summary(policy,c,clock,op):
     if result.get("status")=="OBSERVATION_COMPLETE":
         saved=result.get("saved") or {}
         require(saved.get("reopened_nonempty") is True
-                and saved.get("parameter_readback")==op["preparation"]["parameter_updates"]
+                and saved.get("parameter_readback")==op["preparation"].get("parameter_updates", {})
                 and any(ref["path"]==saved.get("result_path") and ref["sha256"]==saved.get("result_sha256")
                         for ref in result["artifacts"]),
                 "original reopened candidate artifact/parameter readback missing")

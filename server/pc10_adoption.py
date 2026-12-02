@@ -12,9 +12,10 @@ import json
 import os
 from pathlib import Path
 import socket
+import time
 
 from . import pc10_enrollment as enrollment
-from .pc10_native_policy import (canonical, durable, protected, read_ref, require,
+from .pc10_native_policy import (ElevationRequired, canonical, durable, protected, read_ref, require,
                                  sha_file, windows_admin)
 from .review_authority import content_digest
 
@@ -126,7 +127,18 @@ def materialize(request, decision_path, target):
 
 
 def plan(request, receipt=None, window=None):
-    result = enrollment.prepare_registration(request, receipt, window_path=window)
+    try:
+        result = enrollment.prepare_registration(request, receipt, window_path=window)
+    except ElevationRequired:
+        if receipt is not None or window is not None:
+            raise
+        from .pc10_preflight import inspect_draft, read_copy
+        draft, digest = read_copy(request)
+        result = inspect_draft(draft, now_ns=time.time_ns(),
+                               strict_runtime=True if os.getenv("PAPER2SIMU_REQUIRE_A04_GATE") == "1" else None)
+        result.update(request_sha256=digest, management_window_request=None,
+                      adoption_next="RESOLVE_ACTUAL_DEPENDENCIES")
+        return result
     remaining = [x for x in result["blockers"] if x["field"] not in
                  {"submission_window_expires_ns", "window_authorization"}]
     p = result["draft"]

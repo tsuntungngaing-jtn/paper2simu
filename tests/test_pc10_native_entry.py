@@ -168,10 +168,13 @@ class ControlledWorker:
         returned({"call_end_ns": time.time_ns(), "call_end_mono_ns": time.monotonic_ns()})
 
     def save_and_close(self, record):
-        Path(self.preparation["result_path"]).write_bytes(b"controlled result")
+        from server.pc10_native_policy import sha_file
+        target = Path(self.preparation["result_path"])
+        target.write_bytes(b"controlled result")
         self.job.code = 0
         self.job.exited.set()
-        return {"reopened_nonempty": True}
+        return {"reopened_nonempty": True, "result_path": str(target),
+                "result_sha256": sha_file(target), "parameter_readback": {}}
 
     def close(self):
         self.job.close()
@@ -259,6 +262,87 @@ class EntryIntegration(unittest.TestCase):
             self.assertEqual(self.entry.run_fixtures(self.policy), result)
             self.assertEqual(len(ControlledWorker.created), 2)
 
+    def independent_fixture_policy(self):
+        from server.pc10_native_policy import FIXTURE_SCHEMA, PRODUCTION_FIELDS
+        p = self.policy.data
+        for field in PRODUCTION_FIELDS:
+            p.pop(field)
+        p.update(schema=FIXTURE_SCHEMA, authorization_expires_ns=p["submission_window_expires_ns"])
+        return validate_policy(p)
+
+    def test_independent_fixture_fenced_replay_without_production_identity(self):
+        from unittest.mock import patch
+        p = self.independent_fixture_policy()
+        with patch.object(self.entry, "open_clock", side_effect=AssertionError("production clock")):
+            with self.assertRaises(PermissionError):
+                self.entry.run(self.policy)
+            first = self.entry.run_fixtures(self.policy)
+            self.assertEqual(first["status"], "FIXTURE_OBSERVATIONS_COMPLETE")
+            self.assertEqual(first["fixtures"][1]["stop"]["reason"], "SOLVE_BUDGET")
+            self.assertEqual(self.entry.run_fixtures(self.policy), first)
+            self.policy.sha = "f" * 64
+            with self.assertRaisesRegex(PermissionError, "different grant"):
+                self.entry.run_fixtures(self.policy)
+        self.assertEqual(len(ControlledWorker.created), 2)
+        with self.assertRaises(PermissionError):
+            validate_policy(dict(p, production_clock="unapproved"))
+
+    def test_independent_fixture_registration_scope(self):
+        from unittest.mock import patch
+        from server import pc10_enrollment as enrollment
+        from server.pc10_native_policy import fixture_grant_digest, sha_file
+        p = self.independent_fixture_policy()
+        record = self.root / "allocator.txt"
+        record.write_text("controlled offline allocator evidence")
+        references = [{"path": str(record), "sha256": sha_file(record)}]
+        binding = dict(allocation="INDEPENDENT_FIXTURES_ONLY", scope_sha256=fixture_grant_digest(p),
+                       resource_inventory=references, fencing_evidence=references, test_authority=references)
+        receipt = dict(disposition="EXCLUSIVE_ADMITTED", host=p["host"], resource_id=p["resource_id"],
+                       administrator_sid=self.policy.sid, roots=p["roots"], independent_fixture_binding=binding)
+        with patch.object(enrollment, "protected", side_effect=lambda path, sid: Path(path)):
+            enrollment.verify_fixture_binding(p, receipt, self.policy.sid)
+            for changed in (dict(receipt, current_admission={"status": "UNKNOWN"}),
+                            dict(receipt, independent_fixture_binding=dict(binding, fencing_evidence=[])),
+                            dict(receipt, roots=[])):
+                with self.assertRaises(PermissionError):
+                    enrollment.verify_fixture_binding(p, changed, self.policy.sid)
+            with self.assertRaises(PermissionError):
+                enrollment.verify_fixture_binding(dict(p, max_submissions=999), receipt, self.policy.sid)
+
+    def test_independent_fixture_register_and_read_back(self):
+        import socket
+        import sys
+        from unittest.mock import patch
+        from server import pc10_native_policy as native
+        from server import pc10_enrollment as enrollment
+        p = self.independent_fixture_policy()
+        p.update(administrator_sid=self.policy.sid, host=socket.gethostname(),
+                 worker_python=sys.executable, worker_python_sha256=native.sha_file(sys.executable),
+                 source_sha256=native.source_digest())
+        record = self.root / "offline-test-observation"
+        record.write_text("controlled allocation")
+        refs = [{"path": str(record), "sha256": native.sha_file(record)}]
+        receipt = self.root / "resource.json"
+        receipt.write_text(json.dumps(dict(
+            disposition="EXCLUSIVE_ADMITTED", resource_id=p["resource_id"], host=p["host"],
+            administrator_sid=self.policy.sid, roots=p["roots"], observations=refs,
+            independent_fixture_binding=dict(scope_sha256=native.fixture_grant_digest(p),
+                allocation="INDEPENDENT_FIXTURES_ONLY", resource_inventory=refs,
+                fencing_evidence=refs, test_authority=refs))))
+        p["resource_receipt"] = {"path": str(receipt), "sha256": native.sha_file(receipt)}
+        request = self.root / "request.json"
+        native.durable(request, p)
+        target = self.root / "registered.json"
+        with patch.object(native, "windows_admin", return_value=self.policy.identity), \
+             patch.object(enrollment, "protected", side_effect=lambda path, sid: Path(path)):
+            result = native.register_policy(request, target)
+            self.assertEqual(result["status"], "LOCAL_POLICY_REGISTERED")
+            self.assertEqual(native.LocalPolicy(target).data, p)
+            self.assertFalse(Path(p["coordination_db"]).exists())
+            self.assertFalse((self.root / "native-clock.sqlite").exists())
+            with self.assertRaises(PermissionError):
+                native.register_policy(request, target)
+
     def test_fixture_only_respects_original_domain_failure(self):
         from unittest.mock import patch
         with patch.object(self.entry, "open_domain", side_effect=PermissionError("unverified original domain")):
@@ -295,6 +379,19 @@ class EntryIntegration(unittest.TestCase):
         self.assertEqual(state["pending_operations"], [])
         self.assertTrue(result["production"]["resource_released"])
         self.assertEqual(len(ControlledWorker.created), 3)
+        # Replay a lost caller acknowledgment using the same persisted claim
+        # and clock. Files and recorded charges must remain unchanged.
+        from unittest.mock import patch
+        from server import pc10_research
+        with patch.object(pc10_research, "protected", side_effect=lambda path, sid: Path(path)):
+            replay = self.entry.run(self.policy)
+            self.assertEqual(replay, result)
+            self.assertEqual(len(ControlledWorker.created), 3)
+            target = Path(self.policy.data["production"]["preparation"]["result_path"])
+            target.write_bytes(b"changed")
+            with self.assertRaisesRegex(PermissionError, "artifact changed"):
+                self.entry.run(self.policy)
+            self.assertEqual(len(ControlledWorker.created), 3)
 
     def test_original_domain_cannot_be_reset_after_verified_binding(self):
         c, _ = self.entry.open_domain(self.policy)

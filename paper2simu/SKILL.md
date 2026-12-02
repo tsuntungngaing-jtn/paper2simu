@@ -4,13 +4,17 @@ description: Reproduce engineering papers, build reusable article knowledge pack
 license: MIT
 metadata:
   display_name: Paper2Simu
-  version: "0.6.6.dev0"
+  version: "0.6.6"
   compatibility: "COMSOL/Fluent native-first candidate + MCP fallback (separate installations)"
 ---
 
 # Paper2Simu — solver execution
 
 This is the canonical skill entrypoint. Root and ComsoFlent entries route here without additional acceptance policy. Preserve original attribution in NOTICE.md and LICENSE. This external agent harness is not an official solver product and does not install a Fluent connector.
+
+## Operation-scoped recovery
+
+Use adoption plan without receipts for ordinary resource planning. An unprivileged Windows process returns a diagnostic projection only. Protected evidence and registration retain the original authority checks. Independently commissioned normal/stop tests use the registered fixture-only policy and existing supervised worker. Their allocation, approved models, bounds, complete resource membership, original history, ownership and release proof are specific to that grant. Never recast a production job as a fixture. Reconcile a lost production acknowledgement against the original operation and accumulated clock.
 
 ## Route by deliverable
 

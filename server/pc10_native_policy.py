@@ -30,6 +30,19 @@ POLICY_FIELDS = {"schema", "host", "administrator_sid", "execution_profile", "ex
                  "clock_enrollment", "clock_contract", "fixtures", "production", "phase_review"}
 
 
+FIXTURE_SCHEMA = "pc10-independent-fixtures/1"
+PRODUCTION_FIELDS = {"production_clock", "clock_enrollment", "clock_contract", "production", "phase_review"}
+
+
+def fixture_only(policy):
+    return policy.get("schema") == FIXTURE_SCHEMA
+
+
+def fixture_grant_digest(p):
+    """Bind the exact test grant without a circular digest of the resource receipt."""
+    return content_digest({key: value for key, value in p.items() if key != "resource_receipt"})
+
+
 OPTIONAL_POLICY_FIELDS = {"research", "window_authorization"}
 
 
@@ -89,6 +102,10 @@ def canonical(path, exists=True):
     return p
 
 
+class ElevationRequired(PermissionError):
+    """The current process cannot perform protected local registration."""
+
+
 def windows_admin():
     require(os.name == "nt", "actual Windows administrator process required")
     import win32api, win32con, win32security
@@ -96,9 +113,9 @@ def windows_admin():
     token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
     try:
         sid = win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid, None)
-        require(win32security.CheckTokenMembership(None, sid)
-                and win32security.GetTokenInformation(token, win32security.TokenElevation),
-                "run the approved local entry from an elevated administrator process")
+        if not (win32security.CheckTokenMembership(None, sid)
+                and win32security.GetTokenInformation(token, win32security.TokenElevation)):
+            raise ElevationRequired("run the approved local entry from an elevated administrator process")
     finally:
         token.Close()
     return local_process_identity(os.getpid())
@@ -129,14 +146,18 @@ def protected(path, sid):
 
 
 def validate_policy(p):
-    require(isinstance(p, dict) and POLICY_FIELDS <= set(p) <= POLICY_FIELDS | OPTIONAL_POLICY_FIELDS
-            and p["schema"] == "pc10-native-policy/1",
+    require(isinstance(p, dict), "exact local task policy required")
+    standalone = fixture_only(p)
+    required = POLICY_FIELDS - PRODUCTION_FIELDS if standalone else POLICY_FIELDS
+    optional = set() if standalone else OPTIONAL_POLICY_FIELDS
+    require(required <= set(p) <= required | optional
+            and p["schema"] in {"pc10-native-policy/1", FIXTURE_SCHEMA},
             "exact local task policy required")
     require(p["execution_profile"] == BASELINE and p["execution_mode"] == MODE
             and p["strict_required"] is False and p["review_requirement"] == "ADVISORY"
             and p["human_hold"] is False and p["independent_veto"] is False,
             "this entry requires an explicitly approved advisory baseline; preserve strict or mandatory review")
-    require(p["enrollment"] in {"FIRST", "RESTORE"} and p["clock_enrollment"] in {"FIRST", "RESTORE"},
+    require(p["enrollment"] in {"FIRST", "RESTORE"} and (standalone or p["clock_enrollment"] in {"FIRST", "RESTORE"}),
             "explicit first enrollment or restore required")
     require(all(isinstance(p[k], str) and p[k].strip() for k in
         ("host", "administrator_sid", "resource_id", "executor_id", "endpoint_id")),
@@ -157,14 +178,15 @@ def validate_policy(p):
     require(digest(p["worker_python_sha256"]) and digest(p["source_sha256"]), "actual pinned worker and source required")
     require(isinstance(p["roots"], list) and p["roots"] and len(set(p["roots"])) == len(p["roots"])
             and p["output_root"] in p["roots"], "exact complete participating roots required")
-    cc = p["clock_contract"]
-    require(isinstance(cc, dict) and set(cc) == {"case_id", "budget_seconds", "contract_sha256", "history"}
-            and cc["budget_seconds"] == 14400 and digest(cc["contract_sha256"])
-            and isinstance(cc["history"], list), "original P044 cumulative native-time contract required")
+    if not standalone:
+        cc = p["clock_contract"]
+        require(isinstance(cc, dict) and set(cc) == {"case_id", "budget_seconds", "contract_sha256", "history"}
+                and cc["budget_seconds"] == 14400 and digest(cc["contract_sha256"])
+                and isinstance(cc["history"], list), "original P044 cumulative native-time contract required")
     require(isinstance(p["fixtures"], list) and len(p["fixtures"]) == 2
             and {f.get("mode") for f in p["fixtures"]} == {"normal", "stop"}, "exact normal and stop fixtures required")
-    ops = [*p["fixtures"], p["production"]]
-    require(len({o["operation_id"] for o in ops}) == 3 and len({o["run_id"] for o in ops}) == 3,
+    ops = p["fixtures"] if standalone else [*p["fixtures"], p["production"]]
+    require(len({o["operation_id"] for o in ops}) == len(ops) and len({o["run_id"] for o in ops}) == len(ops),
             "distinct immutable operation/run IDs required")
     for o in ops:
         require(set(o) == {"mode", "operation_id", "run_id", "case_id", "preparation", "cap_seconds", "stop_seconds"}
@@ -182,14 +204,20 @@ def validate_policy(p):
                     "shorter independent stop budget required")
         else:
             require(o["stop_seconds"] is None, "unexpected stop fixture duration")
-    prod = p["production"]
-    require(prod["mode"] == "production" and prod["case_id"] == cc["case_id"]
-            and all(f["case_id"].startswith("fixture:") and f["case_id"] != cc["case_id"]
-                    and f["preparation"]["mph_sha256"] != prod["preparation"]["mph_sha256"]
-                    and f["cap_seconds"] <= 1800 for f in p["fixtures"]),
-            "separate test cases/models/budgets; never charge P044 fixtures to a new clock")
-    require(len({o["preparation"]["result_path"] for o in ops}) == 3
-            and len({o["preparation"]["progress_path"] for o in ops}) == 3,
+    require(all(f["case_id"].startswith("fixture:") and f["cap_seconds"] <= 1800
+                for f in p["fixtures"]), "separate bounded fixture cases required")
+    if standalone:
+        require(type(p["authorization_expires_ns"]) is int
+                and p["authorization_expires_ns"] > 0,
+                "independent test authorization must expire")
+    else:
+        prod = p["production"]
+        require(prod["mode"] == "production" and prod["case_id"] == cc["case_id"]
+                and all(f["case_id"] != cc["case_id"]
+                        and f["preparation"]["mph_sha256"] != prod["preparation"]["mph_sha256"]
+                        for f in p["fixtures"]), "separate test cases/models/budgets required")
+    require(len({o["preparation"]["result_path"] for o in ops}) == len(ops)
+            and len({o["preparation"]["progress_path"] for o in ops}) == len(ops),
             "fresh distinct result and progress paths required")
     if "research" in p:
         from .pc10_research import planned_trials
@@ -227,8 +255,10 @@ class LocalPolicy:
         self.audit = protected(p["audit_dir"], self.sid)
         self.roots = [canonical(x) for x in p["roots"]]
         require(self.audit.is_dir(), "existing private evidence directory required")
-        for path in (self.path, self.audit, canonical(p["coordination_db"], False),
-                     canonical(p["production_clock"], False)):
+        private_paths = [self.path, self.audit, canonical(p["coordination_db"], False)]
+        if not fixture_only(p):
+            private_paths.append(canonical(p["production_clock"], False))
+        for path in private_paths:
             require(not any(path.is_relative_to(root) for root in self.roots),
                     "private host state must be outside all writable output roots")
             protected(path if path.is_dir() else path.parent, self.sid)
@@ -251,6 +281,9 @@ class LocalPolicy:
             # allow boolean or a search result into resource proof.
             path = protected(ref["path"], self.sid)
             require(digest(ref["sha256"]) and sha_file(path) == ref["sha256"], "resource observation drift")
+        if fixture_only(p):
+            from .pc10_enrollment import verify_fixture_binding
+            verify_fixture_binding(p, receipt, self.sid)
         self.receipt = receipt
         if p.get("window_authorization") is not None:
             from .pc10_enrollment import read_window

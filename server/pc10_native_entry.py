@@ -19,7 +19,7 @@ from .native_solve_accounting import NS
 from .persistent_native_clock import PersistentNativeClock
 from .pc10_comsol_host import OwnedComsolWorker
 from .pc10_native_policy import (LocalPolicy, canonical, durable, protected, read_ref,
-                                 require, sha_file, source_digest, windows_admin, register_policy)
+                                 require, sha_file, source_digest, windows_admin, register_policy, fixture_only, fixture_grant_digest)
 from .review_authority import content_digest
 
 
@@ -99,7 +99,7 @@ def scope_for(policy, op):
         operation_id=op["operation_id"], solver="comsol", route="comsol_java_mph", operation="solve",
         model_sha256=op["preparation"]["mph_sha256"], output_root=p["output_root"],
         actor_id=p["executor_id"], session_id=str(policy.identity["pid"]),
-        plan_sha256=p["clock_contract"]["contract_sha256"], expires_ns=expiry, endpoint_id=p["endpoint_id"])
+        plan_sha256=fixture_grant_digest(p) if fixture_only(p) else p["clock_contract"]["contract_sha256"], expires_ns=expiry, endpoint_id=p["endpoint_id"])
 
 
 def open_clock(policy, c):
@@ -129,6 +129,9 @@ def prior_fixture(policy, c, op):
     row = c.get(operation_id=op["operation_id"])
     if row is None:
         return None
+    if fixture_only(policy.data):
+        require(row["request"].get("policy_sha256") == policy.sha,
+                "retained fixture belongs to a different grant")
     path = policy.audit / ("run-" + content_digest(op["operation_id"])) / "summary.json"
     require(row["released"] and path.is_file(), "original fixture unresolved; reconcile, never relaunch")
     result = json.loads(protected(path, policy.sid).read_bytes())
@@ -205,6 +208,9 @@ def production_phase_review(policy, results, *, supplied_ref=None):
 def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_review=None,
             worker_factory=OwnedComsolWorker):
     p = policy.data
+    if fixture_only(p):
+        require(op in p["fixtures"] and op["mode"] in {"normal", "stop"},
+                "operation outside independently approved fixture scope")
     production = op["mode"] == "production"
     require(production == (clock is not None and contract is not None and phase_review is not None),
             "wrong independent clock domain or missing production phase review")
@@ -462,6 +468,7 @@ def attach_phase_review(policy, review_path):
     """Attach actual retained phase classification to the original policy.
     No native submission, new clock or synthesized review.
     """
+    require(not fixture_only(policy.data), "fixture grant cannot attach production review")
     policy.recheck()
     require(policy.data["phase_review"] is None,"original phase reference already set")
     path=protected(review_path,policy.sid)
@@ -507,6 +514,7 @@ def run_fixtures(policy):
 
 
 def run(policy):
+    require(not fixture_only(policy.data), "fixture grant cannot enter production")
     c, check = open_domain(policy)
     fixtures = _run_fixtures(policy, c, check)
     if fixtures["status"] != "FIXTURE_OBSERVATIONS_COMPLETE":
@@ -521,8 +529,14 @@ def run(policy):
         from .pc10_research import execute_research
         result = execute_research(policy,c,check,clock,contract,review,runner=run_one)
     else:
-        result = run_one(policy, c, check, policy.data["production"], clock=clock, contract=contract,
-                         phase_review=review)
+        from .pc10_research import consume_summary
+        operation = policy.data["production"]
+        retained = consume_summary(policy, c, clock, operation)
+        if retained is None:
+            result = run_one(policy, c, check, operation, clock=clock, contract=contract,
+                             phase_review=review)
+        else:
+            result, _ = retained
     return {"status": result["status"], "fixtures": results, "production": result}
 
 
@@ -635,6 +649,9 @@ def main():
             if args.policy is None:
                 parser.error("--policy required")
             policy = LocalPolicy(args.policy)
+            if fixture_only(policy.data):
+                require(args.command in {"check", "run-fixtures"},
+                        "independent grant permits only fixture checks and execution")
             if args.command == "progress":
                 from .pc10_progress import progress
                 result=progress(policy)
@@ -647,7 +664,9 @@ def main():
                               native_execution_authorized=False, operation_admission="NOT_EVALUATED")
                 if args.operation_id:
                     from .pc10_research import operation_ids
-                    require(args.operation_id in operation_ids(policy.data),
+                    ids = ({op["operation_id"] for op in policy.data["fixtures"]}
+                           if fixture_only(policy.data) else operation_ids(policy.data))
+                    require(args.operation_id in ids,
                             "unknown original policy operation")
                     with c.history_snapshot() as (roots, rows):
                         require(not any(not row["released"] for row in rows), "original resource is claimed")
