@@ -34,3 +34,6 @@ diagnostic accuracy, recovery success, repeated failure, native calls. Measure a
 
 ## Confirmed hybrid research behavior
 See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Use original incident evidence and advisory SRE R06/R13/R15/R17; compare known-good behavior, retain negative findings, avoid unchanged probes. Existing mandatory review and authority remain unchanged.
+
+## EA01/EA06/EA07 causal recovery
+Use [execution recovery](../../docs/execution-recovery-ea-v066.md). Distinguish transport, actual runtime, original session/claim, historical migration, authority and native numerical failures. Compare known-good and failing evidence, propose one falsifiable hypothesis/minimal reversible change, targeted original-failure regression and actual validation. Do not repeat unchanged probes, execute repairs or infer a terminal state. External missing evidence is not a code defect.
