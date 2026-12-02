@@ -155,6 +155,14 @@ def legacy_fields(record):
             "enrollment": "UNKNOWN", "native_execution_authorized": False}
 
 
+def _file_sha256(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
 def deployment_report(skill=None):
     """Inspect current interpreter and installed metadata without importing vendors."""
     packages = {}
@@ -176,7 +184,15 @@ def deployment_report(skill=None):
     if os.name == "nt" and (packages["pywin32"]["version"] is None
                            or not packages["pywin32"]["module_discoverable"]):
         missing.append("pywin32")
-    result = {"python": sys.executable, "python_version": sys.version.split()[0],
+    interpreter = Path(sys.executable).resolve(strict=True)
+    module = Path(__file__).resolve(strict=True)
+    entry = module.with_name("pc10_native_entry.py")
+    result = {"python": str(interpreter), "python_sha256": _file_sha256(interpreter),
+              "python_version": sys.version.split()[0], "prefix": sys.prefix,
+              "isolated_python": bool(sys.flags.isolated),
+              "diagnostic_module": {"path": str(module), "sha256": _file_sha256(module)},
+              "native_entry_on_disk": {"path": str(entry), "sha256": _file_sha256(entry)}
+                    if entry.is_file() else None,
               "platform": sys.platform, "packages": packages, "missing": missing,
               "status": "DEPENDENCIES_MISSING" if missing else "DISCOVERED_NOT_IMPORTED",
               "vendor_launch": "NOT_RUN", "administrator_authority": "UNVERIFIED",
@@ -196,6 +212,8 @@ def main():
     parser.add_argument("--contract-copy", type=Path)
     parser.add_argument("--legacy-record", type=Path, action="append", default=[])
     parser.add_argument("--skill", type=Path)
+    parser.add_argument("--require-discovery", action="store_true",
+                        help="exit 2 if required packages or native entry are missing; not a live gate")
     args = parser.parse_args()
     if args.contract_copy is not None and args.request is None:
         parser.error("--contract-copy requires --request")
@@ -220,6 +238,9 @@ def main():
             output["legacy"].append(dict(legacy_fields(record), sha256=sha))
         print(json.dumps(output, ensure_ascii=False, indent=2, allow_nan=False))
         # Successful diagnostics are not successful resource admission.
+        if args.require_discovery and (output["deployment"]["missing"]
+                                       or output["deployment"]["native_entry_on_disk"] is None):
+            parser.exit(2)
     except (ValueError, OSError, RuntimeError) as exc:
         parser.exit(1, json.dumps({"status": "DIAGNOSTIC_ERROR", "error": str(exc),
                                   "native_execution_authorized": False}) + "\n")

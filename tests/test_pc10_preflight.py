@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from server.pc10_preflight import inspect_draft, legacy_fields, read_copy, contract_report
+from server.pc10_preflight import inspect_draft, legacy_fields, read_copy, contract_report, _file_sha256
 
 
 def draft():
@@ -68,6 +68,13 @@ class ReadOnlyDiagnostic(unittest.TestCase):
         self.assertFalse(r["native_execution_authorized"])
         self.assertEqual(next(x for x in r["fields"] if x["field"] == "operation_id")["status"],
                          "NOT_OBSERVED")
+
+    def test_file_fingerprint_matches_bytes(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "candidate"
+            p.write_bytes(b"candidate bytes")
+            self.assertEqual(_file_sha256(p), hashlib.sha256(b"candidate bytes").hexdigest())
 
     def test_read_only_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:

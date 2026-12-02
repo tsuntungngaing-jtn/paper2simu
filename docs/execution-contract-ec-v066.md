@@ -63,7 +63,12 @@ there is actual approved evidence and a real consumer.
 Use scripts/install.ps1 -Python <base Python> -PC10CandidateDir <new absolute
 candidate directory> for a fresh isolated candidate venv; defaults unchanged.
 It installs the declared isolated extra through normal PEP517 build isolation,
-runs pip check and the unprivileged discovery, without starting MCP or solver.
+runs pip check and unprivileged discovery with --require-discovery (nonzero
+if required modules or entry are missing), without starting MCP or solver.
+The report hashes the running interpreter, diagnostic module and native
+entry bytes on disk; the optional Skill hash is the explicitly supplied file,
+not proof of active Skill loading. Discovery is not successful import or
+a live commercial connection.
 Requires available package sources/wheels and a writable new directory.
 Use exact checkout, record actual module/Skill hashes using existing identity
 readback and actual runtime deployment procedure. No production cutover.
@@ -72,6 +77,10 @@ readback and actual runtime deployment procedure. No production cutover.
 Targeted tests include sanitized 13-field incident, conflicting contract,
 unknown history and diagnostic immutability; controlled fixture-only execution
 uses original resource checks, reuses results and never opens production clock.
+A staged continuity regression verifies that an unresolved job, resource,
+clock or hard-stop observation keeps a solve blocked and that only all
+reported prerequisites allow a candidate; even then it is not authorization.
+A new veto re-blocks the operation.
 Extend existing Coordination.tla with weak fairness of Submit and Complete.
 Properties assert that a ready submit does not remain indefinitely enabled,
 and RUNNING eventually exits under fairness (or a competing transition).

@@ -15,7 +15,7 @@ if ($PC10CandidateDir) {
     if ($LASTEXITCODE -ne 0) { throw "Candidate dependency installation failed." }
     & $CandidatePython -m pip check
     if ($LASTEXITCODE -ne 0) { throw "Candidate dependency check failed." }
-    & $CandidatePython -I -m server.pc10_preflight --skill (Join-Path $RepoRoot "paper2simu\SKILL.md")
+    & $CandidatePython -I -m server.pc10_preflight --require-discovery --skill (Join-Path $RepoRoot "paper2simu\SKILL.md")
     if ($LASTEXITCODE -ne 0) { throw "Candidate diagnostic failed." }
     Write-Host "Candidate installed; no production cutover, elevation, license checkout or native solve."
     return
