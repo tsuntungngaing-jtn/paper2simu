@@ -37,3 +37,6 @@ See [approved requirements](../../docs/hybrid-autonomous-research-v066.md). Use 
 
 ## EA01/EA06/EA07 causal recovery
 Use [execution recovery](../../docs/execution-recovery-ea-v066.md). Distinguish transport, actual runtime, original session/claim, historical migration, authority and native numerical failures. Compare known-good and failing evidence, propose one falsifiable hypothesis/minimal reversible change, targeted original-failure regression and actual validation. Do not repeat unchanged probes, execute repairs or infer a terminal state. External missing evidence is not a code defect.
+
+## RAR native evidence and adoption
+Use [RAR](../../docs/comsol-resource-adoption-rar-v066.md) for repeated COMSOL enrollment blockers. Prefer actual vendor-native observations and original job evidence; the existing real resource administrator owns disposition and enrollment authority. Do not infer a grant from license status, manufacture historical identities, issue a decision as an Agent, or bypass the original guard. Reuse Fluent staged native diagnostics where applicable.

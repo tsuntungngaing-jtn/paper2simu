@@ -34,6 +34,10 @@ Do **not** activate those prompts merely by loading this skill for a non-reprodu
 
 Older references describe optional validation/RSI workflows and historical policies. Reading an API reference does not activate its old acceptance gates. Use validation interfaces only when requested by the task. See [interface and migration notes](../docs/execution-acceptance-separation.md).
 
+## RAR01–RAR06 COMSOL-native resource adoption (v0.6.6-dev)
+
+For persistent PC10 enrollment blockers load [native resource adoption](../docs/comsol-resource-adoption-rar-v066.md). Prefer installed official COMSOL FlexNet read-only status, original Batch artifacts and existing native provider/owned Worker; follow Fluent's proven historical staged launch, transcript and save/reopen discipline without changing Fluent. Use `server.comsol_native_observe` for explicit evidence, and `server.pc10_adoption` to materialize the existing resource receipt only from an actual protected administrator decision and original clock inventory, then plan the existing registration and real window. No inferred exclusivity, invented history, auto-renewal, separate state store or strict downgrade. Continue only admitted original native operations; fixture-only uses existing guards.
+
 ## EC01–EC06 execution contract and staged diagnostics (v0.6.6-dev)
 
 For repeated registration/identity blockers load [EC01–EC06](../docs/execution-contract-ec-v066.md). Use the non-elevated read-only `python -I -m server.pc10_preflight` diagnostic before requiring the existing elevated enrollment path. Compare original contract copies without treating scientific multi-agent collaboration as strict resource authority or changing any policy flags. Missing legacy keys remain unverified, never proof of first enrollment. The existing registered baseline entry supports `run-fixtures` with the same resource/history/window guards and no production solve or clock initialization. Use the isolated candidate installation option and existing verification gates; no new authority, scheduler, profile downgrade or production cutover. A diagnostic or controlled fixture result is not commercial or scientific PASS.
