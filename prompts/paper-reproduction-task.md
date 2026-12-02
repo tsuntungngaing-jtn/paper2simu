@@ -202,3 +202,7 @@
 
 ## 已确认自主科研合同（DP-01–05，Q31–40）
 读取 [实际集成规范](../docs/hybrid-autonomous-research-v066.md)。原授权内无人值守条件候选：主动补全论文缺失量，使用实际 workflow_propose_exploration / workflow_select_exploration，保留来源、范围、物理约束和证伪条件。不要把 AI 假设记为用户确认或论文事实。使用 workflow_calibration_fit / workflow_calibration_holdout，校准和验证分开，拒绝错误 PASS。A04 唯一写者、必要独立审核、原物理工况累计实际求解预算与原六项误差合同不变。局部故障继续其他获准工作，SRE 仅辅助查因。当前资源准入依据实际控制，原历史不改写；未知远端资源继续 HOLD。
+
+
+## E01–E08 有界科研实际执行
+遵循 [实际执行集成](../docs/autonomous-research-execution-v066.md)。在已授权的本机单写者条件科研范围内，由原 Controller 保存候选并用现有原生入口 `run`/`run-queue` 执行参数变体；A04 实际读回已存在的参数与冻结 QoI，原物理工况时钟不变。原提交回执丢失必须先读回原 claim、clock 和 summary。已结算预算耗尽或候选集完成后持久归档并自动推进原授权队列；未知计时/资源仍 HOLD。其他模型类别继续现有获准路径，不虚构现场通过。使用 identity 对比实际 Skill、解释器、源码和独立生产 MCP 读回。

@@ -297,3 +297,166 @@ class EntryIntegration(unittest.TestCase):
         self.assertEqual(result["status"], "FIXTURE_NOT_COMPLETE")
         self.assertEqual(result["fixtures"][-1]["status"], "BLOCKED_OR_FAILED")
         self.assertFalse(Path(self.policy.data["production_clock"]).exists())
+
+
+    def configure_research(self, policy=None, *, exhausted=False):
+        from server.pc10_native_policy import sha_file
+        from server.review_authority import content_digest
+        from unittest.mock import patch
+        import time
+        p=policy or self.policy
+        root=Path(p.data["audit_dir"])/"workflow-cases"
+        root.mkdir()
+        criteria=[{"id":"q%d"%i,"metric":"relative_error","reference":100,
+                   "tolerance":.15,"unit":"K"} for i in range(6)]
+        assignment={"quantity_id":"velocity","value":1.0,"unit":"m/s","origin":"assumption",
+                    "range":[.5,2.0],"basis":"controlled hypothesis","constraints":["positive"],
+                    "evidence_refs":["synthetic source"],"falsifier":"mass imbalance",
+                    "calibration_refs":[],"validation_refs":[]}
+        p.data["research"]={"controller_root":str(root),"case_spec":{
+            "current_task":"solve","exploration_policy":{"mode":"UNATTENDED_CONDITIONAL",
+                "authorization_ref":"controlled original contract","max_candidates":2},
+            "missing_information":[{"quantity_id":"velocity","description":"unknown velocity",
+                "kind":"paper_parameter","unit":"m/s","affects":["solve","claim_validation"]}],
+            "acceptance_spec":{"criteria":criteria}},
+            "seed_assignments":[[assignment]],"parameter_bindings":{"velocity":{"name":"u_in","unit":"m/s","range":[.5,2.0]}},
+            "qois":{q["id"]:{"expression":"T","unit":"K","dataset_tag":"dset1","solution_tag":"sol1","inner":1,"outer":1} for q in criteria},
+            "expand_endpoints":True}
+        if exhausted:
+            now=time.time_ns()
+            p.data["clock_contract"]["history"]=[{"case_id":p.data["clock_contract"]["case_id"],
+                 "operation_id":"historic-exact","native_run_id":"historic-run","interval_id":"1",
+                 "start_ns":now-14401*10**9,"end_ns":now-10**9,
+                 "start_evidence_sha256":"d"*64,"end_evidence_sha256":"e"*64}]
+        validate_policy(p.data)
+        first=self.entry.run(p)
+        self.assertEqual(first["status"],"PHASE_CONTRACT_UNVERIFIED")
+        evidence=Path(p.data["audit_dir"])/"test-phase.txt"
+        evidence.write_text("controlled synthetic observation")
+        review=Path(p.data["audit_dir"])/"test-review.json"
+        review.write_text(json.dumps({"method":"COMSOL_RUNALL_CALL","decision":"ORIGINAL_CONTRACT_PHASE_VERIFIED",
+            "contract_sha256":p.data["clock_contract"]["contract_sha256"],
+            "production_mph_sha256":p.data["production"]["preparation"]["mph_sha256"],
+            "source_sha256":p.data["source_sha256"],"worker_python_sha256":p.data["worker_python_sha256"],
+            "fixture_digests":[content_digest(r) for r in first["fixtures"]],
+            "vendor_build":"test-build","production_solver_tag":"sol1","reviewer":"synthetic only",
+            "research_sha256":content_digest(p.data["research"]),
+            "phase_observations":[{"path":str(evidence),"sha256":sha_file(evidence)}]}))
+        p.data["phase_review"]={"path":str(review),"sha256":sha_file(review)}
+        return p
+
+    def research_worker(self):
+        from server.pc10_native_policy import sha_file
+        class Worker(ControlledWorker):
+            def prepare_held(self, record):
+                res=super().prepare_held(record)
+                res["parameter_readback"]=self.preparation.get("parameter_updates",{})
+                return res
+            def save_and_close(self,record):
+                res=super().save_and_close(record)
+                if "parameter_updates" in self.preparation:
+                    result=self.preparation["result_path"]
+                    val=110 if self.preparation["parameter_updates"]["u_in"]=="1[m/s]" else 120
+                    res.update(result_path=result,result_sha256=sha_file(result),
+                        parameter_readback=self.preparation["parameter_updates"],
+                        qoi_observations={k:{"value":val,"unit":"K"} for k in self.preparation["qoi_readbacks"]})
+                return res
+        return Worker
+
+    def test_two_candidates_same_clock_lost_ack_and_restart(self):
+        from unittest.mock import patch
+        from server.orchestrator import ClosedLoopController
+        from server import pc10_research
+        p=self.configure_research()
+        Worker=self.research_worker()
+        hit=[]
+        def lost_ack(*args,**kwargs):
+            result=self.real_runner(*args,**kwargs,worker_factory=Worker)
+            if args[3]["mode"]=="production" and not hit:
+                hit.append(result["operation_id"])
+                raise ConnectionError("controlled lost completed native reply")
+            return result
+        with patch.object(pc10_research,"protected",side_effect=lambda p,sid:Path(p)), \
+             patch.object(self.entry,"run_one",side_effect=lost_ack):
+            with self.assertRaisesRegex(ConnectionError,"lost completed"):
+                self.entry.run(p)
+            partial=ClosedLoopController(p.data["research"]["controller_root"]).state("P044")
+            self.assertEqual(partial["budgets"]["solve_count"],0)
+            result=self.entry.run(p)
+            final=result["production"]
+            self.assertEqual(final["status"],"CANDIDATES_COMPLETED")
+            self.assertEqual(final["clock"]["budget_ns"],14400*10**9)
+            self.assertEqual(final["clock"]["unique_intervals"],2)
+            self.assertGreater(final["clock"]["verified_elapsed_ns"],0)
+            self.assertEqual(len(final["candidate_archive"]),2)
+            self.assertEqual(final["scientific_status"],"CONDITIONAL")
+            self.assertAlmostEqual(final["best_observed"]["J"],2/3)
+            self.assertTrue(final["handoff"])
+            count=len(ControlledWorker.created)
+            self.assertEqual(self.entry.run(p)["production"],final)
+            self.assertEqual(len(ControlledWorker.created),count)
+            reopened=ClosedLoopController(p.data["research"]["controller_root"]).state("P044")
+            self.assertEqual(reopened["budgets"]["solve_count"],2)
+            self.assertEqual(ControlledWorker.created.count(hit[0]),1)
+
+    def test_original_exhausted_clock_archives_and_does_not_submit(self):
+        from unittest.mock import patch
+        from server import pc10_research
+        p=self.configure_research(exhausted=True)
+        with patch.object(pc10_research,"protected",side_effect=lambda p,sid:Path(p)):
+            result=self.entry.run(p)
+        final=result["production"]
+        self.assertEqual(final["status"],"BUDGET_EXHAUSTED")
+        self.assertEqual(final["clock"]["remaining_settled_ns"],0)
+        self.assertEqual(final["clock"]["verified_elapsed_ns"],14400*10**9)
+        self.assertEqual(final["candidate_archive"],{})
+        self.assertTrue(final["handoff"])
+        self.assertEqual(len(ControlledWorker.created),2)
+
+    def test_scoped_candidate_outside_range_rejected(self):
+        from server.pc10_research import planned_trials
+        p=self.configure_research()
+        self.assertEqual(len(planned_trials(p.data)),2)
+        changed=copy.deepcopy(p.data)
+        changed["research"]["parameter_bindings"]["velocity"]["range"]=[.8,1.2]
+        with self.assertRaises(PermissionError):
+            validate_policy(changed)
+
+    def test_queue_handoff_uses_only_original_authorized_policies(self):
+        # Full commercial queue remains a site test. These are actual queue
+        # validation/dispatch calls with controlled policy/run readbacks.
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from server.pc10_native_policy import sha_file
+        p=self.configure_research()
+        q=copy.deepcopy(p.data)
+        q["clock_contract"]["case_id"]="P045"
+        q["production"]["case_id"]="P045"
+        q["production_clock"]=str(self.root/"next-clock.sqlite")
+        q["audit_dir"]=str(self.root/"next-audit")
+        for op in [*q["fixtures"],q["production"]]:
+            op["operation_id"]+=":next"
+            op["run_id"]+=":next"
+            for key in ("result_path","progress_path"):
+                path=Path(op["preparation"][key])
+                op["preparation"][key]=str(path.with_name("next-"+path.name))
+        policies=[]
+        for i,data in enumerate((p.data,q)):
+            path=self.root/("queue-policy%d.json"%i)
+            path.write_text(json.dumps(data))
+            policies.append(SimpleNamespace(path=path,data=data,sha=sha_file(path),recheck=lambda:None))
+        queue=self.root/"queue.json"
+        queue.write_text(json.dumps({"schema":"pc10-research-queue/1",
+            "policies":[{"path":str(x.path),"sha256":x.sha} for x in policies]}))
+        with patch.object(self.entry,"windows_admin",return_value={"sid":p.sid}), \
+             patch.object(self.entry,"LocalPolicy",side_effect=lambda path:next(x for x in policies if x.path==Path(path))), \
+             patch.object(self.entry,"run",side_effect=[{"production":{"handoff":True}},{"production":{"handoff":True}}]) as run:
+            result=self.entry.run_queue(queue)
+            self.assertEqual(result["status"],"QUEUE_COMPLETE")
+            self.assertEqual([x["case_id"] for x in result["cases"]],["P044","P045"])
+            self.assertEqual(run.call_count,2)
+        with patch.object(self.entry,"windows_admin",return_value={"sid":p.sid}), \
+             patch.object(self.entry,"LocalPolicy",side_effect=lambda path:next(x for x in policies if x.path==Path(path))), \
+             patch.object(self.entry,"run",return_value={"production":{"handoff":False}}) as run:
+            self.assertEqual(self.entry.run_queue(queue)["status"],"QUEUE_HOLD")
+            self.assertEqual(run.call_count,1)

@@ -68,6 +68,7 @@ class ClosedLoopController:
         case = self.store.get(case_id)
         case['pending_decisions'] = decisions
         case['spec'] = spec
+        case['initial_spec'] = copy.deepcopy(spec)
         case['evidence_records'] = self._evidence[case_id].all()
         self.store.save(case)
         if not self.admit(case_id, spec.get('current_task', 'solve'))['success']:
@@ -76,6 +77,14 @@ class ClosedLoopController:
                 return self.store.transition(case_id, 'WAITING_FOR_USER')
             return self.store.transition(case_id, 'EVIDENCE_INTAKE')
         return self.store.transition(case_id, 'EVIDENCE_INTAKE')
+
+    def resume(self, case_id: str, spec: dict) -> dict:
+        """Resume exactly the original contract; do not reinitialize the case."""
+        case = self.store.get(case_id)
+        original = case.get('initial_spec', case.get('spec'))
+        if original != spec:
+            raise ValueError('Original case contract differs; no replacement or budget reset')
+        return case
 
     def state(self, case_id: str) -> dict:
         return self.store.get(case_id)
@@ -289,6 +298,90 @@ class ClosedLoopController:
 
     def force_state(self, case_id: str, target: str) -> dict:
         return self.store.force_state(case_id, target)
+
+    def bind_native_candidate(self, case_id, candidate_id, operation_id, native_run_id, binding):
+        """Persist the selected trial on the existing case before native launch.
+
+        This records intent only; the protected resource host, not MCP input,
+        owns actual admission and consumption of original native receipts.
+        """
+        case = self.store.get(case_id)
+        bindings = dict(case.get('native_candidate_bindings') or {})
+        previous = bindings.get(operation_id)
+        if previous is not None:
+            if (previous['candidate_id'] != candidate_id or previous['native_run_id'] != native_run_id
+                    or previous['binding'] != binding
+                    or (native_run_id not in case['runs'] and
+                        (previous['model_revision'],previous['spec_revision'],case.get('active_exploration_candidate')) !=
+                        (case['model_revision'],case['spec_revision'],candidate_id))):
+                raise ValueError('Original native candidate identity changed')
+            return previous
+        if any(x['native_run_id'] == native_run_id or x['candidate_id'] == candidate_id for x in bindings.values()):
+            raise ValueError('Candidate/run already bound to another original operation')
+        if case.get('active_exploration_candidate') != candidate_id or not self.admit(case_id, 'solve')['success']:
+            raise ValueError('Selected conditional candidate not ready')
+        entry = dict(candidate_id=candidate_id, operation_id=operation_id, native_run_id=native_run_id,
+                     model_revision=case['model_revision'], spec_revision=case['spec_revision'],
+                     binding=copy.deepcopy(binding))
+        bindings[operation_id] = entry
+        case['native_candidate_bindings'] = bindings
+        self.store.save(case)
+        return entry
+
+    def consume_native_candidate(self, case_id, operation_id, result, summary_ref):
+        """Host-internal consumption of a read-back validated native summary.
+
+        The caller must verify the protected receipt, Coordinator claim and
+        original clock first. Not registered as a model-controlled MCP tool.
+        Exact repeated consumption is idempotent, including counter updates.
+        """
+        case = self.store.get(case_id)
+        entry = case['native_candidate_bindings'][operation_id]
+        run_id = entry['native_run_id']
+        if (result.get('operation_id') != operation_id or result.get('native_run_id') != run_id
+                or result.get('operation', {}).get('case_id') != case_id
+                or result.get('resource_id') != entry['binding']['resource_id']):
+            raise ValueError('Native result does not bind original physical case')
+        details = {'operation_id':operation_id, 'summary':copy.deepcopy(summary_ref),
+                   'job_id':result['job_id'], 'artifacts':copy.deepcopy(result['artifacts']),
+                   'clock':copy.deepcopy(result['case_clock']), 'saved':copy.deepcopy(result.get('saved')),
+                   'terminal':copy.deepcopy(result.get('terminal'))}
+        if run_id in case['runs']:
+            old = case['runs'][run_id]
+            if old.get('details') != details or old.get('exploration_candidate') != entry['candidate_id']:
+                raise ValueError('Conflicting original native summary')
+            return old
+        if (case['model_revision'],case['spec_revision'],case.get('active_exploration_candidate')) != (
+                entry['model_revision'],entry['spec_revision'],entry['candidate_id']):
+            raise ValueError('Reconcile native result before selecting another revision')
+        status = ('COMPLETED' if result.get('status') == 'OBSERVATION_COMPLETE' else 'FAIL')
+        # One atomic store update includes the result and its counter. A
+        # subsequent restart can evaluate/record the same retained run.
+        rec = dict(status=status, verified=False, native_receipt_consumed=True, run_id=run_id,
+                   details=details, exploration_candidate=entry['candidate_id'],
+                   model_revision=entry['model_revision'], spec_revision=entry['spec_revision'])
+        case.pop('acceptance_result',None)
+        case['runs'][run_id] = rec
+        case['current_run_id'] = run_id
+        case['budgets']['solve_count'] += 1
+        case['workflow_state'] = 'VALIDATION' if status == 'COMPLETED' else 'FAIL'
+        self.store.save(case)
+        return rec
+
+    def archive_native_candidate(self, case_id, operation_id, comparison):
+        case = self.store.get(case_id)
+        entry = case['native_candidate_bindings'][operation_id]
+        run = case['runs'][entry['native_run_id']]
+        archive = dict(case.get('native_candidate_archive') or {})
+        record = dict(binding=entry, run=run, comparison=copy.deepcopy(comparison))
+        if operation_id in archive:
+            if archive[operation_id] != record:
+                raise ValueError('Original candidate archive differs')
+            return archive[operation_id]
+        archive[operation_id] = record
+        case['native_candidate_archive'] = archive
+        self.store.save(case)
+        return record
 
     def record_execution(self, case_id: str, run_id: str, status: str, details: dict | None = None) -> dict:
         case = self.store.get(case_id)

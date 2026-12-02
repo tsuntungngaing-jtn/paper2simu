@@ -109,3 +109,19 @@ class Calibration(TestCase):
                 partition={"data_ids":["b"]},holdout_run_id="holdout-run",
                 score={"T":{"status":"PASS"}},evidence_paths=["fixture-evidence"])
             self.assertEqual(c.evaluate_acceptance("p","holdout-run",1,1,{"T":{"value":100,"unit":"K"}})["status"],"PASS")
+
+
+class OriginalResume(TestCase):
+    def test_exact_resume_and_contract_conflict(self):
+        with TemporaryDirectory() as d:
+            c=ClosedLoopController(d)
+            s=spec()
+            c.start("p",s)
+            c.record_execution("p","r","FAIL")
+            reopened=ClosedLoopController(d)
+            self.assertEqual(reopened.resume("p",s)["budgets"]["solve_count"],1)
+            altered=spec()
+            altered["acceptance_spec"]["criteria"][0]["tolerance"]=.2
+            with self.assertRaisesRegex(ValueError,"contract differs"):
+                reopened.resume("p",altered)
+            self.assertEqual(reopened.state("p")["budgets"]["solve_count"],1)

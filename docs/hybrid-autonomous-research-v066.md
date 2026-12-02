@@ -170,3 +170,7 @@ normal native save/reopen, real owned stop, exact native phase measurement,
 P044 std1 and full cross-case end-to-end autonomy remain NOT_RUN here.
 Do not report production readiness from unit tests. Production MCP must
 be checked separately from the installed Skill and candidate package.
+
+
+## E01–E08 integration
+See [direct bounded parameter execution](autonomous-research-execution-v066.md). The previous statement that candidate execution is only a host/skill obligation is now superseded **for the explicit local advisory parameter-research route only**. The original runner, clock, Controller and calibration restrictions are consumed in code; commercial execution and cross-case field acceptance remain NOT_RUN. General geometry/Fluent/strict dispatch is not claimed by this direct COMSOL lane.

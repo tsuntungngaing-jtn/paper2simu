@@ -42,7 +42,31 @@ def source_digest():
     h = hashlib.sha256()
     for p in sorted(Path(__file__).resolve().parent.glob("*.py")):
         h.update(p.name.encode() + b"\0" + p.read_bytes() + b"\0")
+    # The actual loaded candidate planner is part of the native scope.
+    # Fingerprint the imported module bytes, not a neighboring checkout.
+    from uncertainty import sensitivity, parameter_belief
+    for module in (sensitivity,parameter_belief):
+        h.update(module.__name__.encode()+b"\0"+Path(module.__file__).read_bytes()+b"\0")
     return h.hexdigest()
+
+
+def deployment_identity():
+    import importlib.metadata
+    from uncertainty import sensitivity,parameter_belief
+    from . import pc10_research,orchestrator
+    modules={}
+    for m in (pc10_research,orchestrator,sensitivity,parameter_belief):
+        path=Path(m.__file__).resolve(strict=True)
+        modules[m.__name__]={"path":str(path),"sha256":sha_file(path)}
+    python=Path(sys.executable).resolve(strict=True)
+    try:
+        dist=importlib.metadata.distribution("paper2simu")
+        package={"version":dist.version,"location":str(dist.locate_file(""))}
+    except importlib.metadata.PackageNotFoundError:
+        package={"version":"NOT_INSTALLED_METADATA","location":None}
+    return {"python":str(python),"python_sha256":sha_file(python),
+            "source_sha256":source_digest(),"loaded_modules":modules,"distribution":package,
+            "production_mcp_registration":"NOT_OBSERVED"}
 
 
 def require(ok, message):
@@ -102,7 +126,8 @@ def protected(path, sid):
 
 
 def validate_policy(p):
-    require(isinstance(p, dict) and set(p) == POLICY_FIELDS and p["schema"] == "pc10-native-policy/1",
+    require(isinstance(p, dict) and set(p) in (POLICY_FIELDS, POLICY_FIELDS | {"research"})
+            and p["schema"] == "pc10-native-policy/1",
             "exact local task policy required")
     require(p["execution_profile"] == BASELINE and p["execution_mode"] == MODE
             and p["strict_required"] is False and p["review_requirement"] == "ADVISORY"
@@ -163,6 +188,15 @@ def validate_policy(p):
     require(len({o["preparation"]["result_path"] for o in ops}) == 3
             and len({o["preparation"]["progress_path"] for o in ops}) == 3,
             "fresh distinct result and progress paths required")
+    if "research" in p:
+        from .pc10_research import planned_trials
+        require(isinstance(p["research"],dict), "explicit research scope required")
+        trials = planned_trials(p)
+        generated = [x["operation"] for x in trials]
+        require(len({o["operation_id"] for o in ops+generated}) == len(ops+generated)
+                and len({o["run_id"] for o in ops+generated}) == len(ops+generated)
+                and all(len({o["preparation"][k] for o in ops+generated}) == len(ops+generated)
+                        for k in ("result_path","progress_path")), "candidate identities and output paths must be unique")
     return p
 
 
@@ -215,6 +249,10 @@ class LocalPolicy:
             path = protected(ref["path"], self.sid)
             require(digest(ref["sha256"]) and sha_file(path) == ref["sha256"], "resource observation drift")
         self.receipt = receipt
+        if "research" in p:
+            root = protected(p["research"]["controller_root"], self.sid)
+            require(root.is_dir() and not any(root.is_relative_to(r) for r in self.roots),
+                    "existing private single-writer case directory outside native output roots required")
         self.recheck()
 
     def recheck(self):

@@ -62,7 +62,8 @@ def _controls(policy, operation_id, *, idle, observer):
         and scope["host"].casefold() == p["host"].casefold()
         and set(scope["roots"]) == set(p["roots"]), "current scope differs from original resource")
     ops = scope["operation_ids"]
-    actual_ops = {x["operation_id"] for x in [*p["fixtures"], p["production"]]}
+    from .pc10_research import operation_ids
+    actual_ops = operation_ids(p)
     require(isinstance(ops, list) and len(set(ops)) == len(ops) and set(ops) <= actual_ops
             and operation_id in ops, "operation not covered by actual administrator disposition")
     require(scope["license_type"] in {"CPU_LOCKED", "NAMED_SINGLE_USER", "FLOATING_NETWORK", "OTHER"},
@@ -154,8 +155,15 @@ def current_records(policy, roots, operation_id, *, observer=observe_local, idle
                 and isinstance(origin["case_id"], str) and origin["case_id"].strip()
                 and origin["case_id"] != policy.data["clock_contract"]["case_id"],
                 "original local execution/other case not proven; remote and current case stay blocked")
-        for key in ("job_id", "operation_id", "model_name", "study_name", "submitted_at"):
+        for key in ("job_id", "model_name", "study_name", "submitted_at"):
             require(key in row and row[key] == origin[key], "original execution identity mismatch: " + key)
+        if "operation_id" in row:
+            require(isinstance(row["operation_id"], str) and row["operation_id"]
+                    and origin["operation_id"] == row["operation_id"],
+                    "original operation identity mismatch")
+        else:
+            require(origin["operation_id"] is None,
+                    "legacy manifest has no original operation ID; do not invent one")
         for key in ("case_id", "host_id", "resource_id", "execution_site"):
             if key in row:
                 require(row[key] == origin[key], "original execution scope conflict")

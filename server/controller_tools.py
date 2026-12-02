@@ -18,6 +18,11 @@ def register_controller_tools(mcp, runtime):
         return controller.start(case_id, spec)
 
     @mcp.tool()
+    async def workflow_resume(case_id: str, spec: dict) -> dict:
+        """Resume the original exact scientific contract without resetting counters."""
+        return controller.resume(case_id, spec)
+
+    @mcp.tool()
     async def workflow_status(case_id: str) -> dict:
         """Read persisted controller state. Reviewer-safe."""
         return controller.state(case_id)

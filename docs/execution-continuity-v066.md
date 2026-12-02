@@ -163,3 +163,7 @@ The success target of a production reproduction is the actual native model and a
 
 ## Native phase route follow-up
 See [native last-mile](native-last-mile-v066.md). If the original archived route had no Coordinator, do not presume a lost ledger; obtain scoped first enrollment with original history/ownership and budget. Candidate phase/stop modules do not prove a running worker. Use existing verified MPH directly and verify only actual route prerequisites.
+
+
+## E01–E08 direct execution lane
+[The approved local advisory parameter-research lane](autonomous-research-execution-v066.md) now consumes the original case Controller and native runner/clock; exact retained native completion is replayable and original settled case archives enable automatic next-policy handoff. No unknown remote or unfinished clock release, no strict fallback, no extra physical-case budget. This is not proof of site readiness.

@@ -95,3 +95,27 @@ class CurrentScope(TestCase):
         self.scope["records"][0]["origin"]=self.ref(self.origin)
         with self.assertRaises(PermissionError):
             self.verify()
+
+    def test_legacy_no_original_operation_is_not_invented(self):
+        del self.original["operation_id"]
+        self.path.write_text(json.dumps(self.original))
+        origin=json.loads(self.origin.read_bytes())
+        origin["operation_id"]=None
+        self.origin.write_text(json.dumps(origin))
+        self.scope["records"][0]={"manifest":self.ref(self.path),"origin":self.ref(self.origin)}
+        raw=self.path.read_bytes()
+        records=self.verify()
+        self.assertIsNone(records[self.path]["operation_id"])
+        check_history([self.out],[],"new-op",current_records=records)
+        self.assertEqual(self.path.read_bytes(),raw)
+        origin["operation_id"]="fabricated"
+        self.origin.write_text(json.dumps(origin))
+        self.scope["records"][0]["origin"]=self.ref(self.origin)
+        with self.assertRaises(PermissionError):
+            self.verify()
+        origin["operation_id"]=None
+        origin["execution_site"]="REMOTE_UNKNOWN"
+        self.origin.write_text(json.dumps(origin))
+        self.scope["records"][0]["origin"]=self.ref(self.origin)
+        with self.assertRaises(PermissionError):
+            self.verify()

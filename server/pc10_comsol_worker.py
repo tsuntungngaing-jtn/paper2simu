@@ -57,7 +57,7 @@ def reply(pipe, action, ok=True, **fields):
 def prepare(req):
     import mph
     from .windows_job import lock_input
-    if set(req) != PREPARE:
+    if set(req) not in (PREPARE, PREPARE | {"parameter_updates", "qoi_readbacks"}):
         raise ValueError("exact prepare request required")
     if (not isinstance(req["version"], str)
             or not re.fullmatch(r"[0-9]+\.[0-9]+", req["version"])
@@ -80,18 +80,59 @@ def prepare(req):
     client.java.showProgress(str(progress))
     with lock_input(adapter.source):
         adapter.prepare_held()
+    adapter.parameter_readback = {}
+    adapter.qoi_readbacks = req.get("qoi_readbacks",{})
+    updates = req.get("parameter_updates",{})
+    if updates:
+        group = adapter.model.java.param()
+        names = {str(x) for x in group.varnames()}
+        for name,expression in updates.items():
+            if name not in names or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,127}",name):
+                raise ValueError("candidate must bind existing native parameter")
+            if not isinstance(expression,str) or not re.fullmatch(r"[-+0-9.eE]+(?:\[[A-Za-z0-9_*/^(). -]+\])?",expression):
+                raise ValueError("bounded numeric parameter expression required")
+            group.set(name,expression)
+            adapter.parameter_readback[name] = str(group.get(name))
+        if adapter.parameter_readback != updates:
+            raise RuntimeError("native candidate parameter readback differs")
     return adapter
 
 
 def save_reopen(adapter):
     from .windows_job import lock_input
     adapter.save_and_close()
+    observations = {}
+    readback_error = None
     with lock_input(adapter.target):
         model = adapter.client.load(str(adapter.target))
         try:
             tags = list(model.java.study(adapter.study_tag).getSolverSequences("SolverSequence"))
             if len(tags) != 1 or model.java.sol(str(tags[0])).isEmpty():
                 raise RuntimeError("reopened study lacks a nonempty solution")
+            expected = getattr(adapter,"parameter_readback",{})
+            if expected and any(str(model.java.param().get(k)) != v for k,v in expected.items()):
+                raise RuntimeError("reopened candidate parameter readback differs")
+            if getattr(adapter,"qoi_readbacks",{}):
+                import math
+                import numpy as np
+                from .comsol_native_provider import _one
+                try:
+                    for qid,q in adapter.qoi_readbacks.items():
+                        dataset = _one(model/"datasets",q["dataset_tag"])
+                        solution = _one(model/"solutions",q["solution_tag"])
+                        props = dataset.properties()
+                        key = "solution" if "solution" in props else "data" if "data" in props else None
+                        if key is None or dataset.property(key) != q["solution_tag"] or solution.java.isEmpty():
+                            raise ValueError("QoI dataset does not bind requested nonempty solution")
+                        if str(tags[0]) != q["solution_tag"]:
+                            raise ValueError("QoI does not bind solved study")
+                        value = np.asarray(model.evaluate(q["expression"],unit=q["unit"],dataset=dataset,
+                            inner=[q["inner"]],outer=q["outer"]))
+                        if value.size != 1 or value.dtype.kind not in "fiu" or not math.isfinite(float(value.item())):
+                            raise ValueError("expected finite real scalar")
+                        observations[qid] = {"value":float(value.item()),"unit":q["unit"]}
+                except Exception as exc:
+                    readback_error = str(exc)[:4096]
         finally:
             adapter.client.remove(model)
         with adapter.target.open("rb") as f:
@@ -100,7 +141,9 @@ def save_reopen(adapter):
                 h.update(block)
             sha = h.hexdigest()
     return {"result_path": str(adapter.target), "result_sha256": sha,
-            "solver_tag": str(tags[0]), "reopened_nonempty": True}
+            "solver_tag": str(tags[0]), "reopened_nonempty": True,
+            "parameter_readback": getattr(adapter,"parameter_readback",{}),
+            "qoi_observations": observations, "qoi_readback_error": readback_error}
 
 
 def serve(pipe, prepare_model=prepare, save_model=save_reopen):
@@ -122,7 +165,8 @@ def serve(pipe, prepare_model=prepare, save_model=save_reopen):
                 adapter = prepare_model(req)
                 reply(pipe, action, held=True, comsol_version=adapter.client.version,
                       vendor_build=str(adapter.client.java.getComsolVersion()),
-                      solver_tag=str(adapter.sequence.tag()))
+                      solver_tag=str(adapter.sequence.tag()),
+                      parameter_readback=getattr(adapter,"parameter_readback",{}) if isinstance(getattr(adapter,"parameter_readback",None),dict) else {})
                 expected = "solve"
             elif action == "solve":
                 if set(req) != {"action", "nonce"} or not isinstance(req["nonce"], str) or not re.fullmatch(r"[0-9a-f]{32}", req["nonce"]):

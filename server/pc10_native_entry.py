@@ -162,6 +162,9 @@ def production_phase_review(policy, results):
         return None
     review = read_ref(ref, policy.sid)
     expected = [content_digest(r) for r in results]
+    if "research" in policy.data:
+        require(review.get("research_sha256") == content_digest(policy.data["research"]),
+                "actual phase review must cover approved bounded parameter research scope")
     require(review.get("method") == "COMSOL_RUNALL_CALL"
             and review.get("decision") == "ORIGINAL_CONTRACT_PHASE_VERIFIED"
             and review.get("contract_sha256") == policy.data["clock_contract"]["contract_sha256"]
@@ -188,6 +191,12 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
     require(production == (clock is not None and contract is not None and phase_review is not None),
             "wrong independent clock domain or missing production phase review")
     if production:
+        if "research" in p:
+            from .pc10_research import planned_trials
+            require(any(t["operation"] == op for t in planned_trials(p)),
+                    "operation outside original approved candidate scope")
+        else:
+            require(op == p["production"], "operation outside original approved production scope")
         state = clock.status()
         require(state["can_reserve"] and state["remaining_settled_ns"] > 0, "original native clock not admissible")
         remaining = state["remaining_settled_ns"]
@@ -314,6 +323,9 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
                 "actual worker source/interpreter differs before native preparation")
         c.transition(row["job_id"], row["owner"], "running", details={"worker": identity})
         prepared = worker.prepare_held(record)
+        if "parameter_updates" in prep:
+            require(prepared.get("parameter_readback") == prep["parameter_updates"],
+                    "native candidate parameters not actually read back")
         if production:
             require(prepared.get("vendor_build") == phase_review["vendor_build"]
                     and prepared.get("solver_tag") == phase_review["production_solver_tag"]
@@ -441,22 +453,98 @@ def run(policy):
         return {"status": "PHASE_CONTRACT_UNVERIFIED", "fixtures": results, "production": "NOT_RUN",
                 "next_action": "Review retained actual vendor phase/stop observations against original contract; no inferred VERIFIED."}
     clock, contract = open_clock(policy, c)
-    result = run_one(policy, c, check, policy.data["production"], clock=clock, contract=contract,
-                     phase_review=review)
+    if "research" in policy.data:
+        from .pc10_research import execute_research
+        result = execute_research(policy,c,check,clock,contract,review,runner=run_one)
+    else:
+        result = run_one(policy, c, check, policy.data["production"], clock=clock, contract=contract,
+                         phase_review=review)
     return {"status": result["status"], "fixtures": results, "production": result}
+
+
+def run_queue(path):
+    """Consume an actual administrator-approved ordered set of original policies.
+
+    Every distinct case has its original clock. A final archived case is
+    replayed from retained evidence; unresolved native work stops this domain.
+    """
+    sid=windows_admin()["sid"]
+    queue_path=protected(path,sid)
+    raw=queue_path.read_bytes()
+    queue=json.loads(raw)
+    require(isinstance(queue,dict) and set(queue)=={"schema","policies"}
+            and queue["schema"]=="pc10-research-queue/1"
+            and isinstance(queue["policies"],list) and queue["policies"],
+            "exact protected queue of existing policies required")
+    policies=[]
+    for ref in queue["policies"]:
+        read_ref(ref,sid)
+        p=LocalPolicy(ref["path"])
+        require(p.sha==ref["sha256"] and "research" in p.data,
+                "exact original research policy required")
+        policies.append(p)
+    original=policies[0].data
+    keys=("host","administrator_sid","resource_id","coordination_db","roots",
+          "historical_submission_count","counted_job_ids","max_submissions",
+          "submission_window_expires_ns","executor_id","endpoint_id",
+          "worker_python","worker_python_sha256","source_sha256")
+    require(all(all(p.data[k]==original[k] for k in keys) for p in policies),
+            "queue cannot change resource, submission contract or executor")
+    require(len({p.data["clock_contract"]["case_id"] for p in policies})==len(policies)
+            and len({p.data["production_clock"] for p in policies})==len(policies)
+            and len({p.data["audit_dir"] for p in policies})==len(policies),
+            "one original clock/audit domain for each distinct physical case")
+    from .pc10_research import operation_ids, planned_trials
+    ops=set()
+    paths=set()
+    for p in policies:
+        ids=operation_ids(p.data)
+        require(not ops.intersection(ids),"duplicate operation across physical cases")
+        ops.update(ids)
+        for op in [*p.data["fixtures"],p.data["production"],*[t["operation"] for t in planned_trials(p.data)]]:
+            for key in ("result_path","progress_path"):
+                output=op["preparation"][key]
+                require(output not in paths,"duplicate output across physical cases")
+                paths.add(output)
+    reports=[]
+    for p in policies:
+        require(protected(queue_path,sid).read_bytes()==raw,"approved queue changed")
+        p.recheck()
+        result=run(p)
+        reports.append({"case_id":p.data["clock_contract"]["case_id"],"result":result})
+        if not isinstance(result.get("production"),dict) or result["production"].get("handoff") is not True:
+            return {"status":"QUEUE_HOLD","cases":reports,"next_case":None,
+                    "reason":"original case/resource not safely settled; no overlapping next submission"}
+    return {"status":"QUEUE_COMPLETE","cases":reports}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "register", "check", "run"])
+    parser.add_argument("command", choices=["identity", "register", "check", "run", "run-queue"])
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--request", type=Path)
+    parser.add_argument("--queue",type=Path,help="protected ordered queue of already approved policies")
+    parser.add_argument("--skill",type=Path,help="readback exact installed Skill file identity")
     parser.add_argument("--operation-id", help="read-only diagnostic for one exact policy operation")
     parser.add_argument("--approve", action="store_true", help="explicit local administrator approval of exact request")
     args = parser.parse_args()
     try:
         if args.command == "identity":
-            result = dict(host=windows_admin(), source_sha256=source_digest())
+            from .pc10_native_policy import deployment_identity
+            result = dict(host=windows_admin(), **deployment_identity())
+            if args.skill is not None:
+                path=canonical(args.skill)
+                require(path.is_file(),"exact installed Skill file required")
+                result["skill"]={"path":str(path),"sha256":sha_file(path)}
+            if args.policy is not None:
+                policy=LocalPolicy(args.policy)
+                result["policy"]={"path":str(policy.path),"sha256":policy.sha,
+                                  "resource_id":policy.data["resource_id"],
+                                  "native_execution_authorized":False}
+        elif args.command == "run-queue":
+            if args.queue is None:
+                parser.error("run-queue requires --queue")
+            result=run_queue(args.queue)
         elif args.command == "register":
             if args.policy is None or args.request is None or not args.approve:
                 parser.error("register requires --request, --policy and --approve")
@@ -471,7 +559,8 @@ def main():
                               active=[x for x in c.inspect() if not x["released"]],
                               native_execution_authorized=False, operation_admission="NOT_EVALUATED")
                 if args.operation_id:
-                    require(args.operation_id in {o["operation_id"] for o in [*policy.data["fixtures"], policy.data["production"]]},
+                    from .pc10_research import operation_ids
+                    require(args.operation_id in operation_ids(policy.data),
                             "unknown original policy operation")
                     with c.history_snapshot() as (roots, rows):
                         require(not any(not row["released"] for row in rows), "original resource is claimed")

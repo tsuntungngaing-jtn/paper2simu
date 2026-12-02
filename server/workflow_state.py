@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +51,9 @@ class WorkflowStore:
         self._load_all()
 
     def _path(self, case_id: str) -> Path:
+        if (not isinstance(case_id, str) or not case_id or case_id in ('.', '..')
+                or Path(case_id).name != case_id or '/' in case_id or '\\' in case_id):
+            raise INVALID('Invalid case identity')
         return self.root / f'{case_id}.json'
 
     def _load_all(self):
@@ -57,9 +62,23 @@ class WorkflowStore:
             self._cases[data['case_id']] = data
 
     def _write(self, case: dict):
-        self._path(case['case_id']).write_text(json.dumps(case, indent=2, sort_keys=True), encoding='utf-8')
+        # The existing single-writer case store remains canonical. Publish
+        # complete durable snapshots, not truncated JSON on interruption.
+        target = self._path(case['case_id'])
+        fd, name = tempfile.mkstemp(prefix='.case-', suffix='.tmp', dir=self.root)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                json.dump(case, stream, indent=2, sort_keys=True, allow_nan=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(name, target)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
 
     def create(self, case_id: str, **extra) -> dict:
+        if case_id in self._cases or self._path(case_id).exists():
+            raise INVALID('Original case exists; resume without resetting budgets')
         case = {
             'case_id': case_id, 'workflow_state': 'NEW', 'evidence_revision': 1,
             'spec_revision': 1, 'model_revision': 1, 'current_model_identity': None,
