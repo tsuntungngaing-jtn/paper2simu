@@ -34,6 +34,10 @@ Do **not** activate those prompts merely by loading this skill for a non-reprodu
 
 Older references describe optional validation/RSI workflows and historical policies. Reading an API reference does not activate its old acceptance gates. Use validation interfaces only when requested by the task. See [interface and migration notes](../docs/execution-acceptance-separation.md).
 
+## COMSOL native-first contingency plan (v0.6.6-dev)
+
+Load [native-first backup and recovery plan](../docs/comsol-native-backup-plan-v066.md) when an actual COMSOL execution/recovery dependency fails. Plan A native remains first; B existing configured MCP is operation-compatible fallback only; C Terraform-inspired adoption uses existing RAR receipts; D Crossplane-inspired observe-only reconciles unknown jobs/ownership; E HTCondor is a dormant, separately approved compatibility study, not implemented or installed. Select by evidenced failure, not serial retry. Common resource/clock/strict review/authorization guards, original identity and budgets remain binding; no fallback from an unresolved running job. Continue independent authorized work and return to native only after actual safe route reconciliation. No Fluent changes.
+
 ## RAR01–RAR06 COMSOL-native resource adoption (v0.6.6-dev)
 
 For persistent PC10 enrollment blockers load [native resource adoption](../docs/comsol-resource-adoption-rar-v066.md). Prefer installed official COMSOL FlexNet read-only status, original Batch artifacts and existing native provider/owned Worker; follow Fluent's proven historical staged launch, transcript and save/reopen discipline without changing Fluent. Use `server.comsol_native_observe` for explicit evidence, and `server.pc10_adoption` to materialize the existing resource receipt only from an actual protected administrator decision and original clock inventory, then plan the existing registration and real window. No inferred exclusivity, invented history, auto-renewal, separate state store or strict downgrade. Continue only admitted original native operations; fixture-only uses existing guards.

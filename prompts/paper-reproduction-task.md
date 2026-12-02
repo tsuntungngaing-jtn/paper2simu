@@ -226,3 +226,7 @@
 ## RAR01–RAR06：COMSOL 原生资源接管
 
 按 [RAR 专项](../docs/comsol-resource-adoption-rar-v066.md) 优先采集已安装官方 FlexNet、原始 Batch 日志/状态/恢复及模型证据，参考 Fluent 历史成功路径的分阶段核验。复用现有真实历史、原合同和资源管理决定，使用 pc10_adoption 生成既有格式资源回执、取得实际窗口并通过原有登记。无证据不补值，真实 FIRST 才分配新基础设施身份；不自动重置时钟或降低权限。独立测试与正式科研区分，所有原资源准入及科学验收不变。
+
+## COMSOL 原生优先备用方案
+
+读取 [Native-first Backup Plan](../docs/comsol-native-backup-plan-v066.md)。A 原生优先；B 现有 COMSOL MCP 仅在具体接口失效且真实同范围能力可用时备用；C 采用既有 RAR 接管，D 对未决状态只读核对；E HTCondor 仅作为另行批准的隔离研究，不自动安装或调度。按实际故障选择，不轮流盲试；原资源、原作业身份、原时钟及必需审查不变。已运行或状态未知不得切换重提。保留原有 Fluent 路线。

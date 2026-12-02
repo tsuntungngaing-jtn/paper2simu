@@ -119,3 +119,6 @@ administrator decision, native artifact identity/phase, receipt issuance,
 registration, fixture and production require PC10 evidence. Neither code nor
 CI resolves the 13 fields without the actual site inputs. Do not count a
 materialized receipt or prepared draft as native compute or scientific PASS.
+
+## Contingency follow-up
+Use [COMSOL native-first backup and recovery plan](comsol-native-backup-plan-v066.md) for fault-specific A–E routing. Existing native interfaces remain primary; C/D are adoption/observation methods, E is a deferred scheduler study. No change to existing admission or clock.
