@@ -256,7 +256,7 @@ def read_ref(ref, sid):
 
 
 class LocalPolicy:
-    def __init__(self, path):
+    def __init__(self, path, *, observation_only=False):
         self.identity = windows_admin()
         self.sid = self.identity["sid"]
         self.path = protected(path, self.sid)
@@ -302,11 +302,13 @@ class LocalPolicy:
             root = protected(p["research"]["controller_root"], self.sid)
             require(root.is_dir() and not any(root.is_relative_to(r) for r in self.roots),
                     "existing private single-writer case directory outside native output roots required")
-        self.recheck()
+        if observation_only:
+            self.check_integrity()
+        else:
+            self.recheck()
 
-    def recheck(self):
+    def check_integrity(self):
         p = self.data
-        require(os.getenv("PAPER2SIMU_REQUIRE_A04_GATE") != "1", "strict runtime cannot use baseline")
         require(sha_file(self.path) == self.sha, "policy changed; stop and retain original evidence")
         ref = p["resource_receipt"]
         require(sha_file(protected(ref["path"], self.sid)) == ref["sha256"],
@@ -320,6 +322,11 @@ class LocalPolicy:
             window_ref=p["window_authorization"]
             require(sha_file(protected(window_ref["path"],self.sid))==window_ref["sha256"],
                     "actual window authorization changed")
+
+    def recheck(self):
+        self.check_integrity()
+        p = self.data
+        require(os.getenv("PAPER2SIMU_REQUIRE_A04_GATE") != "1", "strict runtime cannot use baseline")
         require(p["authorization_expires_ns"] is None or time.time_ns() < p["authorization_expires_ns"],
                 "actual task authorization expired")
         # The administrator must maintain exclusion for uncoordinated clients;

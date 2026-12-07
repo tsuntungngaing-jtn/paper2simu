@@ -39,7 +39,10 @@ def bind_identity(policy, name, path, binding, *, read_only=False):
 def open_domain(policy, *, read_only=False):
     p = policy.data
     path = canonical(p["coordination_db"], False)
-    policy.recheck()
+    if read_only:
+        policy.check_integrity()
+    else:
+        policy.recheck()
     if not path.exists():
         require(not read_only, "original Coordinator unavailable; diagnostic does not initialize it")
         require(p["enrollment"] == "FIRST" and not (policy.audit / "domain.json").exists()
@@ -687,7 +690,7 @@ def main():
         else:
             if args.policy is None:
                 parser.error("--policy required")
-            policy = LocalPolicy(args.policy)
+            policy = LocalPolicy(args.policy, observation_only=args.command in {"progress", "check"})
             if fixture_only(policy.data):
                 require(args.command in {"check", "run-fixtures"},
                         "independent grant permits only fixture checks and execution")

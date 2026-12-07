@@ -209,7 +209,7 @@ class EntryIntegration(unittest.TestCase):
         policy.path = self.root / "policy.json"
         policy.path.write_text("controlled")
         policy.roots = [self.output]
-        policy.recheck = lambda: None
+        policy.check_integrity = policy.recheck = lambda: None
         policy.check_submission = lambda rows: None
         p = PolicyTests().policy()
         p.update(resource_id="test-resource", executor_id="test-executor",
@@ -370,6 +370,11 @@ class EntryIntegration(unittest.TestCase):
             loaded = native.LocalPolicy(target)
             self.assertEqual(loaded.data, p)
             loaded.recheck()
+            with patch.object(native.time, "time_ns", return_value=p["authorization_expires_ns"] + 1):
+                retained = native.LocalPolicy(target, observation_only=True)
+                self.assertEqual(retained.sha, loaded.sha)
+                with self.assertRaisesRegex(PermissionError, "actual task authorization expired"):
+                    retained.check_submission([])
             record.write_text("superseded allocation")
             with self.assertRaisesRegex(PermissionError, "resource observation drift"):
                 loaded.recheck()
