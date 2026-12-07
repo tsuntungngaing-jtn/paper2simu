@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hmac
 import importlib
 import json
@@ -126,7 +127,11 @@ def create_server(runtime: Runtime | None = None, host="127.0.0.1", port=8765, p
     @mcp.tool()
     async def comsol_doctor() -> dict:
         """Discover Python, COMSOL and local library configuration without starting COMSOL or claiming license availability."""
-        return await runtime.call(runtime.doctor)
+        # Local installation metadata does not enter the JVM or acquire a claim.
+        # Preserve the existing operator-only tool scope.
+        if runtime.tool_role != 'operator':
+            return {'success': False, 'status': 'BLOCKED', 'error': 'ROLE_FORBIDDEN'}
+        return await asyncio.to_thread(runtime.doctor)
 
     @mcp.tool()
     async def comsol_open_desktop() -> dict:

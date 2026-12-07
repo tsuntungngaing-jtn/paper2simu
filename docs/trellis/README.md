@@ -10,6 +10,8 @@ The project instructions are in [AGENTS.md](../../AGENTS.md). The canonical [Pap
 | Look up an identifier | [Canonical registry](registry.json) and [the proposal's original task plan](tasks.md) |
 | Inspect observations | [Local metro viewer](metro.html) and [snapshot format](snapshot-format.md) |
 
+For architecture-affecting changes use [ARC-001–ARC-012](../architecture-integrity.md).
+
 ## Identifier allocation
 
 Before allocating an identifier, fetch the target development base and search the registry for an existing function or prior incident. Use the next available sequence in the namespace, or the next sequence for the allocation date for ART, EV, INC and DEC. Preserve retired entries permanently. Within a concurrent change, check the registry again against the actual integration base before merging. DT is permanent development work and TR is this migration program. Add references and development dependencies to the same reviewed change.

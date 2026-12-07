@@ -44,6 +44,8 @@ Next == \/ Lease("a") \/ Lease("b") \/ Release \/ Review \/ Veto \/ ClearVeto
 Spec == Init /\ [][Next]_s
 FairSpec == Spec /\ WF_s(Submit) /\ WF_s(Complete)
 ReadyToSubmit == ENABLED Submit
+\* Departure properties only: expiry or disconnect can satisfy these.
+\* They do not prove submission or verified termination. See verification_state.py.
 ReadyProgress == ReadyToSubmit ~> (~ReadyToSubmit)
 RunningProgress == (s.job = "RUNNING") ~> (s.job # "RUNNING")
 TypeOK == /\ s.writer \in {"NONE", "a", "b"}
