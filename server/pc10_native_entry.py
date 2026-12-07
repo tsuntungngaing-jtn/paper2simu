@@ -568,6 +568,8 @@ def run_queue(path):
           "worker_python","worker_python_sha256","source_sha256")
     require(all(all(p.data[k]==original[k] for k in keys) for p in policies),
             "queue cannot change resource, submission contract or executor")
+    require(len({p.effective_submission_window_ns() for p in policies})==1,
+            "queue effective management windows differ")
     require(len({p.data["clock_contract"]["case_id"] for p in policies})==len(policies)
             and len({p.data["production_clock"] for p in policies})==len(policies)
             and len({p.data["audit_dir"] for p in policies})==len(policies),
@@ -598,11 +600,11 @@ def run_queue(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "check", "progress", "run", "run-fixtures", "run-queue"])
+    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue"])
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--request", type=Path)
     parser.add_argument("--resource-receipt",type=Path,help="existing actual protected resource disposition")
-    parser.add_argument("--window-receipt",type=Path,help="existing protected management window authorization for unregistered draft")
+    parser.add_argument("--window-receipt",type=Path,help="existing protected management window authorization for draft or registered policy")
     parser.add_argument("--output-draft",type=Path,help="new private output draft; never overwrite original")
     parser.add_argument("--phase-review",type=Path,help="existing actual reviewed phase evidence")
     parser.add_argument("--queue",type=Path,help="protected ordered queue of already approved policies")
@@ -612,17 +614,21 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "identity":
-            from .pc10_native_policy import deployment_identity
-            result = dict(host=windows_admin(), **deployment_identity())
+            from .pc10_native_policy import deployment_identity, windows_identity
+            result = dict(host=windows_identity(), **deployment_identity(), native_execution_authorized=False)
             if args.skill is not None:
                 path=canonical(args.skill)
                 require(path.is_file(),"exact installed Skill file required")
                 result["skill"]={"path":str(path),"sha256":sha_file(path)}
             if args.policy is not None:
-                policy=LocalPolicy(args.policy)
-                result["policy"]={"path":str(policy.path),"sha256":policy.sha,
-                                  "resource_id":policy.data["resource_id"],
-                                  "native_execution_authorized":False}
+                if not result["host"]["administrator"]:
+                    result["policy"]={"status":"NOT_INSPECTED_REQUIRES_ADMIN",
+                                      "native_execution_authorized":False}
+                else:
+                    policy=LocalPolicy(args.policy)
+                    result["policy"]={"path":str(policy.path),"sha256":policy.sha,
+                                      "resource_id":policy.data["resource_id"],
+                                      "native_execution_authorized":False}
         elif args.command == "prepare-registration":
             if args.request is None:
                 parser.error("prepare-registration requires --request")
@@ -637,6 +643,11 @@ def main():
             if args.policy is None or args.phase_review is None or not args.approve:
                 parser.error("attach-phase-review requires --policy --phase-review --approve")
             result=attach_phase_review(LocalPolicy(args.policy),args.phase_review)
+        elif args.command == "attach-window":
+            if args.policy is None or args.window_receipt is None or not args.approve:
+                parser.error("attach-window requires --policy --window-receipt --approve")
+            from .pc10_native_policy import attach_window
+            result=attach_window(LocalPolicy(args.policy),args.window_receipt)
         elif args.command == "run-queue":
             if args.queue is None:
                 parser.error("run-queue requires --queue")

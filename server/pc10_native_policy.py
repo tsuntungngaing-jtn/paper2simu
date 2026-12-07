@@ -121,6 +121,21 @@ def windows_admin():
     return local_process_identity(os.getpid())
 
 
+def windows_identity():
+    """Observe the actual current process, without granting native authority."""
+    require(os.name == "nt", "actual Windows process required")
+    import win32api, win32con, win32security
+    from .a04_windows_peer import local_process_identity
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    try:
+        elevated = bool(win32security.GetTokenInformation(token, win32security.TokenElevation))
+        admin_sid = win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid, None)
+        administrator = bool(elevated and win32security.CheckTokenMembership(None, admin_sid))
+    finally:
+        token.Close()
+    return dict(local_process_identity(os.getpid()), elevated=elevated, administrator=administrator)
+
+
 def protected(path, sid):
     """Reject untrusted write ACEs on the existing private file/directory."""
     import win32security
@@ -316,10 +331,41 @@ class LocalPolicy:
                 require(s.connect_ex(("127.0.0.1", port)) != 0,
                         "uncoordinated excluded endpoint still listening: " + str(port))
 
+    def _window_attachment(self, previous):
+        # Exact registered-policy hash prevents attachment reuse across grants.
+        return self.audit / ("window-" + self.sha + "-" + str(previous) + ".json")
+
+    def effective_submission_window_ns(self):
+        """Validate the contiguous administrator-approved renewal chain.
+
+        The immutable policy and original receipt remain unchanged. Historical
+        renewal records are checked even after their own expiry. A damaged
+        attachment blocks new submission rather than silently extending it.
+        """
+        from .pc10_enrollment import read_window
+        p = self.data
+        expiry = p["submission_window_expires_ns"]
+        if fixture_only(p):
+            return expiry
+        protected(self.audit, self.sid)
+        while True:
+            path = self._window_attachment(expiry)
+            if not path.exists() and not path.is_symlink():
+                return expiry
+            record = json.loads(protected(path, self.sid).read_bytes())
+            require(isinstance(record, dict) and set(record) ==
+                    {"policy_sha256", "previous_expires_ns", "window"}
+                    and record["policy_sha256"] == self.sha
+                    and record["previous_expires_ns"] == expiry,
+                    "attached window does not bind original registered policy")
+            receipt = read_window(p, record["window"], self.sid,
+                                  previous=expiry, require_current=False)
+            expiry = receipt["expires_ns"]
+
     def check_submission(self, rows):
         self.recheck()
         p = self.data
-        require(time.time_ns() < p["submission_window_expires_ns"], "SUBMISSION_WINDOW_EXPIRED")
+        require(time.time_ns() < self.effective_submission_window_ns(), "SUBMISSION_WINDOW_EXPIRED")
         count = p["historical_submission_count"] + sum(
             r["job_id"] not in p["counted_job_ids"] and r["kind"] in
             {"shared_job", "isolated", "native_solve", "native_fixture"} for r in rows)
@@ -361,6 +407,37 @@ def durable(path, obj):
         f.write("\n")
         f.flush()
         os.fsync(f.fileno())
+
+def attach_window(policy, receipt_path):
+    """Publish one actual management authorization; no solver or ledger writes."""
+    me = windows_admin()
+    require(me["sid"] == policy.sid == policy.data["administrator_sid"],
+            "original approving administrator required")
+    require(not fixture_only(policy.data), "independent fixture grant cannot be renewed here")
+    policy.recheck()
+    previous = policy.effective_submission_window_ns()
+    path = protected(receipt_path, policy.sid)
+    ref = {"path": str(path), "sha256": sha_file(path)}
+    from .pc10_enrollment import read_window
+    receipt = read_window(policy.data, ref, policy.sid, previous=previous)
+    target = policy._window_attachment(previous)
+    protected(target.parent, policy.sid)
+    record = {"policy_sha256": policy.sha, "previous_expires_ns": previous, "window": ref}
+    # Stage in the same protected directory and publish without overwriting.
+    from uuid import uuid4
+    stage = target.with_name(".window-" + uuid4().hex + ".json")
+    try:
+        durable(stage, record)
+        os.link(stage, target)
+    finally:
+        if stage.exists():
+            stage.unlink()
+    require(policy.effective_submission_window_ns() >= receipt["expires_ns"],
+            "attached window could not be read back")
+    return {"status": "WINDOW_AUTHORIZATION_ATTACHED", "policy_sha256": policy.sha,
+            "previous_expires_ns": previous, "submission_window_expires_ns": receipt["expires_ns"],
+            "native_execution_authorized": False, "native_execution": "NOT_RUN"}
+
 
 def register_policy(request, target):
     """Actual administrator's explicit approval of exact local request.
