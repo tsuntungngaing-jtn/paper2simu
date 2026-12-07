@@ -570,7 +570,8 @@ class EntryIntegration(unittest.TestCase):
         for i,data in enumerate((p.data,q)):
             path=self.root/("queue-policy%d.json"%i)
             path.write_text(json.dumps(data))
-            policies.append(SimpleNamespace(path=path,data=data,sha=sha_file(path),recheck=lambda:None))
+            policies.append(SimpleNamespace(path=path,data=data,sha=sha_file(path),recheck=lambda:None,
+                effective_submission_window_ns=lambda data=data:data["submission_window_expires_ns"]))
         queue=self.root/"queue.json"
         queue.write_text(json.dumps({"schema":"pc10-research-queue/1",
             "policies":[{"path":str(x.path),"sha256":x.sha} for x in policies]}))
@@ -586,6 +587,15 @@ class EntryIntegration(unittest.TestCase):
              patch.object(self.entry,"run",return_value={"production":{"handoff":False}}) as run:
             self.assertEqual(self.entry.run_queue(queue)["status"],"QUEUE_HOLD")
             self.assertEqual(run.call_count,1)
+        # Identical registered windows are not sufficient when one policy
+        # has a different attached management authorization.
+        policies[1].effective_submission_window_ns = lambda: q["submission_window_expires_ns"] + 1
+        with patch.object(self.entry,"windows_admin",return_value={"sid":p.sid}), \
+             patch.object(self.entry,"LocalPolicy",side_effect=lambda path:next(x for x in policies if x.path==Path(path))), \
+             patch.object(self.entry,"run") as run:
+            with self.assertRaisesRegex(PermissionError,"queue effective management windows differ"):
+                self.entry.run_queue(queue)
+            run.assert_not_called()
 
 
     def test_attach_actual_review_preserves_immutable_policy_and_reuses_fixtures(self):
