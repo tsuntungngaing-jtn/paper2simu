@@ -580,8 +580,6 @@ def run_queue(path):
           "worker_python","worker_python_sha256","source_sha256")
     require(all(all(p.data[k]==original[k] for k in keys) for p in policies),
             "queue cannot change resource, submission contract or executor")
-    require(len({p.effective_submission_window_ns() for p in policies})==1,
-            "queue effective management windows differ")
     require(len({p.data["clock_contract"]["case_id"] for p in policies})==len(policies)
             and len({p.data["production_clock"] for p in policies})==len(policies)
             and len({p.data["audit_dir"] for p in policies})==len(policies),
@@ -601,6 +599,8 @@ def run_queue(path):
     reports=[]
     for p in policies:
         require(protected(queue_path,sid).read_bytes()==raw,"approved queue changed")
+        require(len({p.effective_submission_window_ns() for p in policies})==1,
+                "queue effective management windows differ")
         p.recheck()
         result=run(p)
         reports.append({"case_id":p.data["clock_contract"]["case_id"],"result":result})

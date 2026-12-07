@@ -640,6 +640,16 @@ class EntryIntegration(unittest.TestCase):
              patch.object(self.entry,"run",return_value={"production":{"handoff":False}}) as run:
             self.assertEqual(self.entry.run_queue(queue)["status"],"QUEUE_HOLD")
             self.assertEqual(run.call_count,1)
+        def renew_first_only(_):
+            policies[0].effective_submission_window_ns = lambda: q["submission_window_expires_ns"] + 2
+            return {"production": {"handoff": True}}
+        with patch.object(self.entry, "windows_admin", return_value={"sid": p.sid}), \
+             patch.object(self.entry, "LocalPolicy", side_effect=lambda path: next(x for x in policies if x.path == Path(path))), \
+             patch.object(self.entry, "run", side_effect=renew_first_only) as dispatch:
+            with self.assertRaisesRegex(PermissionError, "queue effective management windows differ"):
+                self.entry.run_queue(queue)
+            self.assertEqual(dispatch.call_count, 1)
+        policies[0].effective_submission_window_ns = lambda: p.data["submission_window_expires_ns"]
         # Identical registered windows are not sufficient when one policy
         # has a different attached management authorization.
         policies[1].effective_submission_window_ns = lambda: q["submission_window_expires_ns"] + 1
