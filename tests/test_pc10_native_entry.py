@@ -412,6 +412,40 @@ class EntryIntegration(unittest.TestCase):
         }))
         self.policy.data["phase_review"] = {"path": str(review), "sha256": sha_file(review)}
 
+    def test_worker_disappears_after_start_retains_original_claim_and_clock(self):
+        from unittest.mock import patch
+        self.prepare_reviewed_production()
+        def disappear(worker, *, arm, started, returned, record):
+            arm({"phase": "ready"})
+            started({"at_ns": time.time_ns(), "phase": "call_started"})
+            worker.job.code = 7
+            worker.job.exited.set()
+            raise EOFError("controlled worker exited without call return")
+        with patch.object(ControlledWorker, "solve_once", disappear):
+            production = self.entry.run(self.policy)["production"]
+        self.assertEqual(production["status"], "BLOCKED_OR_FAILED")
+        self.assertFalse(production["resource_released"])
+        self.assertIn(production["operation_id"], production["case_clock"]["pending_operations"])
+        created = list(ControlledWorker.created)
+        with self.assertRaises((PermissionError, ValueError)):
+            self.entry.run(self.policy)
+        self.assertEqual(ControlledWorker.created, created)
+
+    def test_solver_error_after_observed_return_settles_only_measured_call(self):
+        from unittest.mock import patch
+        self.prepare_reviewed_production()
+        perform = ControlledWorker.solve_once
+        def fail_on_return(worker, **callbacks):
+            perform(worker, **callbacks)
+            raise RuntimeError("controlled numerical exception")
+        with patch.object(ControlledWorker, "solve_once", fail_on_return):
+            production = self.entry.run(self.policy)["production"]
+        self.assertEqual(production["status"], "BLOCKED_OR_FAILED")
+        self.assertIsNone(production["saved"])
+        self.assertTrue(production["resource_released"])
+        self.assertGreater(production["case_clock"]["verified_elapsed_ns"], 0)
+        self.assertEqual(production["case_clock"]["pending_operations"], [])
+
     def test_unverified_saved_solution_cannot_complete_production(self):
         from unittest.mock import patch
         self.prepare_reviewed_production()
