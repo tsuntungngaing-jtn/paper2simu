@@ -11,7 +11,7 @@ from server.pc10_comsol_host import OwnedComsolWorker
 from server.pc10_comsol_worker import serve
 
 
-def child(pipe, scenario, result_path):
+def child(pipe, scenario, result_path, hello=None):
     def solve():
         if scenario == "crash":
             os._exit(7)
@@ -19,7 +19,7 @@ def child(pipe, scenario, result_path):
             raise ValueError("controlled numerical error")
 
     adapter = SimpleNamespace(
-        client=SimpleNamespace(version="controlled", java=SimpleNamespace(getComsolVersion=lambda: "test")),
+        client=SimpleNamespace(version="6.4", java=SimpleNamespace(getComsolVersion=lambda: "test-build")),
         sequence=SimpleNamespace(tag=lambda: "sol1"), solve_once=solve)
 
     def save(_):
@@ -33,9 +33,57 @@ def child(pipe, scenario, result_path):
 
     with pipe:
         try:
+            if hello is not None:
+                from server.pc10_comsol_worker import reply
+                reply(pipe, "hello", **hello)
             serve(pipe, prepare_model=lambda req: adapter, save_model=save)
         except (ValueError, OSError):
             return
+
+
+class ProcessHandle:
+    """Own a single synthetic child with no descendants; field uses a Windows Job."""
+    def __init__(self, process):
+        import time
+        self.process = process
+        self.pid = process.pid
+        self.created_at = time.time()
+
+    def active(self):
+        return int(self.process.is_alive())
+
+    def terminate(self):
+        self.process.terminate()
+
+    def exit_code(self):
+        return self.process.exitcode
+
+    def close(self):
+        if self.active():
+            self.terminate()
+        self.process.join()
+        self.process.close()
+
+
+class LedgerTestWorker(OwnedComsolWorker):
+    """Use the actual host protocol with a spawned test adapter and private pipe."""
+    def launch(self):
+        from server.native_owned_controller import NativeOwnedController
+        self.recheck()
+        ctx = multiprocessing.get_context("spawn")
+        self.connection, writer = ctx.Pipe()
+        hello = {"source_sha256": "b"*64, "python": str(self.python)}
+        process = ctx.Process(target=child, args=(writer, "normal", self.preparation["result_path"], hello))
+        process.start()
+        writer.close()
+        self.job = ProcessHandle(process)
+        self.controller = NativeOwnedController(self.job, job_id=self.row["job_id"],
+            operation_id=self.row["operation_id"], native_run_id=self.run_id)
+        return {"pid": self.job.pid, "controlled": True}
+
+    def prepare_held(self, record):
+        self._send(dict(self.preparation, action="prepare"))
+        return self._ok(self._receive("prepare", record))
 
 
 class WorkerProcess(unittest.TestCase):

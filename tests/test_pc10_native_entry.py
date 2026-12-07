@@ -1,5 +1,6 @@
 """No commercial license required; these are controlled protocol tests."""
 import copy
+import os
 import json
 from pathlib import Path
 import unittest
@@ -445,6 +446,27 @@ class EntryIntegration(unittest.TestCase):
         self.assertTrue(production["resource_released"])
         self.assertGreater(production["case_clock"]["verified_elapsed_ns"], 0)
         self.assertEqual(production["case_clock"]["pending_operations"], [])
+
+    def test_spawned_production_protocol_settles_original_persistent_clock(self):
+        from functools import partial
+        import sys
+        from unittest.mock import patch
+        # Both pytest and unittest discover the sibling test module by its directory.
+        from test_pc10_worker_process import LedgerTestWorker
+        self.prepare_reviewed_production()
+        self.policy.python = Path(sys.executable).resolve()
+        # The scoped test Worker answers the real host hello on a private child pipe.
+        with patch.object(self.entry, "run_one",
+                          side_effect=partial(self.real_runner, worker_factory=LedgerTestWorker)):
+            result = self.entry.run(self.policy)["production"]
+        self.assertEqual(result["status"], "OBSERVATION_COMPLETE")
+        self.assertEqual(result["operation"], self.policy.data["production"])
+        self.assertNotEqual(result["terminal"]["pid"], os.getpid())
+        self.assertEqual(result["terminal"]["active_processes"], 0)
+        self.assertTrue(result["saved"]["reopened_nonempty"])
+        self.assertTrue(result["resource_released"])
+        self.assertEqual(result["case_clock"]["pending_operations"], [])
+        self.assertGreater(result["case_clock"]["verified_elapsed_ns"], 0)
 
     def test_unverified_saved_solution_cannot_complete_production(self):
         from unittest.mock import patch
