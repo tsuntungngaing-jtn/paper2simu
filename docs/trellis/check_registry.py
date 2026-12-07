@@ -12,7 +12,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 REGISTRY = "docs/trellis/registry.json"
-NUMBERED = re.compile(r"(ST|RT|DT|AC|VIEW|SPEC|TR|TR-AC|TEST)-(?!000)\d{3}\Z")
+NUMBERED = re.compile(r"(ST|RT|DT|AC|VIEW|SPEC|TR|TR-AC|TEST|ARC)-(?!000)\d{3}\Z")
 DATED = re.compile(r"(ART|EV|INC|DEC)-(\d{8})-(?!000)\d{3}\Z")
 AGENT = re.compile(r"A0[0-9]\Z")
 

@@ -16,6 +16,8 @@ This is the canonical skill entrypoint. Root and ComsoFlent entries route here w
 
 Use adoption plan without receipts for ordinary resource planning. An unprivileged Windows process returns a diagnostic projection only. Protected evidence and registration retain the original authority checks. Independently commissioned normal/stop tests use the registered fixture-only policy and existing supervised worker. Their allocation, approved models, bounds, complete resource membership, original history, ownership and release proof are specific to that grant. Never recast a production job as a fixture. Reconcile a lost production acknowledgement against the original operation and accumulated clock.
 
+For development of this Skill or its runtime (not a per-simulation prerequisite), apply [architecture integrity](../docs/architecture-integrity.md): preserve legitimate resource and review controls, test allowed progress and denied operations, keep metadata diagnostics separate from native admission, and compare the last observed working route. Trellis and visualization are development-only observers.
+
 ## Route by deliverable
 
 - For an article knowledge base, use the [paper knowledge workflow](../docs/paper-knowledge-and-solidworks.md#article-knowledge-packs) with `textbook-to-skill` (repository `textbook2skill`). Extract reusable, source-linked facts, formulas and methods. Ordinary paper input reconstruction can use its existing ledger without creating a separate knowledge pack.

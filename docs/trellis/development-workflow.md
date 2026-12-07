@@ -18,6 +18,8 @@ Use the SRE Reliability Engineering Skill when relevant and record its source or
 
 Make evidence-supported changes within the approved scope. Record changed files and commits. Preserve the native execution contract, ownership and budgets. Record checkout implementation, installation and actual field execution separately. Keep development tooling outside resource admission and numerical computation.
 
+For architecture-affecting changes, apply the proportional [ARC review](../architecture-integrity.md). Record initialization and recovery paths, applicable gates, safety and useful progress. Never add a runtime dependency solely for development review.
+
 ## 5. Verify
 
 Record unit, regression, integration, actual deployment, native execution and scientific outcomes separately. Compare execution-continuity changes with the observed v0.4.0 baseline using appropriate authorized tests and matching operation boundaries. Preserve original acceptance conditions. Record omitted tests and reasons. Offline tests establish only their observed scope.

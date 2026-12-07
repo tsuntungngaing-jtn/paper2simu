@@ -400,9 +400,10 @@ class Runtime:
         return {'success': True, 'job_id': job_id, 'status': 'queued', 'poll_tool': 'comsol_job_status',
                 **({'operation_id': operation_id} if operation_id else {})}
 
-    def installation_root(self, version: str | None = None) -> Path:
+    def installation_root(self, version: str | None = None, *, use_session: bool = True) -> Path:
         import mph
-        selected = version or (self.manager.client.version if self.manager and self.manager.is_connected
+        # Local discovery must not inspect a busy or unadmitted native session.
+        selected = version or (self.manager.client.version if use_session and self.manager and self.manager.is_connected
                                else os.getenv("COMSOL_VERSION") or None)
         discovered = Path(mph.discovery.backend(selected)["root"]).resolve()
         configured = os.getenv("COMSOL_ROOT")
@@ -426,10 +427,12 @@ class Runtime:
                 info[name] = "missing"
                 info["success"] = False
         try:
-            root = self.installation_root()
+            root = self.installation_root(use_session=False)
             info.update(comsol_root=str(root), application_library=(root / "applications").is_dir())
         except Exception as error:
             info.update(success=False, error=str(error))
+        info["diagnostic_scope"] = "LOCAL_INSTALLATION_METADATA"
+        info["native_session_verified"] = False
         info["license_checked"] = False
         info["license_note"] = "Installation discovery does not prove a COMSOL or add-on license is available."
         return info

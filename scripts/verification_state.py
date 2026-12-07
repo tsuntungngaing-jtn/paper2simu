@@ -61,6 +61,40 @@ def edge_invariant(s,a,t):
     return True
 
 
+def progress_coverage():
+    """Finite witnesses; not a universal temporal or native-liveness proof."""
+    def trace(actions):
+        states = [State()]
+        for action in actions:
+            previous = states[-1]
+            current = step(previous, action)
+            if current is None or not edge_invariant(previous, action, current):
+                raise AssertionError("invalid witness: " + action)
+            states.append(current)
+        return states
+
+    expiry = trace(["lease_a", "review", "tick", "tick", "close"])
+    lost = trace(["lease_a", "review", "submit", "disconnect"])
+    useful = trace(["lease_a", "review", "submit", "complete"])
+    recovered = trace(["lease_a", "review", "submit", "disconnect",
+                       "reconcile_running", "complete"])
+    assert step(expiry[2], "submit") is not None
+    assert step(expiry[-1], "submit") is None and expiry[-1].submissions == 0
+    assert lost[-2].job == "RUNNING" and lost[-1].job == "UNKNOWN_RUNNING"
+    assert lost[-1].solved == -1
+    assert useful[-1].solved == useful[-1].revision
+    assert recovered[-1].solved == recovered[-1].revision
+    return {
+        "ready_departure_without_submission": "WITNESS_OBSERVED",
+        "running_departure_without_completion": "WITNESS_OBSERVED",
+        "useful_submission_completion_path": "ABSTRACT_WITNESS_OBSERVED",
+        "disconnect_recovery_completion_path": "ABSTRACT_WITNESS_OBSERVED",
+        "universal_submission_completion_liveness": "NOT_PROVEN",
+        "native_execution": "NOT_RUN",
+        "scope": "Finite Python model traces; not a TLC liveness verdict or field proof."
+    }
+
+
 def explore():
     init=State(); seen={init}; q=deque([(init,[])]); edges=0
     while q:
@@ -72,6 +106,6 @@ def explore():
             edges+=1
             if not edge_invariant(s,a,t): raise AssertionError(trail+[a])
             if t not in seen: seen.add(t);q.append((t,trail+[a]))
-    return {'status':'BOUNDED_MODEL_PASS','states':len(seen),'transitions':edges,'native_verified':False,'scope':'two writer candidates; two revisions, submissions and abstract ticks; not TLC or a live runtime proof'}
+    return {'status':'BOUNDED_MODEL_PASS','states':len(seen),'transitions':edges,'native_verified':False,'progress_coverage':progress_coverage(),'scope':'two writer candidates; two revisions, submissions and abstract ticks; not TLC or a live runtime proof'}
 
 if __name__=='__main__': print(json.dumps(explore(),indent=2))

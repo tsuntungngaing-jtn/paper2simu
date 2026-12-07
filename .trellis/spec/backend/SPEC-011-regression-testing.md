@@ -20,6 +20,8 @@ Repeat the smallest applicable regression and record the tested revision. Compar
 
 Related specifications: SPEC-010, SPEC-015. Run the affected existing tests and inspect each required evidence dimension separately.
 
+For changes to service initialization, routing, authority, coordination or recovery, apply [architecture integrity](../../../docs/architecture-integrity.md). Test both allowed progress and denied operations; departure from readiness/running is not proof of submission/completion.
+
 ## Known limitations
 
 Publisher CI and local offline verification can have different dependency sets.

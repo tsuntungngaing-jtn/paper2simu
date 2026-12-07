@@ -16,7 +16,8 @@
     "VIEW": "Read-only view",
     "TR": "Migration program item",
     "TR-AC": "Migration acceptance",
-    "TEST": "Controlled development scenario"
+    "TEST": "Controlled development scenario",
+    "ARC": "Architecture review dimension"
   },
   "stations": [
     {
@@ -5297,6 +5298,90 @@
         "TR-012"
       ],
       "depends_on": []
+    },
+    {
+      "id": "ARC-001",
+      "name": "Dependency Graph",
+      "refs": [],
+      "depends_on": [],
+      "source": "docs/architecture-integrity.md"
+    },
+    {
+      "id": "ARC-002",
+      "name": "Bootstrap Integrity",
+      "refs": [],
+      "depends_on": [],
+      "source": "docs/architecture-integrity.md"
+    },
+    {
+      "id": "ARC-003",
+      "name": "Circular Dependency",
+      "refs": [],
+      "depends_on": [],
+      "source": "docs/architecture-integrity.md"
+    },
+    {
+      "id": "ARC-004",
+      "name": "Authority Reachability",
+      "refs": [],
+      "depends_on": [],
+      "source": "docs/architecture-integrity.md"
+    },
+    {
+      "id": "ARC-005",
+      "name": "Liveness Verification",
+      "refs": [],
+      "depends_on": [],
+      "source": "docs/architecture-integrity.md"
+    },
+    {
+      "id": "ARC-006",
+      "name": "Gate Applicability",
+      "refs": [],
+      "depends_on": [],
+      "source": "docs/architecture-integrity.md"
+    },
+    {
+      "id": "ARC-007",
+      "name": "Failure Propagation",
+      "refs": [],
+      "depends_on": [],
+      "source": "docs/architecture-integrity.md"
+    },
+    {
+      "id": "ARC-008",
+      "name": "Recovery Reachability",
+      "refs": [],
+      "depends_on": [],
+      "source": "docs/architecture-integrity.md"
+    },
+    {
+      "id": "ARC-009",
+      "name": "Deployment Consistency",
+      "refs": [],
+      "depends_on": [],
+      "source": "docs/architecture-integrity.md"
+    },
+    {
+      "id": "ARC-010",
+      "name": "Baseline Equivalence",
+      "refs": [],
+      "depends_on": [],
+      "source": "docs/architecture-integrity.md"
+    },
+    {
+      "id": "ARC-011",
+      "name": "Unattended Operation",
+      "refs": [],
+      "depends_on": [],
+      "source": "docs/architecture-integrity.md"
+    },
+    {
+      "id": "ARC-012",
+      "name": "Architectural Complexity",
+      "refs": [],
+      "depends_on": [],
+      "source": "docs/architecture-integrity.md"
     }
   ]
 }
