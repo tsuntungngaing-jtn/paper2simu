@@ -1,0 +1,337 @@
+{
+  "schema": "p2s-metro-registry/1",
+  "source_commit": "2c35260cc4b3a6cb15ec1dd6987edbdc19708efa",
+  "namespace": {
+    "AG": "Existing A00-A09; unchanged",
+    "ST": "Stable logical station",
+    "RT": "Execution route",
+    "DT": "Development task",
+    "INC": "Incident",
+    "EV": "Evidence reference",
+    "AC": "Acceptance criterion"
+  },
+  "stations": [
+    {
+      "id": "ST-001",
+      "name": "Task intake",
+      "role": "A00",
+      "source": "prompts/paper-reproduction-task.md"
+    },
+    {
+      "id": "ST-002",
+      "name": "Frozen contract",
+      "role": "A00",
+      "source": "docs/execution-continuity-v066.md"
+    },
+    {
+      "id": "ST-003",
+      "name": "Runtime discovery",
+      "role": "A02",
+      "source": "docs/native-first-v066.md"
+    },
+    {
+      "id": "ST-004",
+      "name": "Resource admission",
+      "role": "A00",
+      "source": "docs/native-last-mile-v066.md"
+    },
+    {
+      "id": "ST-005",
+      "name": "Original job reconciliation",
+      "role": "A00",
+      "source": "docs/historical-ledger.md"
+    },
+    {
+      "id": "ST-006",
+      "name": "Window and clock",
+      "role": "A05",
+      "source": "docs/job-deadline-contract.md"
+    },
+    {
+      "id": "ST-007",
+      "name": "Route selection",
+      "role": "A00",
+      "source": "docs/native-first-v066.md"
+    },
+    {
+      "id": "ST-008",
+      "name": "Writer / review scope",
+      "role": "A04",
+      "source": "docs/execution-continuity-v066.md"
+    },
+    {
+      "id": "ST-009",
+      "name": "MCP endpoint",
+      "role": "A04",
+      "source": "docs/connectors.md"
+    },
+    {
+      "id": "ST-010",
+      "name": "Native Batch",
+      "role": "A04",
+      "source": "docs/isolated-executor-v0.6.1.md"
+    },
+    {
+      "id": "ST-011",
+      "name": "Java / MPh",
+      "role": "A04",
+      "source": "docs/native-first-v066.md"
+    },
+    {
+      "id": "ST-012",
+      "name": "Owned worker / supervisor",
+      "role": "A05",
+      "source": "docs/isolated-executor-v0.6.1.md"
+    },
+    {
+      "id": "ST-013",
+      "name": "Native solve start",
+      "role": "A04",
+      "source": "docs/native-last-mile-v066.md"
+    },
+    {
+      "id": "ST-014",
+      "name": "Native termination",
+      "role": "A05",
+      "source": "docs/job-deadline-contract.md"
+    },
+    {
+      "id": "ST-015",
+      "name": "Save / reopen",
+      "role": "A04",
+      "source": "docs/native-supervised-workflow.md"
+    },
+    {
+      "id": "ST-016",
+      "name": "QoI extraction",
+      "role": "A04",
+      "source": "prompts/paper-reproduction-task.md"
+    },
+    {
+      "id": "ST-017",
+      "name": "Independent acceptance",
+      "role": "A07",
+      "source": "docs/execution-acceptance-separation.md"
+    },
+    {
+      "id": "ST-018",
+      "name": "Conditional optimization",
+      "role": "A09",
+      "source": "prompts/conditional-calibration.md"
+    },
+    {
+      "id": "ST-019",
+      "name": "Evidence delivery",
+      "role": "A08",
+      "source": "docs/agent-audit-trail.md"
+    },
+    {
+      "id": "ST-020",
+      "name": "Fluent Journal / Batch",
+      "role": "A04",
+      "source": "docs/native-first-v066.md"
+    },
+    {
+      "id": "ST-021",
+      "name": "Direct PyFluent",
+      "role": "A04",
+      "source": "docs/native-first-v066.md"
+    },
+    {
+      "id": "ST-022",
+      "name": "Fluent MCP",
+      "role": "A04",
+      "source": "docs/connectors.md"
+    }
+  ],
+  "routes": [
+    {
+      "id": "RT-001",
+      "name": "COMSOL MCP",
+      "common_entry": [
+        "ST-001",
+        "ST-002",
+        "ST-003",
+        "ST-004",
+        "ST-005",
+        "ST-006",
+        "ST-007",
+        "ST-008"
+      ],
+      "via": [
+        "ST-009"
+      ],
+      "common_exit": [
+        "ST-012",
+        "ST-013",
+        "ST-014",
+        "ST-015",
+        "ST-016",
+        "ST-019"
+      ],
+      "conditional": [
+        "ST-017",
+        "ST-018"
+      ]
+    },
+    {
+      "id": "RT-002",
+      "name": "COMSOL Native Batch",
+      "common_entry": [
+        "ST-001",
+        "ST-002",
+        "ST-003",
+        "ST-004",
+        "ST-005",
+        "ST-006",
+        "ST-007",
+        "ST-008"
+      ],
+      "via": [
+        "ST-010"
+      ],
+      "common_exit": [
+        "ST-012",
+        "ST-013",
+        "ST-014",
+        "ST-015",
+        "ST-016",
+        "ST-019"
+      ],
+      "conditional": [
+        "ST-017",
+        "ST-018"
+      ]
+    },
+    {
+      "id": "RT-003",
+      "name": "COMSOL Java / MPh",
+      "common_entry": [
+        "ST-001",
+        "ST-002",
+        "ST-003",
+        "ST-004",
+        "ST-005",
+        "ST-006",
+        "ST-007",
+        "ST-008"
+      ],
+      "via": [
+        "ST-011"
+      ],
+      "common_exit": [
+        "ST-012",
+        "ST-013",
+        "ST-014",
+        "ST-015",
+        "ST-016",
+        "ST-019"
+      ],
+      "conditional": [
+        "ST-017",
+        "ST-018"
+      ]
+    },
+    {
+      "id": "RT-004",
+      "name": "Fluent Journal / Batch",
+      "common_entry": [
+        "ST-001",
+        "ST-002",
+        "ST-003",
+        "ST-004",
+        "ST-005",
+        "ST-006",
+        "ST-007",
+        "ST-008"
+      ],
+      "via": [
+        "ST-020"
+      ],
+      "common_exit": [
+        "ST-012",
+        "ST-013",
+        "ST-014",
+        "ST-015",
+        "ST-016",
+        "ST-019"
+      ],
+      "conditional": [
+        "ST-017",
+        "ST-018"
+      ]
+    },
+    {
+      "id": "RT-005",
+      "name": "Direct PyFluent",
+      "common_entry": [
+        "ST-001",
+        "ST-002",
+        "ST-003",
+        "ST-004",
+        "ST-005",
+        "ST-006",
+        "ST-007",
+        "ST-008"
+      ],
+      "via": [
+        "ST-021"
+      ],
+      "common_exit": [
+        "ST-012",
+        "ST-013",
+        "ST-014",
+        "ST-015",
+        "ST-016",
+        "ST-019"
+      ],
+      "conditional": [
+        "ST-017",
+        "ST-018"
+      ]
+    },
+    {
+      "id": "RT-006",
+      "name": "Fluent MCP",
+      "common_entry": [
+        "ST-001",
+        "ST-002",
+        "ST-003",
+        "ST-004",
+        "ST-005",
+        "ST-006",
+        "ST-007",
+        "ST-008"
+      ],
+      "via": [
+        "ST-022"
+      ],
+      "common_exit": [
+        "ST-012",
+        "ST-013",
+        "ST-014",
+        "ST-015",
+        "ST-016",
+        "ST-019"
+      ],
+      "conditional": [
+        "ST-017",
+        "ST-018"
+      ]
+    }
+  ],
+  "states": [
+    "PASS",
+    "REPORTED_PASS",
+    "BLOCKED",
+    "FAIL",
+    "WAITING_EXTERNAL",
+    "NOT_REACHED",
+    "NOT_RUN",
+    "UNKNOWN",
+    "NOT_APPLICABLE",
+    "STALE",
+    "RUNNING"
+  ],
+  "notes": "Logical diagnostic topology, not a literal function call sequence. Operation/profile determines applicability. Route color identifies route; station color indicates evidence status. No authority is granted."
+}
