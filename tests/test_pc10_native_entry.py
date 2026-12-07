@@ -464,6 +464,7 @@ class EntryIntegration(unittest.TestCase):
         self.assertNotEqual(result["terminal"]["pid"], os.getpid())
         self.assertEqual(result["terminal"]["active_processes"], 0)
         self.assertTrue(result["saved"]["reopened_nonempty"])
+        self.assertAlmostEqual(result["saved"]["controlled_integral"], 1/3, places=6)
         self.assertTrue(result["resource_released"])
         self.assertEqual(result["case_clock"]["pending_operations"], [])
         self.assertGreater(result["case_clock"]["verified_elapsed_ns"], 0)
