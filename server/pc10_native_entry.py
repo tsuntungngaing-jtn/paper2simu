@@ -394,6 +394,12 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
             raise RuntimeError("fixture returned before forced stop; deadline NOT_VERIFIED")
         require(not stop_state, "owned stop requested during call")
         saved = worker.save_and_close(record)
+        target = Path(prep["result_path"])
+        require(isinstance(saved, dict) and saved.get("reopened_nonempty") is True
+                and saved.get("result_path") == str(target)
+                and target.is_file() and target.stat().st_size > 0
+                and saved.get("result_sha256") == sha_file(target),
+                "saved solution reopen or original output digest unverified")
     except BaseException as exc:
         error = {"type": type(exc).__name__, "message": str(exc)[:8192]}
         record("error", error)

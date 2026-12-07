@@ -390,7 +390,7 @@ class EntryIntegration(unittest.TestCase):
                 self.entry.run_fixtures(self.policy)
         self.assertEqual(len(ControlledWorker.created), 0)
 
-    def test_reviewed_controlled_production_reuses_fixtures_and_real_clock(self):
+    def prepare_reviewed_production(self):
         from server.review_authority import content_digest
         from server.pc10_native_policy import sha_file
         first = self.entry.run(self.policy)
@@ -411,6 +411,19 @@ class EntryIntegration(unittest.TestCase):
             "phase_observations": [{"path": str(evidence), "sha256": sha_file(evidence)}],
         }))
         self.policy.data["phase_review"] = {"path": str(review), "sha256": sha_file(review)}
+
+    def test_unverified_saved_solution_cannot_complete_production(self):
+        from unittest.mock import patch
+        self.prepare_reviewed_production()
+        with patch.object(ControlledWorker, "save_and_close", return_value={"reopened_nonempty": False}):
+            production = self.entry.run(self.policy)["production"]
+        self.assertNotEqual(production["status"], "OBSERVATION_COMPLETE")
+        self.assertTrue(production["resource_released"])
+        self.assertGreater(production["case_clock"]["verified_elapsed_ns"], 0)
+        self.assertEqual(production["case_clock"]["pending_operations"], [])
+
+    def test_reviewed_controlled_production_reuses_fixtures_and_real_clock(self):
+        self.prepare_reviewed_production()
         result = self.entry.run(self.policy)
         self.assertEqual(result["production"]["status"], "OBSERVATION_COMPLETE")
         state = result["production"]["case_clock"]
