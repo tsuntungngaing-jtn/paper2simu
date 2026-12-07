@@ -237,6 +237,36 @@ class EntryIntegration(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_read_only_domain_never_initializes_or_pins(self):
+        from server.coordination import initialize
+        from server.pc10_native_policy import sha_file
+        p=self.policy
+        path=Path(p.data["coordination_db"])
+        pin=p.audit/"domain.json"
+        self.assertFalse(path.exists())
+        with self.assertRaisesRegex(PermissionError,"diagnostic does not initialize"):
+            self.entry.open_domain(p,read_only=True)
+        self.assertFalse(path.exists())
+        self.assertFalse(pin.exists())
+        initialize(path,p.data["resource_id"],roots=p.roots)
+        before=sha_file(path)
+        with self.assertRaisesRegex(PermissionError,"diagnostic does not create"):
+            self.entry.open_domain(p,read_only=True)
+        self.assertFalse(pin.exists())
+        self.assertEqual(sha_file(path),before)
+        self.entry.open_domain(p)
+        before=sha_file(path)
+        pin_before=sha_file(pin)
+        c,_=self.entry.open_domain(p,read_only=True)
+        self.assertEqual(set(c.roots()),set(p.roots))
+        self.assertEqual(c.inspect(),[])
+        from server.coordination import CoordinationError
+        with self.assertRaises(CoordinationError):
+            c.register_root(self.root/"unapproved")
+        self.assertEqual(sha_file(path),before)
+        self.assertEqual(sha_file(pin),pin_before)
+        self.assertEqual(ControlledWorker.created,[])
+
     def test_first_fixture_entry_runs_and_does_not_spend_production_budget(self):
         result = self.entry.run(self.policy)
         self.assertEqual(result["status"], "PHASE_CONTRACT_UNVERIFIED")

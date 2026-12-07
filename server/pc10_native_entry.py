@@ -23,7 +23,7 @@ from .pc10_native_policy import (LocalPolicy, canonical, durable, protected, rea
 from .review_authority import content_digest
 
 
-def bind_identity(policy, name, path, binding):
+def bind_identity(policy, name, path, binding, *, read_only=False):
     pin = policy.audit / name
     st = path.stat()
     actual = dict(binding, path=str(path), device=st.st_dev, inode=st.st_ino)
@@ -31,24 +31,27 @@ def bind_identity(policy, name, path, binding):
         require(json.loads(protected(pin, policy.sid).read_bytes()) == actual,
                 "original protected " + name + " identity changed")
     else:
+        require(not read_only, "original protected identity pin unavailable; diagnostic does not create it")
         durable(pin, actual)
     return actual
 
 
-def open_domain(policy):
+def open_domain(policy, *, read_only=False):
     p = policy.data
     path = canonical(p["coordination_db"], False)
     policy.recheck()
     if not path.exists():
+        require(not read_only, "original Coordinator unavailable; diagnostic does not initialize it")
         require(p["enrollment"] == "FIRST" and not (policy.audit / "domain.json").exists()
                 and not any(policy.audit.glob("run-*")),
                 "original Coordinator unavailable; no replacement")
         initialize(path, p["resource_id"], roots=policy.roots)
     protected(path, policy.sid)
-    c = Coordinator(path, p["resource_id"])
+    c = Coordinator(path, p["resource_id"], read_only=read_only)
     require(set(c.roots()) == set(policy.roots), "actual original resource roots differ")
     bind_identity(policy, "domain.json", c.path,
-                  {"resource_id": c.resource_id, "roots": sorted(str(x) for x in c.roots())})
+                  {"resource_id": c.resource_id, "roots": sorted(str(x) for x in c.roots())},
+                  read_only=read_only)
     # Domain identity is not write admission. Check history only for a
     # concrete operation inside its original Coordinator reservation.
     runtime = SimpleNamespace(reconciliation_trust=p["reconciliation_trust"],
@@ -669,7 +672,7 @@ def main():
             elif args.command == "run-fixtures":
                 result = run_fixtures(policy)
             elif args.command == "check":
-                c, check = open_domain(policy)
+                c, check = open_domain(policy, read_only=True)
                 result = dict(status="DOMAIN_CHECKED", roots=[str(x) for x in c.roots()],
                               active=[x for x in c.inspect() if not x["released"]],
                               native_execution_authorized=False, operation_admission="NOT_EVALUATED")

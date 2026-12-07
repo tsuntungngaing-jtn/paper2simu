@@ -27,7 +27,7 @@ def encoded(value):
     return json.dumps(value,sort_keys=True,separators=(",",":"),allow_nan=False)
 
 class PersistentNativeClock:
-    def __init__(self,path,authority,now_ns=time.time_ns):
+    def __init__(self,path,authority,now_ns=time.time_ns,*,read_only=False):
         self.path=Path(path)
         if not self.path.is_absolute() or self.path.resolve()!=self.path:
             raise ValueError("absolute private native clock path required")
@@ -35,14 +35,19 @@ class PersistentNativeClock:
             raise PermissionError("independent clock authority required")
         self.authority=authority
         self.now_ns=now_ns
+        self.read_only=read_only
 
     @contextmanager
     def db(self):
         if not self.path.is_file() or self.path.stat().st_nlink!=1:
             raise ValueError("original native clock unavailable")
-        with closing(sqlite3.connect(self.path.as_uri()+"?mode=rw",uri=True,timeout=5)) as db,db:
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+        mode="ro" if self.read_only else "rw"
+        with closing(sqlite3.connect(self.path.as_uri()+"?mode="+mode,uri=True,timeout=5)) as db,db:
+            if self.read_only:
+                db.execute("PRAGMA query_only=ON")
+            else:
+                db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN" if self.read_only else "BEGIN IMMEDIATE")
             if (dict(db.execute("SELECT name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))!=SCHEMA
                     or db.execute("PRAGMA user_version").fetchone()!=(1,)
                     or db.execute("PRAGMA integrity_check").fetchall()!=[("ok",)]):
@@ -51,6 +56,8 @@ class PersistentNativeClock:
 
     def initialize(self,contract):
         """Explicit one-time administrative creation, never on automatic recovery."""
+        if self.read_only:
+            raise PermissionError("read-only native clock cannot initialize")
         keys={"resource_id","case_id","budget_seconds","contract_sha256","coordinator_identity","history"}
         if not isinstance(contract,dict) or set(contract)!=keys:
             raise ValueError("exact immutable case/coordination/history contract required")
