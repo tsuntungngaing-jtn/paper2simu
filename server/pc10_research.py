@@ -35,6 +35,8 @@ def planned_trials(p):
                  "seed_assignments", "parameter_bindings", "qois", "expand_endpoints"},
             "exact bounded research scope required")
     spec = r["case_spec"]
+    require(not isinstance(spec, dict) or "ua_contract" not in spec,
+            "UA strict tasks cannot use the historical baseline parameter executor")
     require(isinstance(spec, dict) and spec.get("current_task", "solve") == "solve",
             "original scientific case specification required")
     require(isinstance(r["controller_root"], str) and Path(r["controller_root"]).is_absolute(),

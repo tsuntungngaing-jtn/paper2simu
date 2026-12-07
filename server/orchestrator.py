@@ -60,7 +60,7 @@ class ClosedLoopController:
                 current_task=(item.get('affects') or ['solve'])[0], candidates=item.get('candidates') or [],
                 sensitivity='unknown')
             if req:
-                if explore and exploration.scientific_gap(item):
+                if explore and exploration.scientific_gap(item, spec):
                     req.update(requires_user=False, status='exploration_pending',
                                consequence_if_unresolved='Only dependent candidate/claim blocked',
                                next_action='A01/A02/A03/A09 propose bounded evidence-labeled candidates')

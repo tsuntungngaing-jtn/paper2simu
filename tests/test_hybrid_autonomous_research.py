@@ -62,6 +62,46 @@ class Exploration(TestCase):
             with self.assertRaisesRegex(ValueError,"budget"):
                 c.propose_exploration("p",[candidate(1.4)])
 
+    def test_ua_ai_only_conflict_creates_conditional_candidate_not_human_wait(self):
+        with TemporaryDirectory() as d:
+            s = spec()
+            s.update(ua_contract="UA-20261208", interaction_mode="AI_ONLY",
+                     execution_profile="STRICT_MULTI_AGENT", review_requirement="INDEPENDENT_REQUIRED")
+            s["missing_information"][0].update(requires_user=True,
+                evidence_status="CONFLICTING", conflict_refs=["paper table", "paper figure"])
+            controller = ClosedLoopController(d)
+            self.assertEqual(controller.start("p", s)["workflow_state"], "EVIDENCE_INTAKE")
+            self.assertFalse(controller.pending_decisions("p")[0]["requires_user"])
+            with self.assertRaisesRegex(ValueError, "conflicting source"):
+                controller.propose_exploration("p", [candidate()])
+            a = candidate()
+            a["evidence_refs"] = ["paper table", "paper figure", "physical estimate"]
+            proposal = controller.propose_exploration("p", [a])
+            self.assertEqual(controller.select_exploration("p", proposal["candidate_id"])
+                             ["dependency_admission"]["status"], "CONDITIONAL_READY")
+            self.assertFalse(controller.admit("p", "solve")["native_execution_authorized"])
+            self.assertFalse(controller.admit("p", "claim_validation")["success"])
+            self.assertEqual(controller.state("p")["initial_spec"], s)
+
+    def test_ua_human_participation_and_actual_authority_not_guessed(self):
+        for mode, external in (("HUMAN_PARTICIPATES", False), ("AI_ONLY", True)):
+            with self.subTest(mode=mode), TemporaryDirectory() as d:
+                s = spec()
+                s.update(ua_contract="UA-20261208", interaction_mode=mode,
+                         execution_profile="STRICT_MULTI_AGENT", review_requirement="INDEPENDENT_REQUIRED")
+                if external:
+                    s["missing_information"].append({"description":"resource authority", "affects":["solve"]})
+                controller = ClosedLoopController(d)
+                self.assertEqual(controller.start("p", s)["workflow_state"], "WAITING_FOR_USER")
+                self.assertFalse(controller.admit("p", "solve")["success"])
+                if external:
+                    a = controller.propose_exploration("p", [candidate()])
+                    self.assertFalse(controller.select_exploration("p", a["candidate_id"])
+                                     ["dependency_admission"]["success"])
+                else:
+                    with self.assertRaises(ValueError):
+                        controller.propose_exploration("p", [candidate()])
+
     def test_original_profile_unchanged(self):
         with TemporaryDirectory() as d:
             s=spec()

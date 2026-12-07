@@ -5,16 +5,33 @@ No native calls, new case clocks, simulated user approval or strict downgrade.
 """
 import math
 from .review_authority import content_digest
+from .native_first import UA_CONTRACT
 
 KINDS = {"paper_parameter", "paper_geometry", "paper_material", "paper_boundary", "paper_model_choice"}
+UA_KINDS = KINDS | {"paper_initial_condition", "paper_mesh", "paper_solver_setting", "paper_postprocessing_setting"}
 ORIGINS = {"digitized_estimate", "derived", "library", "documented_default", "assumption", "inferred", "fitted"}
 TASKS = {"solve", "physics_binding", "material_assignment", "geometry", "model_build", "calibration"}
+UA_TASKS = TASKS | {"mesh", "solver_configuration", "postprocessing"}
 FIELDS = {"quantity_id", "value", "unit", "origin", "range", "basis", "constraints",
           "evidence_refs", "falsifier", "calibration_refs", "validation_refs"}
 
 
+def interaction_mode(spec):
+    if "ua_contract" not in spec:
+        return None
+    if (spec["ua_contract"] != UA_CONTRACT
+            or spec.get("interaction_mode") not in ("AI_ONLY", "HUMAN_PARTICIPATES")
+            or spec.get("execution_profile") != "STRICT_MULTI_AGENT"
+            or spec.get("review_requirement") != "INDEPENDENT_REQUIRED"):
+        raise ValueError("explicit UA strict contract and interaction mode required")
+    return spec["interaction_mode"]
+
+
 def enabled(spec):
+    mode = interaction_mode(spec)
     p = spec.get("exploration_policy")
+    if mode == "AI_ONLY" and p is None:
+        raise ValueError("AI_ONLY requires the actual scoped conditional-exploration policy")
     if p is None:
         return False
     if (not isinstance(p, dict) or set(p) != {"mode", "authorization_ref", "max_candidates"}
@@ -25,7 +42,15 @@ def enabled(spec):
     return True
 
 
-def scientific_gap(item):
+def scientific_gap(item, spec=None):
+    mode = interaction_mode(spec or {})
+    if mode == "HUMAN_PARTICIPATES":
+        return False
+    if mode == "AI_ONLY":
+        # A generic scientific-input request is not external authority.
+        # Explicit mandatory decisions and non-scientific dependencies remain.
+        return (item.get("kind") in UA_KINDS
+                and item.get("mandatory_human_decision") is not True)
     return item.get("kind") in KINDS and item.get("requires_user") is not True
 
 
@@ -37,7 +62,7 @@ def validate_candidate(spec, assignments):
     if not enabled(spec):
         raise ValueError("conditional exploration not selected in original case policy")
     gaps = {m.get("quantity_id") or m["description"]: m for m in spec.get("missing_information", [])
-            if not m.get("resolved") and scientific_gap(m)}
+            if not m.get("resolved") and scientific_gap(m, spec)}
     if not isinstance(assignments, list) or not assignments or len(assignments) > len(gaps):
         raise ValueError("bounded candidate assignments to actual scientific gaps required")
     seen = set()
@@ -71,6 +96,13 @@ def validate_candidate(spec, assignments):
                 raise ValueError("explicit reference lists required")
         if not a["evidence_refs"]:
             raise ValueError("retain source/derivation/assumption evidence, not a bare guessed value")
+        if interaction_mode(spec) == "AI_ONLY" and gaps[q].get("evidence_status") == "CONFLICTING":
+            refs = gaps[q].get("conflict_refs")
+            if (not isinstance(refs, list) or len(refs) < 2
+                    or not all(isinstance(x, str) and x.strip() for x in refs)
+                    or len(set(refs)) != len(refs)
+                    or not set(refs).issubset(a["evidence_refs"])):
+                raise ValueError("retain every distinct original conflicting source in candidate evidence")
         if a["origin"] == "fitted" and not a["calibration_refs"]:
             raise ValueError("fitted parameter requires original calibration data identity")
         if set(a["calibration_refs"]) & set(a["validation_refs"]):
@@ -90,11 +122,12 @@ def admission(spec, task, candidate):
         if m.get("resolved") or task not in (m.get("affects") or []):
             continue
         q = m.get("quantity_id") or m["description"]
-        if scientific_gap(m) and q in assigned and task in TASKS:
+        tasks = UA_TASKS if interaction_mode(spec) == "AI_ONLY" else TASKS
+        if scientific_gap(m, spec) and q in assigned and task in tasks:
             conditional.append(q)
         else:
             blocked.append({"task":task,"reason":m["description"],"quantity_id":q,
-                            "next_action":"A01/A02/A03/A09 construct bounded candidate" if scientific_gap(m)
+                            "next_action":"A01/A02/A03/A09 construct bounded candidate" if scientific_gap(m, spec)
                                           else "resolve original mandatory dependency"})
     return {"success":not blocked,"status":"BLOCKED" if blocked else "CONDITIONAL_READY" if conditional else "PASS",
             "task":task,"blockers":blocked,"conditional_quantities":conditional,
