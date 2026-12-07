@@ -616,11 +616,21 @@ def request_registered_run(policy_sha256):
     require(isinstance(policy_sha256, str) and re.fullmatch("[0-9a-f]{64}", policy_sha256),
             "exact registered policy SHA-256 required")
     import win32com.client
-    scheduler = win32com.client.Dispatch("Schedule.Service")
-    scheduler.Connect()
-    task = scheduler.GetFolder(r"\Paper2Simu").GetTask("run-" + policy_sha256)
-    # No user arguments, executable, working directory, environment, or principal.
-    instance = task.Run(None)
+    import pywintypes
+    try:
+        scheduler = win32com.client.Dispatch("Schedule.Service")
+        scheduler.Connect()
+        task = scheduler.GetFolder(r"\Paper2Simu").GetTask("run-" + policy_sha256)
+        # The caller supplies no action arguments or principal.
+        instance = task.Run(None)
+    except pywintypes.com_error as exc:
+        code = exc.hresult & 0xffffffff
+        if code == 0x80070005:
+            raise PermissionError("fixed action access denied by Task Scheduler") from exc
+        if code in {0x80070002, 0x80070003}:
+            raise FileNotFoundError("original fixed action is not enrolled or visible") from exc
+        raise RuntimeError(f"fixed action request unconfirmed (HRESULT 0x{code:08X}); "
+                           "inspect the original task and operation before retrying") from exc
     return {"status": "REGISTERED_ACTION_REQUESTED", "instance": str(instance.InstanceGuid),
             "policy_sha256": policy_sha256, "native_execution": "UNVERIFIED"}
 

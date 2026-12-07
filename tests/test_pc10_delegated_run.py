@@ -14,7 +14,7 @@ class DelegatedRun(unittest.TestCase):
 
     def test_caller_has_no_control_over_action_or_service_arguments(self):
         client = Mock()
-        modules = {"win32com": SimpleNamespace(client=client), "win32com.client": client}
+        modules = {"pywintypes": SimpleNamespace(com_error=OSError), "win32com": SimpleNamespace(client=client), "win32com.client": client}
         with patch.dict(sys.modules, modules):
             result = entry.request_registered_run(self.digest)
         scheduler = client.Dispatch.return_value
@@ -24,6 +24,20 @@ class DelegatedRun(unittest.TestCase):
         folder.GetTask.assert_called_once_with("run-" + self.digest)
         folder.GetTask.return_value.Run.assert_called_once_with(None)
         self.assertEqual(result["native_execution"], "UNVERIFIED")
+
+    def test_scheduler_denial_propagates_without_fallback_or_registration(self):
+        client = Mock()
+        class Denied(OSError):
+            hresult = -2147024891
+        modules = {"win32com": SimpleNamespace(client=client), "win32com.client": client,
+                   "pywintypes": SimpleNamespace(com_error=Denied)}
+        task = client.Dispatch.return_value.GetFolder.return_value.GetTask.return_value
+        task.Run.side_effect = Denied()
+        with patch.dict(sys.modules, modules), patch.object(entry, "run") as direct:
+            with self.assertRaisesRegex(PermissionError, "access denied"):
+                entry.request_registered_run(self.digest)
+        task.Run.assert_called_once_with(None)
+        direct.assert_not_called()
 
     def test_invalid_selector_never_opens_scheduler(self):
         for invalid in (None, "", "../other", self.digest + "/another"):
