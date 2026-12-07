@@ -1,5 +1,7 @@
 # v0.6.6-dev: restore the working execution path before expanding infrastructure
 
+> **UA-20261208 precedence:** [latest confirmed user contract](autonomy-contract-ua-v066.md) governs new Skill-managed simulations: strict multi-agent and multiple independent AI reviews are required. Historical baseline/advisory lanes below remain only for already authorized historical work. Human participation is an interaction choice, not a profile downgrade. Project/batch once-only authorization and automatic in-scope review are required targets, not proven production capability. Actual authority, existing vetoes and original accounting remain binding.
+
 PC10 handoff: original non-Agent runs worked according to operator; current strict
 fixture has 0/2 bound reviewers, 0 dual signatures, 0/10 unattended field cases,
 0/20 A04 field cases. A07 actual SID and crypto import passed; ancestor path

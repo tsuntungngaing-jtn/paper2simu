@@ -1,5 +1,7 @@
 # Paper2Simu v0.5.1 — knowledge-guided, fault-tolerant orchestration
 
+> **UA-20261208 precedence:** [latest confirmed user contract](autonomy-contract-ua-v066.md) governs new Skill-managed simulations: strict multi-agent and multiple independent AI reviews are required. Historical baseline/advisory lanes below remain only for already authorized historical work. Human participation is an interaction choice, not a profile downgrade. Project/batch once-only authorization and automatic in-scope review are required targets, not proven production capability. Actual authority, existing vetoes and original accounting remain binding.
+
 Read [integrated system requirements](multi-agent-system-v0.5.1.md), [role registry](../agent-knowledge/registry.json), [native workflow](native-supervised-workflow.md) and existing task prompts. These supersede the 0.5.0 parent-as-writer rule for multi-agent mode. Baselines remain separate. Parent = Orchestrator only; nine specialists including sole Executor. Maximum three concurrent specialist threads by default, no nested delegation. Accuracy and independent evidence take priority over token savings; no redundant calls. This is a host-driven skill with offline guards, not a deployed daemon or enforced MCP ACL.
 
 ## Deployment and actual authority

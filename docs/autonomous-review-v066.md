@@ -1,5 +1,7 @@
 # v0.6.6-dev autonomous review, optional human supervision
 
+> **UA-20261208 precedence:** [latest confirmed user contract](autonomy-contract-ua-v066.md) governs new Skill-managed simulations: strict multi-agent and multiple independent AI reviews are required. Historical baseline/advisory lanes below remain only for already authorized historical work. Human participation is an interaction choice, not a profile downgrade. Project/batch once-only authorization and automatic in-scope review are required targets, not proven production capability. Actual authority, existing vetoes and original accounting remain binding.
+
 This adds a real callable automatic issuance path for the **A04 isolated create/parameter/save fixture only**. No new native production model builder, actual Windows deployment, commercial solve adapter, general ReviewAuthority issuer or full P044 closure is claimed. Do not enable production or downgrade verified mandatory gates.
 
 ## Run modes

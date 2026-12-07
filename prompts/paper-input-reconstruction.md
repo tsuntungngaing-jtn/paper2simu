@@ -27,6 +27,10 @@
 
 输出建立 QOI_CONTRACT：`metric_id | case | formula | domain/boundary | weight | time_window | reference/unit | source | digitization_uncertainty | scorer_version`。校准前冻结。比如总体换热系数不能换成局部换热系数平均；底面极差不能换成全模型极差；温度与温升分别定义。更正提取错误后，同版本重新评价所有可比较保存解，不能只重算有利试点。
 
+## UA-20261208 科学缺失与冲突
+
+AI_ONLY 不等待用户补论文参数，主动估计并建立合理条件模型；HUMAN_PARTICIPATES 按明确意愿持续交互。保留矛盾来源双方、单位/工况归属、假设值及范围、推导、证伪条件与独立 AI 审核。对冲突用 typed scientific gap、evidence_status=CONFLICTING、conflict_refs（至少两个原来源），候选引用双方。不唯一确定作者设置不构成跳过理由；先尝试物理适定的条件分支。真实授权、预算、历史不得估计或伪造。
+
 ## 2. 缺失信息的推理顺序
 
 在任务授权内依次尝试，并记录推理链：

@@ -1,5 +1,7 @@
 # PC10 R06–R10 — coordinated registration lifecycle repair
 
+> **UA-20261208 precedence:** [latest confirmed user contract](autonomy-contract-ua-v066.md) governs new Skill-managed simulations: strict multi-agent and multiple independent AI reviews are required. Historical baseline/advisory lanes below remain only for already authorized historical work. Human participation is an interaction choice, not a profile downgrade. Project/batch once-only authorization and automatic in-scope review are required targets, not proven production capability. Actual authority, existing vetoes and original accounting remain binding.
+
 Source: PC10 recovery report after d60d0fe and the unregistered P044 draft;
 the 2026-12-02 full-chain issue table. The old elevated preparation exited
 on stale worker_python before checking original resource, clock or window.
