@@ -31,6 +31,12 @@ REQUIRED_PATHS = {"SKILL.md","README.md","LICENSE","pyproject.toml","server/main
 
 def publication_path(rel):
     rel = Path(rel)
+    # Development snapshots can include private evidence references. Keep the
+    # complete development subtree outside distributable solver packages.
+    if rel.parts[:2] == ('docs', 'trellis'):
+        return False
+    if rel.parent == Path('tests') and rel.name.startswith('test_trellis_'):
+        return False
     if any(part in SKIP_PARTS or part.endswith('.egg-info') for part in rel.parts):
         return False
     if len(rel.parts)==1:

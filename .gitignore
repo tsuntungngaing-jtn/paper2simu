@@ -5,6 +5,13 @@ __pycache__/
 _tmp_test/
 *.egg-info/
 .env
+# Private development evidence, per-session state and local handoffs.
+/docs/trellis/private-history/
+/.trellis/tasks/
+/.trellis/workspace/
+/.trellis/.runtime/
+/.trellis/.developer
+/.trellis/.current-task
 .env.*
 !.env.example
 .mcp-token
