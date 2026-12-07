@@ -14,6 +14,11 @@ spec.loader.exec_module(release)
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_development_artifacts_stay_outside_skill_distribution(self):
+        for name in ['docs/trellis/metro.html', 'docs/trellis/private-history/incident.md',
+                     '.trellis/workspace/developer/journal-1.md']:
+            self.assertFalse(release.publication_path(Path(name)), name)
+
     def fixture(self, root):
         for name in ['SKILL.md','README.md','LICENSE','pyproject.toml','server/main.py',
                      'vendor/installed-mcp/LICENSE','examples/catalog.json',

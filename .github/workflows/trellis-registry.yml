@@ -1,0 +1,26 @@
+name: Development identifier registry
+on:
+  pull_request:
+    paths:
+      - 'docs/trellis/**'
+      - '.trellis/spec/**'
+      - '.github/workflows/trellis-registry.yml'
+permissions:
+  contents: read
+jobs:
+  registry:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate identifiers against reviewed base
+        env:
+          REVIEW_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base="$REVIEW_BASE"
+          if ! git cat-file -e "$base:docs/trellis/registry.json" 2>/dev/null; then
+            base=162d9b46dd497fe261913ab06a4dc4d01cc67729
+          fi
+          python docs/trellis/check_registry.py --base "$base"
+          python -m unittest discover -s docs/trellis/tests -p 'test_*.py'
