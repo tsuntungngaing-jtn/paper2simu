@@ -5,7 +5,7 @@ import json
 import unittest
 
 
-HERE = Path(__file__).resolve().parents[1] / "docs" / "trellis"
+HERE = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("check_registry", HERE / "check_registry.py")
 registry = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(registry)

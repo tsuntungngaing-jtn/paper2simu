@@ -4,7 +4,6 @@ on:
     paths:
       - 'docs/trellis/**'
       - '.trellis/spec/**'
-      - 'tests/test_trellis_registry.py'
       - '.github/workflows/trellis-registry.yml'
 permissions:
   contents: read
@@ -24,4 +23,4 @@ jobs:
             base=162d9b46dd497fe261913ab06a4dc4d01cc67729
           fi
           python docs/trellis/check_registry.py --base "$base"
-          python -m unittest discover -s tests -p test_trellis_registry.py
+          python -m unittest discover -s docs/trellis/tests -p 'test_*.py'

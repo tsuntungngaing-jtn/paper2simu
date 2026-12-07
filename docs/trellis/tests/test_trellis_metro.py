@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 
-HERE = Path(__file__).resolve().parents[1] / "docs" / "trellis"
+HERE = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("metro_projection", HERE / "metro_projection.py")
 projection = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(projection)

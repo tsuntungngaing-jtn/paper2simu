@@ -36,4 +36,4 @@ Use a single v2 object from the reviewed bundle for interactive file import. Eac
 
 ## Controlled browser checks
 
-With Python Playwright installed, set `METRO_BROWSER` to an installed Chromium-family executable and run `python tests/test_trellis_metro.py -v`. The tests use temporary, explicitly synthetic scopes. Verify delivery separately against the private retained snapshots. Testing the read-only UI does not exercise a native solver.
+With Python Playwright installed, set `METRO_BROWSER` to an installed Chromium-family executable and run `python docs/trellis/tests/test_trellis_metro.py -v`. The tests use temporary, explicitly synthetic scopes. Verify delivery separately against the private retained snapshots. Testing the read-only UI does not exercise a native solver.

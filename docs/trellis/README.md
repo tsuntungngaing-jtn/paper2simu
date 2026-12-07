@@ -20,7 +20,7 @@ With a trusted base commit containing the registry run:
 
 ```sh
 python docs/trellis/check_registry.py --base <previous-reviewed-commit>
-python -m pytest -q tests/test_trellis_registry.py
+python -m pytest -q docs/trellis/tests/test_trellis_registry.py
 ```
 
 Use a trusted prior commit for deletion and reassignment checks. A registry compared with itself only verifies internal consistency. The original proposal has 22 stations, six interface routes and eight development tasks. Development dependencies in the registry do not define solver gates.
