@@ -291,11 +291,6 @@ class LocalPolicy:
                 and receipt.get("disposition") == "EXCLUSIVE_ADMITTED"
                 and isinstance(receipt.get("observations"), list) and receipt["observations"],
                 "actual resource/license/other-entry disposition missing")
-        for ref in receipt["observations"]:
-            # Retain actual original observation bytes; do not turn a bare
-            # allow boolean or a search result into resource proof.
-            path = protected(ref["path"], self.sid)
-            require(digest(ref["sha256"]) and sha_file(path) == ref["sha256"], "resource observation drift")
         if fixture_only(p):
             from .pc10_enrollment import verify_fixture_binding
             verify_fixture_binding(p, receipt, self.sid)
@@ -316,6 +311,11 @@ class LocalPolicy:
         ref = p["resource_receipt"]
         require(sha_file(protected(ref["path"], self.sid)) == ref["sha256"],
                 "actual resource receipt changed")
+        for ref in self.receipt["observations"]:
+            # Retain actual original observation bytes; do not turn a bare
+            # allow boolean or a search result into resource proof.
+            path = protected(ref["path"], self.sid)
+            require(digest(ref["sha256"]) and sha_file(path) == ref["sha256"], "resource observation drift")
         if p.get("window_authorization") is not None:
             window_ref=p["window_authorization"]
             require(sha_file(protected(window_ref["path"],self.sid))==window_ref["sha256"],

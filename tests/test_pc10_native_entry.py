@@ -367,7 +367,12 @@ class EntryIntegration(unittest.TestCase):
              patch.object(enrollment, "protected", side_effect=lambda path, sid: Path(path)):
             result = native.register_policy(request, target)
             self.assertEqual(result["status"], "LOCAL_POLICY_REGISTERED")
-            self.assertEqual(native.LocalPolicy(target).data, p)
+            loaded = native.LocalPolicy(target)
+            self.assertEqual(loaded.data, p)
+            loaded.recheck()
+            record.write_text("superseded allocation")
+            with self.assertRaisesRegex(PermissionError, "resource observation drift"):
+                loaded.recheck()
             self.assertFalse(Path(p["coordination_db"]).exists())
             self.assertFalse((self.root / "native-clock.sqlite").exists())
             with self.assertRaises(PermissionError):

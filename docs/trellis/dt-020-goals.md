@@ -1,0 +1,14 @@
+# DT-020 development goal registry
+
+This record uses the original DT-020 operation and budget. Status describes the whole goal. Tests on controlled records do not certify a Windows principal or license.
+
+| Goal | Status | Dependency and failure evidence | Change scope | Positive / negative acceptance | Verification and remaining work |
+|---|---|---|---|---|---|
+| G01 CI | IN_PROGRESS | PR 57 head 01bb6c5; prior queue double lacked effective window method | CI/test interfaces | All applicable jobs pass; no newly skipped coverage or relaxed safety tests | Six successful checks at 01bb6c5; repeat after each change |
+| G02 Delegation | IN_PROGRESS | LocalPolicy starts with windows_admin; receipt evidence drift after load was accepted | Protected policy, scoped executor and trusted history | Authorized execution with original accounting; others denied writes and execution | Observation drift regression failed before fix, 21 entry tests passed after; principal split and real ACL verification outstanding |
+| G03 Resume | IN_PROGRESS | Original B13; policy SHA pins deployment | Attach-window, queue, deployment continuity | Fresh scoped chain preserves counts and history; reject expired grants, replay and cross-scope use | Baseline tests exist; qualify deployment transition and full renewal matrix |
+| G04 Diagnostics | IN_PROGRESS | Absent original ledger; protected and public diagnostics differ | Identity, check, progress, preflight, adoption and doctor | Read available metadata; no ledger creation, Worker, license or submission | Existing read-only implementations; full entrypoint side-effect verification pending |
+| G05 Positive execution | IN_PROGRESS | Requires original operation, scoped resource and budget | Owned Worker, evidence, release and settlement | Complete controlled chain; handle stop, crash, failure, ACK loss and duplicate work | Entry suite passed locally; complete scenario mapping and process-level tests pending |
+| G06 Baseline | PENDING | Prior historical comparison and G05 | Historical worker and current caller differential | Useful execution retained; unsafe histories continue to block | See existing architecture differential; restoration against complete execution milestones pending |
+| G07 PC10 readiness | BLOCKED_EXTERNAL | Actual resource disposition and applicable window unavailable | Existing DT-020 field handoff | Original model, IDs and 14400s budget; reject invented bindings | Retained preflight and operator readback; authority disposition and registered deployment unresolved |
+| G08 Delivery | PENDING | G01–G06 and release review | Offline suite, controlled integration, CI and deployment prompt | Verified branch ready for authorized merge; no commercial solve from central tests | Draft PR 57, final regression and merge outstanding |
