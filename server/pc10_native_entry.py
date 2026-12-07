@@ -23,7 +23,7 @@ from .pc10_native_policy import (LocalPolicy, canonical, durable, protected, rea
 from .review_authority import content_digest
 
 
-def bind_identity(policy, name, path, binding):
+def bind_identity(policy, name, path, binding, *, read_only=False):
     pin = policy.audit / name
     st = path.stat()
     actual = dict(binding, path=str(path), device=st.st_dev, inode=st.st_ino)
@@ -31,24 +31,30 @@ def bind_identity(policy, name, path, binding):
         require(json.loads(protected(pin, policy.sid).read_bytes()) == actual,
                 "original protected " + name + " identity changed")
     else:
+        require(not read_only, "original protected identity pin unavailable; diagnostic does not create it")
         durable(pin, actual)
     return actual
 
 
-def open_domain(policy):
+def open_domain(policy, *, read_only=False):
     p = policy.data
     path = canonical(p["coordination_db"], False)
-    policy.recheck()
+    if read_only:
+        policy.check_integrity()
+    else:
+        policy.recheck()
     if not path.exists():
+        require(not read_only, "original Coordinator unavailable; diagnostic does not initialize it")
         require(p["enrollment"] == "FIRST" and not (policy.audit / "domain.json").exists()
                 and not any(policy.audit.glob("run-*")),
                 "original Coordinator unavailable; no replacement")
         initialize(path, p["resource_id"], roots=policy.roots)
     protected(path, policy.sid)
-    c = Coordinator(path, p["resource_id"])
+    c = Coordinator(path, p["resource_id"], read_only=read_only)
     require(set(c.roots()) == set(policy.roots), "actual original resource roots differ")
     bind_identity(policy, "domain.json", c.path,
-                  {"resource_id": c.resource_id, "roots": sorted(str(x) for x in c.roots())})
+                  {"resource_id": c.resource_id, "roots": sorted(str(x) for x in c.roots())},
+                  read_only=read_only)
     # Domain identity is not write admission. Check history only for a
     # concrete operation inside its original Coordinator reservation.
     runtime = SimpleNamespace(reconciliation_trust=p["reconciliation_trust"],
@@ -388,6 +394,12 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
             raise RuntimeError("fixture returned before forced stop; deadline NOT_VERIFIED")
         require(not stop_state, "owned stop requested during call")
         saved = worker.save_and_close(record)
+        target = Path(prep["result_path"])
+        require(isinstance(saved, dict) and saved.get("reopened_nonempty") is True
+                and saved.get("result_path") == str(target)
+                and target.is_file() and target.stat().st_size > 0
+                and saved.get("result_sha256") == sha_file(target),
+                "saved solution reopen or original output digest unverified")
     except BaseException as exc:
         error = {"type": type(exc).__name__, "message": str(exc)[:8192]}
         record("error", error)
@@ -587,6 +599,8 @@ def run_queue(path):
     reports=[]
     for p in policies:
         require(protected(queue_path,sid).read_bytes()==raw,"approved queue changed")
+        require(len({p.effective_submission_window_ns() for p in policies})==1,
+                "queue effective management windows differ")
         p.recheck()
         result=run(p)
         reports.append({"case_id":p.data["clock_contract"]["case_id"],"result":result})
@@ -596,13 +610,39 @@ def run_queue(path):
     return {"status":"QUEUE_COMPLETE","cases":reports}
 
 
+def request_registered_run(policy_sha256):
+    """Request an existing fixed action. Task Scheduler enforces the caller ACL."""
+    import re
+    require(isinstance(policy_sha256, str) and re.fullmatch("[0-9a-f]{64}", policy_sha256),
+            "exact registered policy SHA-256 required")
+    import win32com.client
+    import pywintypes
+    try:
+        scheduler = win32com.client.Dispatch("Schedule.Service")
+        scheduler.Connect()
+        task = scheduler.GetFolder(r"\Paper2Simu").GetTask("run-" + policy_sha256)
+        # The caller supplies no action arguments or principal.
+        instance = task.Run(None)
+    except pywintypes.com_error as exc:
+        code = exc.hresult & 0xffffffff
+        if code == 0x80070005:
+            raise PermissionError("fixed action access denied by Task Scheduler") from exc
+        if code in {0x80070002, 0x80070003}:
+            raise FileNotFoundError("original fixed action is not enrolled or visible") from exc
+        raise RuntimeError(f"fixed action request unconfirmed (HRESULT 0x{code:08X}); "
+                           "inspect the original task and operation before retrying") from exc
+    return {"status": "REGISTERED_ACTION_REQUESTED", "instance": str(instance.InstanceGuid),
+            "policy_sha256": policy_sha256, "native_execution": "UNVERIFIED"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "check", "progress", "run", "run-fixtures", "run-queue"])
+    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue", "request-run", "run-registered"])
+    parser.add_argument("--policy-sha256", help="digest bound to the registered fixed action")
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--request", type=Path)
     parser.add_argument("--resource-receipt",type=Path,help="existing actual protected resource disposition")
-    parser.add_argument("--window-receipt",type=Path,help="existing protected management window authorization for unregistered draft")
+    parser.add_argument("--window-receipt",type=Path,help="existing protected management window authorization for draft or registered policy")
     parser.add_argument("--output-draft",type=Path,help="new private output draft; never overwrite original")
     parser.add_argument("--phase-review",type=Path,help="existing actual reviewed phase evidence")
     parser.add_argument("--queue",type=Path,help="protected ordered queue of already approved policies")
@@ -612,17 +652,30 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "identity":
-            from .pc10_native_policy import deployment_identity
-            result = dict(host=windows_admin(), **deployment_identity())
+            from .pc10_native_policy import deployment_identity, windows_identity
+            result = dict(host=windows_identity(), **deployment_identity(), native_execution_authorized=False)
             if args.skill is not None:
                 path=canonical(args.skill)
                 require(path.is_file(),"exact installed Skill file required")
                 result["skill"]={"path":str(path),"sha256":sha_file(path)}
             if args.policy is not None:
-                policy=LocalPolicy(args.policy)
-                result["policy"]={"path":str(policy.path),"sha256":policy.sha,
-                                  "resource_id":policy.data["resource_id"],
-                                  "native_execution_authorized":False}
+                if not result["host"]["administrator"]:
+                    result["policy"]={"status":"NOT_INSPECTED_REQUIRES_ADMIN",
+                                      "native_execution_authorized":False}
+                else:
+                    policy=LocalPolicy(args.policy)
+                    result["policy"]={"path":str(policy.path),"sha256":policy.sha,
+                                      "resource_id":policy.data["resource_id"],
+                                      "native_execution_authorized":False}
+        elif args.command == "request-run":
+            result = request_registered_run(args.policy_sha256)
+        elif args.command == "run-registered":
+            if args.policy is None or args.policy_sha256 is None:
+                parser.error("run-registered requires --policy and --policy-sha256")
+            policy = LocalPolicy(args.policy)
+            require(policy.sha == args.policy_sha256 and not fixture_only(policy.data),
+                    "fixed action does not match registered production policy")
+            result = run(policy)
         elif args.command == "prepare-registration":
             if args.request is None:
                 parser.error("prepare-registration requires --request")
@@ -637,6 +690,11 @@ def main():
             if args.policy is None or args.phase_review is None or not args.approve:
                 parser.error("attach-phase-review requires --policy --phase-review --approve")
             result=attach_phase_review(LocalPolicy(args.policy),args.phase_review)
+        elif args.command == "attach-window":
+            if args.policy is None or args.window_receipt is None or not args.approve:
+                parser.error("attach-window requires --policy --window-receipt --approve")
+            from .pc10_native_policy import attach_window
+            result=attach_window(LocalPolicy(args.policy),args.window_receipt)
         elif args.command == "run-queue":
             if args.queue is None:
                 parser.error("run-queue requires --queue")
@@ -648,7 +706,7 @@ def main():
         else:
             if args.policy is None:
                 parser.error("--policy required")
-            policy = LocalPolicy(args.policy)
+            policy = LocalPolicy(args.policy, observation_only=args.command in {"progress", "check"})
             if fixture_only(policy.data):
                 require(args.command in {"check", "run-fixtures"},
                         "independent grant permits only fixture checks and execution")
@@ -658,7 +716,7 @@ def main():
             elif args.command == "run-fixtures":
                 result = run_fixtures(policy)
             elif args.command == "check":
-                c, check = open_domain(policy)
+                c, check = open_domain(policy, read_only=True)
                 result = dict(status="DOMAIN_CHECKED", roots=[str(x) for x in c.roots()],
                               active=[x for x in c.inspect() if not x["released"]],
                               native_execution_authorized=False, operation_admission="NOT_EVALUATED")

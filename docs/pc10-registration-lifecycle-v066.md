@@ -80,11 +80,20 @@ phase review, window expiry and window_authorization reference. It binds
 resource, roots, original contract/history, operation identities, limits,
 historical count and actual resource disposition. The reference is retained
 in the newly registered policy and verified by LocalPolicy; no stale scope
-or quota change. The administrator must supply actual management evidence;
-this tool does not generate an authorization or extend a live registered
-policy. If a registered policy needs renewal, use the actual management
-procedure and preserve original policy/claim/clock identity; no automatic
-registered-policy renewal is implemented here. An absent or expired actual
+or quota change. The administrator must supply actual management evidence. For an already
+registered production policy on the matching pinned deployment, attach a
+real management receipt using:
+
+    python -I -m server.pc10_native_entry attach-window --policy <original-policy> --window-receipt <actual-receipt> --approve
+
+The receipt must bind the same window scope and previous effective expiry.
+The administrator-only attachment is append-only and binds the exact
+registered policy SHA. New submissions revalidate the contiguous receipt
+chain; old policy bytes, original clock, count, limits and resource remain
+unchanged. No automatic renewal, fixture renewal, authorization expiry
+extension, or source fingerprint migration is provided. A policy pinned
+to older source requires its own authorized deployment recovery, not a
+silent fingerprint rewrite. An absent or expired actual
 window blocks new submission, not independent research preparation or
 already-recorded evidence. No new approvals for ordinary scientific
 hypotheses. Task authorization and submission window remain distinct.
@@ -116,3 +125,5 @@ Do not repeat a broad acceptance round. Resolve real missing prerequisites
 at their source; start P044 through the actual approved entry only when
 admissible. All nine specialist roles and strict gates unchanged. No new
 production deployment or solver execution is claimed from this change.
+
+Development follow-up: [DT-020 scoped recovery record](trellis/dt-020-native-recovery-followup.md).

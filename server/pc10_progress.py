@@ -6,6 +6,7 @@ can support numerical comparisons, not unique identification of paper facts.
 """
 import json
 import math
+import sqlite3
 import time
 from pathlib import Path
 
@@ -55,14 +56,17 @@ def progress(policy):
             "denominator":"exact production operations in original policy, excluding fixtures",
             "software_ci":"NOT_OBSERVED_BY_NATIVE_HOST",
             "evidence_status":"UNVERIFIED","native_execution_authorized":False,
-            "submission_window_expires_ns":p["submission_window_expires_ns"],
-            "submission_window_state":"OPEN" if time.time_ns()<p["submission_window_expires_ns"] else "EXPIRED",
+            "submission_window_expires_ns":None,
+            "submission_window_state":"UNVERIFIED",
             "clock":None,"operations":[],"counts":None,
             "independent_scientific_acceptance":"NOT_ASSESSED_BY_THIS_PROJECTION"}
-    errors=(ValueError,PermissionError,OSError,RuntimeError,KeyError,TypeError,AttributeError)
+    errors=(ValueError,PermissionError,OSError,RuntimeError,KeyError,TypeError,AttributeError,sqlite3.Error)
     try:
+        expiry=policy.effective_submission_window_ns()
+        report.update(submission_window_expires_ns=expiry,
+                      submission_window_state="OPEN" if time.time_ns()<expiry else "EXPIRED")
         cpath,domain=_pinned(policy,"coordination_db","domain.json")
-        c=Coordinator(cpath,p["resource_id"])
+        c=Coordinator(cpath,p["resource_id"],read_only=True)
         require(set(c.roots())==set(policy.roots) and domain.get("roots")==sorted(str(x) for x in c.roots()),
                 "original resource roots changed")
         clockpath,pin=_pinned(policy,"production_clock","production-clock.json")
@@ -70,7 +74,7 @@ def progress(policy):
         contract=dict(p["clock_contract"],resource_id=c.resource_id,
             coordinator_identity=content_digest(dict(path=str(cpath),device=st.st_dev,inode=st.st_ino,resource_id=c.resource_id)))
         require(pin.get("contract_sha256")==content_digest(contract),"original clock contract changed")
-        clock=PersistentNativeClock(clockpath,policy.authority(contract))
+        clock=PersistentNativeClock(clockpath,policy.authority(contract),read_only=True)
         timing=clock.status()
         rows=[]
         criteria=research["case_spec"]["acceptance_spec"]["criteria"] if research else None

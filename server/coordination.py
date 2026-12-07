@@ -137,18 +137,28 @@ def _job(row: sqlite3.Row) -> dict:
 
 
 class Coordinator:
-    def __init__(self, path: str | Path, resource_id: str):
+    def __init__(self, path: str | Path, resource_id: str, *, read_only: bool = False):
         _nonempty(resource_id, "resource ID")
         self.path = Path(path).resolve()
         self.resource_id = resource_id
+        self.read_only = read_only
 
     @contextmanager
     def _transaction(self):
         try:
-            with closing(_open(self.path)) as db:
-                db.execute("PRAGMA synchronous = FULL")
+            if self.read_only:
+                connection = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True,
+                                             timeout=5, isolation_level=None)
+                connection.row_factory = sqlite3.Row
+            else:
+                connection = _open(self.path)
+            with closing(connection) as db:
+                if self.read_only:
+                    db.execute("PRAGMA query_only = ON")
+                else:
+                    db.execute("PRAGMA synchronous = FULL")
                 db.execute("PRAGMA foreign_keys = ON")
-                db.execute("BEGIN IMMEDIATE")
+                db.execute("BEGIN" if self.read_only else "BEGIN IMMEDIATE")
                 clock = self._validate(db)
                 yield db, clock
                 db.commit()

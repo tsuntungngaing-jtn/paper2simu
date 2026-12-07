@@ -46,7 +46,7 @@ def window_scope(p):
         {*DEPLOYMENT,"submission_window_expires_ns","window_authorization","phase_review"}})
 
 
-def read_window(p,ref,sid,*,previous=None):
+def read_window(p,ref,sid,*,previous=None,require_current=True):
     r=read_ref(ref,sid)
     require(isinstance(r,dict) and set(r)=={
         "schema","scope_sha256","previous_expires_ns","expires_ns","authorized_at_ns","observations"}
@@ -59,7 +59,7 @@ def read_window(p,ref,sid,*,previous=None):
     if previous is None:
         require(p["submission_window_expires_ns"]==r["expires_ns"],"approved window differs")
     else:
-        require(previous==r["previous_expires_ns"] and time.time_ns()<r["expires_ns"],
+        require(previous==r["previous_expires_ns"] and (not require_current or time.time_ns()<r["expires_ns"]),
                 "actual renewed window does not replace the original expired window")
     _refs(r["observations"],sid)
     return r
