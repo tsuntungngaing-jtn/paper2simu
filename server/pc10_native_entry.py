@@ -601,9 +601,25 @@ def run_queue(path):
     return {"status":"QUEUE_COMPLETE","cases":reports}
 
 
+def request_registered_run(policy_sha256):
+    """Request an existing fixed action. Task Scheduler enforces the caller ACL."""
+    import re
+    require(isinstance(policy_sha256, str) and re.fullmatch("[0-9a-f]{64}", policy_sha256),
+            "exact registered policy SHA-256 required")
+    import win32com.client
+    scheduler = win32com.client.Dispatch("Schedule.Service")
+    scheduler.Connect()
+    task = scheduler.GetFolder(r"\Paper2Simu").GetTask("run-" + policy_sha256)
+    # No user arguments, executable, working directory, environment, or principal.
+    instance = task.Run(None)
+    return {"status": "REGISTERED_ACTION_REQUESTED", "instance": str(instance.InstanceGuid),
+            "policy_sha256": policy_sha256, "native_execution": "UNVERIFIED"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue"])
+    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue", "request-run", "run-registered"])
+    parser.add_argument("--policy-sha256", help="digest bound to the registered fixed action")
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--request", type=Path)
     parser.add_argument("--resource-receipt",type=Path,help="existing actual protected resource disposition")
@@ -632,6 +648,15 @@ def main():
                     result["policy"]={"path":str(policy.path),"sha256":policy.sha,
                                       "resource_id":policy.data["resource_id"],
                                       "native_execution_authorized":False}
+        elif args.command == "request-run":
+            result = request_registered_run(args.policy_sha256)
+        elif args.command == "run-registered":
+            if args.policy is None or args.policy_sha256 is None:
+                parser.error("run-registered requires --policy and --policy-sha256")
+            policy = LocalPolicy(args.policy)
+            require(policy.sha == args.policy_sha256 and not fixture_only(policy.data),
+                    "fixed action does not match registered production policy")
+            result = run(policy)
         elif args.command == "prepare-registration":
             if args.request is None:
                 parser.error("prepare-registration requires --request")
