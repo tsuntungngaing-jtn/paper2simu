@@ -61,6 +61,7 @@ class ProductionComposition(TestCase):
                        process_created_ns=self.identity["birth_ns"])
         self.started_calls=[]; self.waits=[]; self.workers=[]; self.authority_checks=[]
         self.gateway_opened=[]
+        self.pending_rosters={}
         self.deny_project=False;self.deny_role=None;self.missing_signer=None;self.force_stop=False
         self.preparation_ns=20*NS
         self.live_resource_change=False
@@ -264,7 +265,7 @@ class ProductionComposition(TestCase):
                             vendor_build="controlled-build",solver_tag="sol1",comsol_version="6.4")
             def solve_once(self,*,arm,started,returned,record):
                 arm(dict(phase="ready",nonce="nonce",at_ns=outer.now))
-                contract,events=outer.clock.attempt("op")
+                contract,events=outer.clock.attempt(self.scope["operation_id"])
                 outer.assertEqual(set(events),{"reserve"}) # no fabricated pre-release start
                 self.recheck()
                 outer.now+=2*NS
@@ -299,7 +300,7 @@ class ProductionComposition(TestCase):
             for role,g in self.gateways.items():
                 launches[role]=dict(config=dict(profile=str(self.root/("profile-"+role)),
                     workspace=str(g.cwd),gateway_db=str(g.db),production_access=False),
-                    enrollment=g.enrollment,roster=g.roster,authority=self.authority,
+                    enrollment=g.enrollment,roster=self.pending_rosters.get(role,g.roster),authority=self.authority,
                     environment={},receipt_key=g.key,isolated_launcher=lambda *args:None,
                     observe_process=lambda *args:None)
             # The external App Server launcher is controlled, not the
@@ -312,7 +313,15 @@ class ProductionComposition(TestCase):
                     self.assertEqual(kw["append_project_sha256"],project_sha256(self.config["project"]))
                 else:
                     self.assertNotIn("append_project_sha256",kw)
-                return self.gateways[role]
+                g=self.gateways[role]
+                # Preserve the existing gateway DB and receipt key across
+                # an independently approved additive production reopen.
+                if kw["roster"]!=g.roster:
+                    g=HostGateway(g.db,enrollment=g.enrollment,roster=kw["roster"],
+                        authority=kw["authority"],client=g.client,cwd=g.cwd,receipt_key=g.key,
+                        append_project_sha256=kw.get("append_project_sha256"))
+                    self.gateways[role]=g
+                return g
             with patch("server.pc10_host_primitives.protected",lambda p,sid:Path(p)), \
                  patch.object(integration,"open_isolated_gateway",side_effect=open_controlled) as opening:
                 result=integration.run_enrolled_ua_project(self.config_path,runtime=self.runtime,
@@ -375,6 +384,7 @@ class ProductionComposition(TestCase):
         case=self.project["cases"][0]
         trial=case["trials"][0]
         case["sealed"]=False
+        case["spec"]["exploration_policy"]["max_candidates"]=2
         case["candidate_scope"]=dict(native_scope={k:v for k,v in self.scope.items()
                 if k not in {"operation_id","expires_ns"}},
             capability_sha256=content_digest(self.cap),parameters={"T":{"unit":"K","range":[80,100]}})
@@ -432,19 +442,76 @@ class ProductionComposition(TestCase):
         self.assertIn("ua_project_grant_live",self.authority_checks)
         self.assertGreater(self.authority_checks.count("ua_project_resource_scope"),1)
         self.assertEqual(len(self.workers),1)
-        # The protected original result and original independent reviewer
-        # records remain valid historical evidence after the trial expires.
+        # Controlled, independently approved second candidate using the
+        # original reopened result. No additional human grant or resource
+        # receipt; real Gateway SQLite and signer crypto, controlled AI/vendor.
         old_state=ClosedLoopController(self.cases).state("case")
+        stable_project=project_sha256(self.project)
+        old_receipts={}
+        for role,g in self.gateways.items():
+            b=self.config["operations"]["op"]["review_bindings"][0][role]
+            old_receipts[role]=json.loads(g.lookup_original(b))
+            self.assertTrue(g.verify_receipt(old_receipts[role]))
+        original_resource=self.resource.read_bytes()
+        original_grant=receipt.read_bytes()
+        original_policy=Path(self.config["operations"]["op"]["review_policy"]).read_bytes()
         self.now=self.scope["expires_ns"]+NS
+        self.scope=dict(self.scope,operation_id="op-2",expires_ns=self.project["expires_ns"])
+        self.review_scope=dict(self.scope,native_run_id="run-2",
+            capability_sha256=content_digest(self.cap),native_peer=self.peer)
+        self.policy=dict(self.policy,expires_ns=self.scope["expires_ns"],
+                         scopes=[content_digest(self.review_scope)])
+        policy=self.write("policy-2.json",self.policy)
+        second=dict(scope=self.scope,capability=self.cap,native_run_id="run-2",
+            assignments=[dict(trial["assignments"][0],value=90,
+                basis="controlled follow-up of original reopened result",
+                evidence_refs=["sha256:"+sha_file(self.summary)])],
+            summary_path=str(self.root/"summary-2.json"))
+        op=json.loads(json.dumps(self.config["operations"]["op"]))
+        op["review_policy"]=str(policy)
+        op["preparation"].update(result_path=str(self.out/"result-2.mph"),
+            progress_path=str(self.out/"progress-2.log"),parameter_updates={"T0":"90[K]"})
+        new_bindings={};new_renewal={}
+        for role,g in self.gateways.items():
+            roster=dict(g.roster);prompts=[]
+            for round_id,destination in (("initial",new_bindings),("renewal",new_renewal)):
+                b=dict(task_id="task",plan_sha256=H,dispatch_id="second-"+round_id+"-"+role,
+                    operation_id="op-2",host_id=g.enrollment["host_id"],
+                    host_enrollment_sha256=content_digest(g.enrollment),role=role,scope="independent_review")
+                b["idempotency_key"]=content_digest({k:b[k] for k in
+                    ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+                prompt=role+" "+round_id+" a04_submit_independent_review: "+canonical(self.review_scope).decode()
+                roster[b["idempotency_key"]]=dict(binding=b,prompt=prompt)
+                destination[role]=b;prompts.append(prompt)
+            count=g.client.count
+            g.client=self.provider(role,*prompts)
+            g.client.count=count
+            self.pending_rosters[role]=roster
+        op["review_bindings"]=[new_bindings,new_renewal]
+        self.config["operations"]["op-2"]=op
+        case["trials"].append(second)
         case["sealed"]=True
+        self.assertEqual(project_sha256(self.project),stable_project)
         install()
-        self.assertEqual(self.execute()["status"],"APPROVED_CASES_COMPLETED")
+        self.assertEqual(self.execute(launch=True)["status"],"APPROVED_CASES_COMPLETED")
         resumed=ClosedLoopController(self.cases).state("case")
-        self.assertEqual(resumed["native_candidate_bindings"],old_state["native_candidate_bindings"])
-        self.assertEqual(resumed["native_candidate_archive"],old_state["native_candidate_archive"])
-        self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
-        self.assertEqual(self.started_calls,["A05","A07"])
-        self.assertEqual(len(self.workers),1)
+        self.assertEqual(resumed["native_candidate_bindings"]["op"],old_state["native_candidate_bindings"]["op"])
+        self.assertEqual(resumed["native_candidate_archive"]["op"],old_state["native_candidate_archive"]["op"])
+        self.assertEqual(resumed["budgets"]["solve_count"],2)
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],80*NS)
+        self.assertEqual(self.clock.status()["remaining_settled_ns"],14320*NS)
+        self.assertEqual(self.started_calls,["A05","A07","A05","A07"])
+        self.assertEqual(len(self.workers),2)
+        self.assertEqual(len(self.c.inspect()),2)
+        self.assertTrue(all(row["released"] for row in self.c.inspect()))
+        self.assertEqual(self.resource.read_bytes(),original_resource)
+        self.assertEqual(receipt.read_bytes(),original_grant)
+        self.assertEqual(Path(self.config["operations"]["op"]["review_policy"]).read_bytes(),original_policy)
+        for role,g in self.gateways.items():
+            self.assertTrue(g.verify_receipt(old_receipts[role]))
+        self.assertEqual(self.execute()["status"],"APPROVED_CASES_COMPLETED")
+        self.assertEqual(len(self.workers),2)
+        self.assertEqual(len(self.started_calls),4)
 
     def test_production_expired_review_renews_same_operation(self):
         self.preparation_ns=360*NS
