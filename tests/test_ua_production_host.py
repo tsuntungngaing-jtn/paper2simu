@@ -31,6 +31,8 @@ from server.runtime import Runtime
 from server.ua_case_cycle import SCHEMA
 
 H="a"*64
+# Retain actual wall time even when controlled native solver time is patched.
+WALL_TIME_NS=time.time_ns
 
 
 class ProductionComposition(TestCase):
@@ -230,7 +232,7 @@ class ProductionComposition(TestCase):
                 # Gateway start_intent uses the real wall clock even in
                 # this controlled fixture. A slow Windows CI setup must not
                 # make the simulated signer timestamp predate that intent.
-                outer.now=max(outer.now,time.time_ns())+NS
+                outer.now=max(outer.now,WALL_TIME_NS())+NS
                 decision=dict(decision="DENY" if outer.deny_role==role else "ALLOW",
                     scope_sha256=content_digest(outer.review_scope),
                     reason="controlled role decision "+thread,evidence_sha256=[H])
@@ -650,7 +652,7 @@ class ProductionComposition(TestCase):
         signed_calls=[]
         # Capture real wall time before execute() patches the native worker
         # clock. The live verifier uses real time, not the simulated solver.
-        wall_clock=time.time_ns
+        wall_clock=WALL_TIME_NS
         def exchange(pipe,identity,request):
             self.assertEqual(pipe,commissioning["live_authority"]["pipe"])
             self.assertEqual(identity,commissioning["live_authority"]["server_identity"])
