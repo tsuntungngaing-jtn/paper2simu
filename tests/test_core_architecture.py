@@ -12,7 +12,7 @@ MODULES = {
     "acceptance_contract", "controller_tools", "repair", "workflow_state",
     "a04_signed_build", "a04_resource_gate", "historical_evidence",
     "autonomous_a04_review", "ua_native_review", "native_execution_bridge", "ua_case_cycle", "ua_production_host",
-    "ua_commissioning_authority", "ua_live_authority", "gateway_integration",
+    "ua_commissioning_authority", "ua_live_authority", "gateway_integration", "ua_role_service",
 }
 
 
