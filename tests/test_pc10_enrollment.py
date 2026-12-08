@@ -222,7 +222,7 @@ class Preparation(unittest.TestCase):
             with patch.object(adoption, "register_policy", side_effect=record) as register:
                 blocked = adoption.commission_registration(self.request, target, approved_sha256=approved)
                 self.assertEqual(blocked["status"], "REGISTRATION_DRAFT_BLOCKED")
-                with self.assertRaisesRegex(ValueError, "approval digest differs"):
+                with self.assertRaisesRegex(PermissionError, "approval digest differs"):
                     adoption.commission_registration(self.request, target, receipt=self.receipt,
                                                      approved_sha256="0"*64)
                 register.assert_not_called()
