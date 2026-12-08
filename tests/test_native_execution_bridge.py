@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from server.a04_resource_gate import require_write
 from server.coordination import Coordinator, initialize
-from server.native_execution_bridge import NativeExecutionBridge, execute_enrolled, reconcile_terminal
+from server.native_execution_bridge import NativeExecutionBridge, execute_enrolled, execute_ua_enrolled, reconcile_terminal
 from server.native_first import plan_route
 from server.native_solve_accounting import NS
 from server.persistent_native_clock import PersistentNativeClock
@@ -184,6 +184,68 @@ class NativeBridgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.c.bind_case("physical-case",self.root/"legacy",dict(started_at_unix=0,deadline_at_unix=100,
                 new_work_cutoff_unix=90,solve_limit_seconds=20,stall_seconds=30))
+    def test_ua_signed_review_to_controlled_native_execution(self):
+        # Actual independent keys and existing signer code, synthetic OS/AI
+        # enrollment and vendor adapter; not commercial field acceptance.
+        import base64
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from server.autonomous_a04_review import KINDS, review_and_sign, NATIVE_SCHEMA
+        from server.review_authority import content_digest
+        roles = ("A05", "A07")
+        keys = {r:Ed25519PrivateKey.generate() for r in roles}
+        self.peer["os_identity"]="S-1-5-21-1004"
+        scope=self.scope("comsol")
+        cap=dict(self.capability(scope),ua_contract="UA-20261208")
+        signed_scope=dict(scope,native_run_id="ua-run",capability_sha256=content_digest(cap),
+                          native_peer=dict(self.peer))
+        peer=dict(role="A04",worker_id=self.peer["actor_id"],session_id=self.peer["session_id"],
+                  endpoint_id=scope["endpoint_id"],sid=self.peer["os_identity"],
+                  pid=self.peer["process_id"],birth_ns=self.peer["process_created_ns"])
+        policy=dict(schema=NATIVE_SCHEMA,execution_mode="UNATTENDED",human_hold=False,
+                    resource_id=scope["resource_id"],endpoint_id=scope["endpoint_id"],
+                    case_id=scope["case_id"],plan_sha256=scope["plan_sha256"],output_root=scope["output_root"],
+                    a04_peer=peer,reviewer_sids={"A05":"S-1-5-21-1005","A07":"S-1-5-21-1007"},
+                    service_sids={"A05":"S-1-5-21-2005","A07":"S-1-5-21-2007"},
+                    principals={"A05":"review5","A07":"review7"},expires_ns=scope["expires_ns"],
+                    max_grant_ns=200*NS,scopes=[content_digest(signed_scope)])
+        trust=dict(resource_id=scope["resource_id"],endpoint_id=scope["endpoint_id"],
+                   reviewers={policy["principals"][r]:dict(kind=KINDS[r],public_key=base64.b64encode(
+                       keys[r].public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode()) for r in roles})
+        calls=[]
+        def load(s):
+            self.assertEqual(s,signed_scope)
+            approvals=[]
+            for role in roles:
+                reviewer=dict(role=role,worker_id=role,session_id=role,endpoint_id=scope["endpoint_id"],
+                              sid=policy["reviewer_sids"][role],pid=50 if role=="A05" else 70,birth_ns=1)
+                verdict=dict(decision="ALLOW",scope_sha256=content_digest(s),reason="controlled review",evidence_sha256=[H])
+                result=review_and_sign(policy=policy,scope=s,review=verdict,role=role,
+                    observe_reviewer=lambda:reviewer,private_key=keys[role],now_ns=lambda:self.now)
+                approvals.append(result["approval"])
+            calls.append("review")
+            return dict(policy=policy,trust=trust,approvals=approvals,receipts={
+                "A05":{"receipt_path":"synthetic-a05","receipt_sha256":"5"*64},
+                "A07":{"receipt_path":"synthetic-a07","receipt_sha256":"7"*64}})
+        def prepare():
+            calls.append("prepare")
+            self.now+=20*NS
+        def solve():
+            calls.append("solve")
+            self.now+=40*NS
+        def save():
+            calls.append("save")
+        adapter=SimpleNamespace(route=scope["route"],prepare_held=prepare,solve_once=solve,save_and_close=save)
+        with self.assertRaises(PermissionError):
+            execute_ua_enrolled(self.bridge,scope,native_run_id="ua-run",capability_receipt=cap,adapter=adapter)
+        self.assertEqual(self.c.inspect(),[])
+        self.bridge.ua_review_bundle=load
+        result=execute_ua_enrolled(self.bridge,scope,native_run_id="ua-run",capability_receipt=cap,adapter=adapter)
+        self.assertEqual(calls,["review","review","prepare","review","solve","save"])
+        self.assertEqual(result["verified_elapsed_ns"],40*NS)
+        self.assertEqual(result["remaining_settled_ns"],200*NS)
+        self.assertTrue(self.c.get(operation_id="op1")["released"])
+
     def test_native_clock_route_is_separate(self):
         scope=self.scope()
         request=dict(solver="fluent",operation="solve",original_job_state="VERIFIED_IDLE",

@@ -9,6 +9,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from .a04_signed_build import SCOPE, PEER, ACTIONS, ID, HASH, SID, check, save_target, _json_clone
 from .historical_evidence import canonical
 from .review_authority import content_digest
+from .a04_resource_gate import FIELDS as NATIVE_FIELDS, PEER as NATIVE_PEER
+from .native_first import ROUTES
+
+NATIVE_SCHEMA = "ua-native-review/1"
+NATIVE_PROTOCOL = "paper2simu-a04-native/1"
+NATIVE_SCOPE = NATIVE_FIELDS | {"native_run_id", "capability_sha256", "native_peer"}
 
 KINDS={"A05":"native_a04_endpoint_isolation","A07":"native_a04_write_grant"}
 MODES={"UNATTENDED","SUPERVISED","HUMAN_REQUIRED"}
@@ -18,12 +24,16 @@ POLICY={"execution_mode","human_hold","resource_id","endpoint_id","case_id","pro
 MAX_GRANT_NS=300_000_000_000
 
 def validate_policy(policy):
-    check(isinstance(policy,dict) and set(policy)==POLICY,"exact protected task policy required")
+    native = isinstance(policy, dict) and policy.get("schema") == NATIVE_SCHEMA
+    fields = ((POLICY - {"provider_sha256", "plan_revision", "models"}) |
+              {"schema", "scopes"}) if native else POLICY
+    check(isinstance(policy,dict) and set(policy)==fields,"exact protected task policy required")
     check(policy["execution_mode"] in MODES and type(policy["human_hold"]) is bool,"invalid execution mode/hold")
+    bindings = ("resource_id","endpoint_id","case_id","output_root")
     check(all(isinstance(policy[k],str) and policy[k].strip() for k in
-          ("resource_id","endpoint_id","case_id","plan_revision","output_root")),"task binding missing")
+          (bindings if native else (*bindings, "plan_revision"))),"task binding missing")
     check(all(isinstance(policy[k],str) and HASH.fullmatch(policy[k]) for k in
-          ("provider_sha256","plan_sha256")),"provider/plan digest missing")
+          (("plan_sha256",) if native else ("provider_sha256","plan_sha256"))),"provider/plan digest missing")
     check(type(policy["expires_ns"]) is int and type(policy["max_grant_ns"]) is int and
           0<policy["max_grant_ns"]<=MAX_GRANT_NS,"bounded grant lifetime required")
     peer=policy["a04_peer"]
@@ -40,6 +50,12 @@ def validate_policy(policy):
             check(all(SID.fullmatch(x) for x in v.values()),"actual separate SID required")
             sids.extend(v.values())
     check(len(set(sids))==len(sids),"writer, reviewers and signing services must have separate OS identities")
+    if native:
+        scopes = policy["scopes"]
+        check(isinstance(scopes,list) and bool(scopes) and
+              all(isinstance(s,str) and HASH.fullmatch(s) for s in scopes) and
+              len(set(scopes)) == len(scopes), "finite exact approved native operation scopes required")
+        return policy
     check(isinstance(policy["models"],dict) and bool(policy["models"]),"bounded fixture model inventory required")
     for name,model in policy["models"].items():
         check(isinstance(name,str) and ID.fullmatch(name) and isinstance(model,dict) and
@@ -59,6 +75,30 @@ def authorize_scope(policy,scope,now_ns):
     validate_policy(policy)
     check(not policy["human_hold"],"operator hold active")
     check(type(now_ns) is int and now_ns<policy["expires_ns"],"task authorization expired")
+    if policy.get("schema") == NATIVE_SCHEMA:
+        check(isinstance(scope,dict) and set(scope)==NATIVE_SCOPE,"exact native review scope required")
+        check(all(isinstance(scope[k],str) and scope[k].strip() for k in
+                  NATIVE_SCOPE - {"native_peer","expires_ns"}),"native scope binding missing")
+        check(all(HASH.fullmatch(scope[k]) for k in ("model_sha256","plan_sha256","capability_sha256")),
+              "native scope digest required")
+        check(scope["solver"] in ROUTES and scope["route"] in ROUTES[scope["solver"]]
+              and not scope["route"].endswith("_saved_solution") and scope["operation"] in {"solve","replay"},
+              "approved native solve or replay route required")
+        check(all(scope[k] == policy[k] for k in
+                  ("resource_id","endpoint_id","case_id","plan_sha256","output_root")),
+              "outside approved native task")
+        peer = policy["a04_peer"]
+        expected = dict(role="A04",actor_id=peer["worker_id"],session_id=peer["session_id"],
+                        endpoint_id=peer["endpoint_id"],os_identity=peer["sid"],
+                        process_id=peer["pid"],process_created_ns=peer["birth_ns"])
+        check(isinstance(scope["native_peer"],dict) and set(scope["native_peer"])==NATIVE_PEER
+              and scope["native_peer"]==expected and
+              all(scope[k]==expected[k] for k in ("actor_id","session_id","endpoint_id")),
+              "actual enrolled native A04 peer differs")
+        check(type(scope["expires_ns"]) is int and now_ns < scope["expires_ns"] <= policy["expires_ns"],
+              "native scope expiry outside task")
+        check(content_digest(scope) in policy["scopes"],"unapproved exact native operation")
+        return True
     check(isinstance(scope,dict) and set(scope)==SCOPE,"exact fixture scope required")
     for key in ("resource_id","endpoint_id","case_id","provider_sha256","plan_sha256","plan_revision","output_root"):
         check(scope[key]==policy[key],"outside approved task: "+key)
@@ -116,7 +156,8 @@ def review_and_sign(*,policy,scope,review,role,observe_reviewer,private_key,now_
     a={"kind":KINDS[role],"principal":policy["principals"][role],"decision":"ALLOW",
        "scope_sha256":content_digest(scope),"issued_ns":now,
        "expires_ns":min(scope["expires_ns"],now+policy["max_grant_ns"])}
-    a["signature"]=base64.b64encode(private_key.sign(canonical({"protocol":"paper2simu-a04-build/1","decision":a}))).decode()
+    protocol = NATIVE_PROTOCOL if policy.get("schema") == NATIVE_SCHEMA else "paper2simu-a04-build/1"
+    a["signature"]=base64.b64encode(private_key.sign(canonical({"protocol":protocol,"decision":a}))).decode()
     return {"decision":"ALLOW","approval":a,"review_record":record}
 
 class FixtureTaskGate:
@@ -135,7 +176,7 @@ class FixtureTaskGate:
             trust=_json_clone(self.load_trust())
         except (OSError,ValueError,TypeError,KeyError) as exc:
             raise PermissionError("actual protected task policy/trust not commissioned") from exc
-        check(current["execution_mode"] in {"UNATTENDED","SUPERVISED"},"automatic fixture mode required")
+        check(current.get("schema") != NATIVE_SCHEMA and current["execution_mode"] in {"UNATTENDED","SUPERVISED"},"automatic fixture mode required")
         check(current["resource_id"]==self.resource_id and current["endpoint_id"]==self.endpoint_id and
               current["output_root"]==self.root,"task policy resource mismatch")
         check(self.host_sid not in set(current["service_sids"].values())|set(current["reviewer_sids"].values())|

@@ -18,10 +18,15 @@ from .native_solve_accounting import NS
 
 class NativeExecutionBridge:
     def __init__(self,*,runtime,clock,authority,observe_peer,observe_phase,owned_stop,
-                 verify_terminal,now_ns=time.time_ns,timer_factory=Timer, observe_baseline=None):
+                 verify_terminal,now_ns=time.time_ns,timer_factory=Timer, observe_baseline=None,
+                 ua_review_bundle=None):
         self.runtime=runtime; self.clock=clock; self.authority=authority
         self.observe_peer=observe_peer; self.observe_phase=observe_phase
         self.observe_baseline=observe_baseline
+        self.ua_review_bundle=ua_review_bundle
+        self._ua_scope=None
+        if ua_review_bundle is not None and (not callable(ua_review_bundle) or observe_baseline is not None):
+            raise ValueError("UA reviews require a trusted strict host, never baseline")
         self.owned_stop=owned_stop; self.verify_terminal=verify_terminal
         self.now_ns=now_ns; self.timer_factory=timer_factory
         if not all(callable(fn) for fn in (observe_peer,observe_phase,owned_stop,verify_terminal)):
@@ -76,6 +81,11 @@ class NativeExecutionBridge:
             raise PermissionError("baseline grant expired during verification")
         return {"binding_sha256": content_digest(binding), "binding": binding}
 
+    def _verify_ua_reviews(self, scope):
+        if self.ua_review_bundle is not None:
+            from .ua_native_review import verify_native_reviews
+            return verify_native_reviews(self.authority,scope,self.ua_review_bundle,self.now_ns())
+
     def reserve(self,scope,*,native_run_id,capability_receipt):
         if self._row is not None: raise ValueError("bridge already bound to original operation")
         gate=self._write_gate(scope)
@@ -91,6 +101,17 @@ class NativeExecutionBridge:
                 or not digest(capability_receipt.get("evidence_sha256"))):
             raise PermissionError("deployment-specific phase/owned-stop capability required")
         require_verified(self.authority,"native_solve_route_enrollment",{"scope":scope,"capability":capability_receipt})
+        if capability_receipt.get("ua_contract") is not None and (
+                capability_receipt["ua_contract"] != "UA-20261208" or self.ua_review_bundle is None):
+            raise PermissionError("UA native operation requires strict independent review host")
+        ua_scope = None
+        if self.ua_review_bundle is not None:
+            if self.observe_baseline is not None:
+                raise PermissionError("UA native operation cannot use baseline")
+            ua_scope = dict(scope,native_run_id=native_run_id,
+                            capability_sha256=content_digest(capability_receipt),
+                            native_peer=gate["binding"]["peer"])
+            self._verify_ua_reviews(ua_scope)
         c=shared_guard.coordinator(self.runtime,required=True,enroll=True)
         if any(self.clock.path.is_relative_to(root) for root in c.roots()):
             raise PermissionError('native clock must be outside writable output roots')
@@ -121,6 +142,7 @@ class NativeExecutionBridge:
         if row["existing"]:
             raise ValueError("original operation already reserved; reconcile, never re-launch")
         self._scope=dict(scope); self._row=row; self._run=native_run_id; self._gate=gate; self.c=c
+        self._ua_scope=ua_scope
         event=dict(operation_id=scope["operation_id"],native_run_id=native_run_id,at_ns=self.now_ns(),
                    evidence_sha256=gate["binding_sha256"],provider=scope["route"],claim_id=row["job_id"],
                    owner=row["owner"],resource_id=scope["resource_id"],case_id=scope["case_id"],grant_sha256=gate["binding_sha256"])
@@ -139,6 +161,8 @@ class NativeExecutionBridge:
         self._claim("reserved")
         gate=self._write_gate(self._scope)
         if gate["binding_sha256"]!=self._gate["binding_sha256"]: raise PermissionError("original peer changed")
+        if self._ua_scope is not None:
+            self._verify_ua_reviews(self._ua_scope)
         self.c.transition(self._row["job_id"],self._row["owner"],"launching")
 
     def _stop(self):
@@ -159,6 +183,8 @@ class NativeExecutionBridge:
         self._claim("launching")
         gate=self._write_gate(self._scope)
         if gate["binding_sha256"]!=self._gate["binding_sha256"]: raise PermissionError("original peer changed")
+        if self._ua_scope is not None:
+            self._verify_ua_reviews(self._ua_scope)
         view=self.clock.status()
         remaining=view["remaining_settled_ns"]
         if remaining is None or remaining<=0: raise ValueError("native solve budget unavailable")
@@ -279,3 +305,16 @@ def execute_enrolled(bridge,scope,*,native_run_id,capability_receipt,adapter):
         # The resource-side controller is independent of the Codex chat.
         bridge._stop()
         raise
+
+
+def execute_ua_enrolled(bridge,scope,*,native_run_id,capability_receipt,adapter):
+    """Strict host entry, using the existing Coordinator and native clock.
+
+    A host must install the actual protected review loader and enrolled
+    adapter. This function does not provision either or grant resource access.
+    """
+    if (bridge.ua_review_bundle is None or bridge.observe_baseline is not None
+            or capability_receipt.get("ua_contract") != "UA-20261208"):
+        raise PermissionError("strict UA host, marked capability and independent reviews required")
+    return execute_enrolled(bridge,scope,native_run_id=native_run_id,
+                            capability_receipt=capability_receipt,adapter=adapter)
