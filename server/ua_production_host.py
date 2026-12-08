@@ -30,7 +30,7 @@ from .ua_native_review import GatewaySignerDispatch, ProtectedNativeReviewHost, 
 
 SCHEMA="ua-production-host/1"
 CONFIG_FIELDS={"schema","project","worker_python","worker_python_sha256","source_sha256",
-               "a04_registry","operations","resource_receipt"}
+               "a04_registry","operations","resource_receipt","recovery_trust"}
 OP_FIELDS={"preparation","parameter_bindings","phase_review","review_policy","review_trust",
            "review_audits","review_bindings","audit_root","clock_evidence_root"}
 
@@ -313,9 +313,19 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
             and isinstance(resource.get("current_admission"),dict),
             "actual original exclusive resource and current control receipt required")
     require_verified(authority,"ua_original_resource_receipt",{"reference":resource_ref,"receipt":resource})
+    recovery_ref=config["recovery_trust"]
+    recovery_path=_private(recovery_ref["path"],administrator_sid,roots)
+    recovery_trust=read_ref(recovery_ref,administrator_sid,protect=protected)
+    require(recovery_trust.get("host_id")==socket.gethostname().casefold()
+            and recovery_trust.get("resource_id")==c.resource_id
+            and (not runtime.reconciliation_trust or canonical(runtime.reconciliation_trust)==recovery_path),
+            "original resource reconciliation trust mismatch")
+    require_verified(authority,"ua_original_recovery_trust",
+                     {"reference":recovery_ref,"resource_receipt":resource_ref,"trust":recovery_trust})
     def resource_recheck(scope,actual_roots,idle):
         require(set(actual_roots)==set(roots)
-                and read_ref(resource_ref,administrator_sid,protect=protected)==resource,
+                and read_ref(resource_ref,administrator_sid,protect=protected)==resource
+                and read_ref(recovery_ref,administrator_sid,protect=protected)==recovery_trust,
                 "original resource disposition changed")
         for item in resource["observations"]:
             require(sha_file(_private(item["path"],administrator_sid,roots))==item["sha256"],
@@ -396,7 +406,7 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
                     observe_peer=observe,observe_phase=adapter.observe_phase,owned_stop=adapter.owned_stop,
                     verify_terminal=adapter.verify_terminal,ua_review_bundle=review_host.load_bundle,
                     record_clock_event=adapter.clock_record,now_ns=_now_ns,
-                    resource_recheck=resource_recheck)
+                    resource_recheck=resource_recheck,recovery_trust=recovery_ref)
         adapter.bridge=bridge
         return bridge,adapter
     return execute_case_cycle(project,runtime=runtime,authority=base,administrator_sid=administrator_sid,

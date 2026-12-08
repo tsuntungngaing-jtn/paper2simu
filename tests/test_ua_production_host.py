@@ -154,7 +154,12 @@ class ProductionComposition(TestCase):
                 operation_ids=["op"],license_type="CPU_LOCKED",license_evidence=[evidence],
                 coverage_evidence=[evidence],excluded_entries=[dict(entry_id="legacy",kind="WINDOWS_SERVICE",
                     name="Legacy",command_fragments=["legacy.py"],evidence=[evidence])],records=[])))
+        recovery_keys={r:Ed25519PrivateKey.generate() for r in ("independent_reviewer","resource_admin")}
+        recovery=self.write("recovery-trust.json",dict(host_id=socket.gethostname().casefold(),
+            resource_id="resource",principals={r:dict(role=r,public_key=base64.b64encode(
+                k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode()) for r,k in recovery_keys.items()}))
         self.config=dict(schema=host.SCHEMA,project=self.project,worker_python=str(self.python),
+            recovery_trust=dict(path=str(recovery),sha256=sha_file(recovery)),
             resource_receipt=dict(path=str(self.resource),sha256=sha_file(self.resource)),
             worker_python_sha256=sha_file(self.python),source_sha256=self.source,a04_registry=str(registry),
             operations={"op":dict(preparation=prep,parameter_bindings={"T":{"name":"T0","unit":"K"}},

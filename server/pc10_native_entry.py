@@ -701,8 +701,9 @@ def recover_native_operation(request_path, trust_path, trust_sha256):
     require(row is not None and row["kind"]=="native_solve"
             and row["request"].get("ua_contract")=="UA-20261208"
             and row["request"].get("clock_path")==str(clock_path)
-            and row["request"]["scope"]["plan_sha256"]==s["plan_sha256"],
-            "original strict native claim required")
+            and row["request"]["scope"]["plan_sha256"]==s["plan_sha256"]
+            and row["request"].get("recovery_trust")=={"path":str(trust_path),"sha256":trust_sha256},
+            "original strict native claim and enrolled recovery trust required")
     rec=s["recovery"]
     require(isinstance(rec,dict) and set(rec)=={"kind","payload"}
             and rec["kind"] in {"native_solve_reserved_reconciliation","native_solve_terminal_reconciliation"},

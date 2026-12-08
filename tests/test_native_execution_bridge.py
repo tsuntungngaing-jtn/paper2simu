@@ -612,9 +612,18 @@ class NativeBridgeTests(unittest.TestCase):
         self.bridge=self.new_bridge()
         # Controlled strict claim with original immutable request, independent
         # approvals already retained. No commercial operation executed.
+        roles=("independent_reviewer","resource_admin")
+        keys={r:Ed25519PrivateKey.generate() for r in roles}
+        trust=dict(host_id=socket.gethostname().casefold(),resource_id="resource",
+            principals={r:dict(role=r,public_key=base64.b64encode(keys[r].public_key().public_bytes(
+                         Encoding.Raw,PublicFormat.Raw)).decode()) for r in roles})
+        trust_path=self.root/"trust.json"
+        trust_path.write_bytes(canonical(trust))
+        pin=hashlib.sha256(trust_path.read_bytes()).hexdigest()
         request=dict(scope=scope,output_root=str(self.out),case_id=scope["case_id"],
             native_run_id="run1",clock_path=str(self.clock.path),grant_sha256=H,
-            ua_contract="UA-20261208",initial_native_review={"controlled":True})
+            ua_contract="UA-20261208",initial_native_review={"controlled":True},
+            recovery_trust=dict(path=str(trust_path),sha256=pin))
         row=self.c.reserve(scope["operation_id"],request,scope["actor_id"],"native_solve")
         evidence=self.root/"fenced-proof.json"
         evidence.write_bytes(canonical({"controlled":"original launcher fenced and no native start"}))
@@ -634,11 +643,6 @@ class NativeBridgeTests(unittest.TestCase):
                 payload=dict(original_request=request,job_id=row["job_id"],proof=proof,
                     reserve=reserve,never_started=event)),
             evidence=[dict(path=str(evidence),sha256=sha)])
-        roles=("independent_reviewer","resource_admin")
-        keys={r:Ed25519PrivateKey.generate() for r in roles}
-        trust=dict(host_id=statement["host_id"],resource_id="resource",
-            principals={r:dict(role=r,public_key=base64.b64encode(keys[r].public_key().public_bytes(
-                         Encoding.Raw,PublicFormat.Raw)).decode()) for r in roles})
         def sign(role,review=None):
             at=time.time()-.1
             body=dict(protocol="paper2simu-reconciliation-v1",role=role,statement=statement,
@@ -647,11 +651,14 @@ class NativeBridgeTests(unittest.TestCase):
             return dict(principal=role,signed_at=at,signature=base64.b64encode(keys[role].sign(canonical(body))).decode())
         review=sign(roles[0]);approval=sign(roles[1],review)
         packet=dict(statement=statement,review=review,approval=approval)
-        packet_path=self.root/"recovery.json";trust_path=self.root/"trust.json"
-        packet_path.write_bytes(canonical(packet));trust_path.write_bytes(canonical(trust))
-        pin=hashlib.sha256(trust_path.read_bytes()).hexdigest()
+        packet_path=self.root/"recovery.json"
+        packet_path.write_bytes(canonical(packet))
         with patch("server.pc10_native_entry.windows_admin",return_value={"sid":"admin"}), \
              patch("server.pc10_native_entry.protected",side_effect=lambda p,sid:Path(p)):
+            # A copied or substitute trust file is not the original claim pin.
+            other=self.root/"substitute-trust.json";other.write_bytes(trust_path.read_bytes())
+            with self.assertRaisesRegex(PermissionError,"enrolled recovery trust"):
+                recover_native_operation(packet_path,other,pin)
             # Tampered signature or changed proof bytes cannot release.
             packet_path.write_bytes(canonical(dict(packet,approval=dict(approval,signature=review["signature"]))))
             with self.assertRaisesRegex(PermissionError,"signatures rejected"):

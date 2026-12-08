@@ -20,7 +20,8 @@ from .native_solve_accounting import NS
 class NativeExecutionBridge:
     def __init__(self,*,runtime,clock,authority,observe_peer,observe_phase,owned_stop,
                  verify_terminal,now_ns=time.time_ns,timer_factory=Timer, observe_baseline=None,
-                 ua_review_bundle=None, record_clock_event=None, resource_recheck=None):
+                 ua_review_bundle=None, record_clock_event=None, resource_recheck=None,
+                 recovery_trust=None):
         self.runtime=runtime; self.clock=clock; self.authority=authority
         self.observe_peer=observe_peer; self.observe_phase=observe_phase
         self.observe_baseline=observe_baseline
@@ -41,6 +42,11 @@ class NativeExecutionBridge:
         if resource_recheck is not None and not callable(resource_recheck):
             raise ValueError("trusted original resource observer required")
         self.resource_recheck=resource_recheck
+        if recovery_trust is not None and (not isinstance(recovery_trust,dict)
+                or set(recovery_trust)!={"path","sha256"} or not digest(recovery_trust["sha256"])
+                or not Path(recovery_trust["path"]).is_absolute() or ua_review_bundle is None):
+            raise PermissionError("strict original recovery trust reference required")
+        self.recovery_trust=dict(recovery_trust) if recovery_trust is not None else None
 
     def _clock_append(self, phase, event, observation=None):
         if self.record_clock_event is not None:
@@ -145,6 +151,10 @@ class NativeExecutionBridge:
         if ua_review is not None:
             request["ua_contract"]="UA-20261208"
             request["initial_native_review"]=ua_review
+            if self.recovery_trust is not None:
+                require_verified(self.authority,"ua_native_recovery_trust_binding",
+                                 {"scope":scope,"reference":self.recovery_trust})
+                request["recovery_trust"]=dict(self.recovery_trust)
         def admit(roots,jobs):
             if self.resource_recheck is not None:
                 try:
