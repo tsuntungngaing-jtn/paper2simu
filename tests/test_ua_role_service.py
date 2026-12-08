@@ -1,5 +1,5 @@
 """Controlled role transport exercises actual lifecycle restriction; no field OS claim."""
-from types import SimpleNamespace
+import hashlib
 from unittest import TestCase
 from unittest.mock import Mock
 from server.review_authority import content_digest
@@ -14,7 +14,8 @@ class RoleTransport(TestCase):
             provider_identity=p,role_config_sha256="a"*64)
         config=dict(workspace="approved",role_transport=pin)
         enrollment=dict(roles=["A05"],provider_instance="original")
-        roster={"task":{"prompt":"approved prompt"}}
+        binding={"idempotency_key":"task"}
+        roster={"task":{"binding":binding,"prompt":"approved prompt"}}
         info=dict(role="A05",role_config_sha256=pin["role_config_sha256"],
             gateway_configuration_sha256=content_digest({"workspace":"approved"}),
             enrollment_sha256=content_digest(enrollment),roster_sha256=content_digest(roster),
@@ -23,7 +24,7 @@ class RoleTransport(TestCase):
         provider.start_thread.return_value="thread"
         provider.start_turn.return_value="turn"
         provider.read_turn.return_value={"status":"completed"}
-        relay=RoleLifecycle(provider,"approved",{"approved prompt"},info)
+        relay=RoleLifecycle(provider,"approved",{"task":"approved prompt"},info)
         def exchange(name,server,request):
             self.assertEqual(name,pin["pipe"])
             self.assertEqual(server,s)
@@ -32,8 +33,15 @@ class RoleTransport(TestCase):
             protocol=object(),exchange=exchange,observe=lambda pid:{10:p,20:s}[pid])
         self.assertEqual(client.observation()["pid"],10)
         with self.assertRaises(PermissionError):
-            relay.dispatch(dict(method="start_thread",params={"cwd":"wrong"}))
-        self.assertEqual(client.start_thread("approved"),"thread")
+            relay.dispatch(dict(method="start_thread",params={"cwd":"wrong","binding_key":"task",
+                "prompt_sha256":hashlib.sha256(b"approved prompt").hexdigest()}))
+        with self.assertRaises(PermissionError):
+            client.start_thread("approved")
+        self.assertEqual(client.start_approved_thread(binding,"approved prompt","approved"),"thread")
+        with self.assertRaises(PermissionError):
+            relay.dispatch(dict(method="start_thread",params={"cwd":"approved","binding_key":"task",
+                "prompt_sha256":hashlib.sha256(b"approved prompt").hexdigest()}))
+        provider.start_thread.assert_called_once_with("approved")
         with self.assertRaises(PermissionError):
             relay.dispatch(dict(method="start_turn",params={"thread":"thread","prompt":"changed"}))
         self.assertEqual(client.start_turn("thread","approved prompt"),"turn")

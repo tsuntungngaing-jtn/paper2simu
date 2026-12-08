@@ -182,7 +182,12 @@ class HostGateway:
             c.execute("INSERT INTO calls(k,binding,state) VALUES(?,?,'RESERVED')",(k,canonical(binding)))
         # Persist each provider ID immediately. Lost thread/start or turn/start
         # response before persistence is deliberately UNKNOWN, never replayed.
-        thread=self.client.start_thread(self.cwd)
+        # Installed role transports bind the same durable roster identity
+        # before starting the provider thread. Legacy enrolled App Server
+        # clients retain their original supported lifecycle.
+        start_approved=getattr(type(self.client),"start_approved_thread",None)
+        thread=(start_approved(self.client,binding,task["prompt"],self.cwd)
+                if callable(start_approved) else self.client.start_thread(self.cwd))
         self._persist(k,"thread",thread)
         # Persist intent before sending turn/start. Recovery cannot create this
         # marker retrospectively. A crash before the RPC is intentionally UNKNOWN.

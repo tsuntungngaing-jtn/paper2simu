@@ -59,6 +59,10 @@ def _role_launches(entries,config,resource,administrator_sid,state_sid,commissio
                 and rc["role"]==role and rc["administrator_sid"]==administrator_sid
                 and rc["writer_sid"]==state_sid and rc["role_sid"] not in sids
                 and rc["source_sha256"]==config["source_sha256"]
+                and isinstance(rc["registry"],dict)
+                and rc["registry"].get("path")==config["a04_registry"]
+                and rc["endpoint_id"] in {t["scope"]["endpoint_id"]
+                    for case in config["project"]["cases"] for t in case["trials"]}
                 and isinstance(pin,dict) and set(pin)==PIN_FIELDS
                 and pin["role_config_sha256"]==entry["role_config"]["sha256"]
                 and pin["pipe"]==rc["pipe"]

@@ -6,6 +6,7 @@ process starts the pinned App Server itself and exposes only the existing
 read-only lifecycle interface, not a generic RPC, shell, or native tool relay.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -30,7 +31,7 @@ PIN_FIELDS={"pipe","server_identity","provider_identity","role_config_sha256"}
 ROLE_CONFIG_FIELDS={"executable","profile","workspace","gateway_db","schema_file",
                     "executable_sha256","schema_file_sha256","mode","permission_mode",
                     "production_access","enrollment_sha256"}
-METHODS={"info":set(),"start_thread":{"cwd"},"start_turn":{"thread","prompt"},
+METHODS={"info":set(),"start_thread":{"cwd","binding_key","prompt_sha256"},"start_turn":{"thread","prompt"},
          "read_turn":{"thread","turn"},"discover_original_turn":{"thread"},
          "wait_terminal":{"thread","turn"},"start_observation":{"thread","turn"}}
 
@@ -44,7 +45,7 @@ def _identity(value):
 
 def _roster_prompts(roster,enrollment,role):
     require(isinstance(roster,dict) and roster,"actual approved role roster required")
-    prompts=set()
+    prompts={}
     for key,task in roster.items():
         require(isinstance(task,dict) and set(task)=={"binding","prompt"}
                 and isinstance(task["binding"],dict),"exact approved role task required")
@@ -55,7 +56,7 @@ def _roster_prompts(roster,enrollment,role):
                 and binding.get("host_enrollment_sha256")==content_digest(enrollment)
                 and isinstance(task["prompt"],str) and bool(task["prompt"].strip()),
                 "role task outside original enrollment")
-        prompts.add(task["prompt"])
+        prompts[key]=task["prompt"]
     return prompts
 
 
@@ -69,9 +70,10 @@ class RoleLifecycle:
     def __init__(self,client,workspace,prompts,info):
         self.client=client
         self.workspace=str(workspace)
-        self.prompts=frozenset(prompts)
+        self.prompts=dict(prompts)
         self.info=info
         self.threads={}
+        self.used=set()
         self.lock=threading.RLock()
 
     def dispatch(self,request):
@@ -85,16 +87,23 @@ class RoleLifecycle:
             if name=="info":
                 return self.info
             if name=="start_thread":
-                require(args["cwd"]==self.workspace,"original role workspace required")
+                key=args["binding_key"]
+                prompt=self.prompts.get(key)
+                require(args["cwd"]==self.workspace and key not in self.used
+                        and prompt is not None and hashlib.sha256(prompt.encode()).hexdigest()==args["prompt_sha256"],
+                        "original unused role task/workspace required")
+                # Mark before the provider RPC; a lost response is not a new task.
+                self.used.add(key)
                 thread=self.client.start_thread(self.workspace)
                 require(thread not in self.threads,"duplicate provider thread identity")
-                self.threads[thread]=False
+                self.threads[thread]=(key,False)
                 return thread
             if name=="start_turn":
                 thread=args["thread"]
-                require(thread in self.threads and self.threads[thread] is False
-                        and args["prompt"] in self.prompts,"exact approved unused role thread/prompt required")
-                self.threads[thread]=True
+                bound=self.threads.get(thread)
+                require(bound is not None and bound[1] is False
+                        and args["prompt"]==self.prompts[bound[0]],"exact approved unused role thread/prompt required")
+                self.threads[thread]=(bound[0],True)
                 return self.client.start_turn(thread,args["prompt"])
             if name=="read_turn":
                 return self.client.read_turn(args["thread"],args["turn"])
@@ -127,7 +136,8 @@ class RoleAppServer(AppServer):
         self.process=SimpleNamespace(pid=pin["provider_identity"]["pid"])
         self._configuration=json.loads(encoded(configuration))
         self._enrollment=json.loads(encoded(enrollment))
-        self._roster_sha256=content_digest(roster)
+        self._roster=json.loads(encoded(roster))
+        self._roster_sha256=content_digest(self._roster)
         self._check_processes()
         info=self._call("info")
         expected=dict(role=enrollment["roles"][0],role_config_sha256=pin["role_config_sha256"],
@@ -168,7 +178,14 @@ class RoleAppServer(AppServer):
             self._check_processes()
             return response["result"]
 
-    def start_thread(self,cwd): return self._call("start_thread",cwd=str(cwd))
+    def start_thread(self,cwd):
+        raise PermissionError("original Gateway task binding required")
+    def start_approved_thread(self,binding,prompt,cwd):
+        key=binding["idempotency_key"]
+        require(self._roster.get(key)=={"binding":binding,"prompt":prompt},
+                "original approved role roster binding required")
+        return self._call("start_thread",cwd=str(cwd),binding_key=key,
+                          prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest())
     def start_turn(self,thread,prompt): return self._call("start_turn",thread=thread,prompt=prompt)
     def read_turn(self,thread,turn): return self._call("read_turn",thread=thread,turn=turn)
     def discover_original_turn(self,thread): return self._call("discover_original_turn",thread=thread)
