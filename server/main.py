@@ -159,14 +159,21 @@ def create_server(runtime: Runtime | None = None, host="127.0.0.1", port=8765, p
                                        task_case_id, verification, cores)
 
     @mcp.tool()
-    async def comsol_isolated_batch_status(operation_id: str) -> dict:
-        """Read original durable isolated state; unknown receipts never authorize relaunch."""
-        return runtime.isolated_status(operation_id=operation_id)
+    async def comsol_isolated_batch_status(operation_id: str, expected_execution_host: str | None = None,
+            expected_runtime_id: str | None = None, expected_runtime_source_sha256: str | None = None) -> dict:
+        """Read original durable isolated state from the expected connector; unknown receipts never authorize relaunch."""
+        return runtime.observed_job_status(operation_id=operation_id,isolated=True,
+            expected_execution_host=expected_execution_host,expected_runtime_id=expected_runtime_id,
+            expected_runtime_source_sha256=expected_runtime_source_sha256)
 
     @mcp.tool()
-    async def comsol_job_status(job_id: str | None = None, operation_id: str | None = None) -> dict[str, Any]:
-        """Read one original job by job_id or operation_id without waiting for COMSOL. A missing operation is unknown."""
-        return runtime.job_status(job_id, operation_id)
+    async def comsol_job_status(job_id: str | None = None, operation_id: str | None = None,
+            expected_execution_host: str | None = None, expected_runtime_id: str | None = None,
+            expected_runtime_source_sha256: str | None = None) -> dict[str, Any]:
+        """Read one original job without waiting for COMSOL. Current responder is distinct from original runtime_id; a missing operation is unknown."""
+        return runtime.observed_job_status(job_id,operation_id,
+            expected_execution_host=expected_execution_host,expected_runtime_id=expected_runtime_id,
+            expected_runtime_source_sha256=expected_runtime_source_sha256)
 
     @mcp.tool()
     async def comsol_model_code(model_name: str, code: str) -> dict:
@@ -230,15 +237,17 @@ def create_server(runtime: Runtime | None = None, host="127.0.0.1", port=8765, p
         return await runtime.call(create)
 
     @mcp.tool()
-    async def comsol_queue_status(expected_execution_host: str | None = None) -> dict[str, Any]:
-        """Read responding connector's jobs and limits. Optional exact host check prevents treating another host's empty queue as the target's. No Java call or execution authorization."""
-        mismatch=runtime.expected_host_check(expected_execution_host)
+    async def comsol_queue_status(expected_execution_host: str | None = None,
+            expected_runtime_id: str | None = None, expected_runtime_source_sha256: str | None = None) -> dict[str, Any]:
+        """Read responding connector's jobs and limits. Optional exact host/runtime/source check prevents using another endpoint's queue. No Java call or execution authorization."""
+        mismatch=runtime.expected_host_check(expected_execution_host,expected_runtime_id,expected_runtime_source_sha256)
         return mismatch if mismatch is not None else runtime.queue_status()
 
     @mcp.tool()
-    async def comsol_execution_capabilities(expected_execution_host: str | None = None) -> dict[str, Any]:
-        """Read the responding connector fingerprint, not the caller or solver identity. Optional exact host check; never grants execution."""
-        mismatch=runtime.expected_host_check(expected_execution_host)
+    async def comsol_execution_capabilities(expected_execution_host: str | None = None,
+            expected_runtime_id: str | None = None, expected_runtime_source_sha256: str | None = None) -> dict[str, Any]:
+        """Read the responding connector fingerprint, not the caller or solver identity. Optional exact host/runtime/source check; never grants execution."""
+        mismatch=runtime.expected_host_check(expected_execution_host,expected_runtime_id,expected_runtime_source_sha256)
         if mismatch is not None:
             return mismatch
         from .round10_native import isolated_capabilities

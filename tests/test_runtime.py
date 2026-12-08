@@ -218,6 +218,27 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(result["job_id"], submitted["job_id"])
             self.assertTrue(result["historical"])
             self.assertEqual(result["runtime_id"], first.runtime_id)
+            import socket
+            with patch.object(restarted,"job_status",wraps=restarted.job_status) as lookup:
+                stale=restarted.observed_job_status(operation_id="same-op",
+                    expected_execution_host=socket.gethostname(),expected_runtime_id=first.runtime_id)
+                self.assertEqual(stale["error"],"RESPONDING_RUNTIME_MISMATCH")
+                self.assertFalse(stale["resubmission_authorized"])
+                lookup.assert_not_called()
+                wrong=restarted.observed_job_status(operation_id="same-op",
+                    expected_execution_host=socket.gethostname(),expected_runtime_id=restarted.runtime_id,
+                    expected_runtime_source_sha256="0"*64)
+                self.assertEqual(wrong["error"],"RESPONDING_SOURCE_MISMATCH")
+                lookup.assert_not_called()
+                observed=restarted.observed_job_status(operation_id="same-op",
+                    expected_execution_host=socket.gethostname(),expected_runtime_id=restarted.runtime_id,
+                    expected_runtime_source_sha256=restarted.runtime_source_sha256)
+                lookup.assert_called_once()
+                self.assertEqual(observed["runtime_id"],first.runtime_id)
+                self.assertEqual(observed["responding_runtime_id"],restarted.runtime_id)
+                self.assertEqual(observed["job_id"],submitted["job_id"])
+                self.assertFalse(observed["native_execution_authorized"])
+                self.assertFalse(observed["resubmission_authorized"])
             self.assertEqual(restarted.queue_status()["recovery_pending"], [])
             self.assertEqual(restarted.job_status(operation_id="absent")["status"], "unknown")
             self.assertTrue(restarted.submit_study("study", "example", operation_id="same-op")["existing_job"])
@@ -406,8 +427,21 @@ class RuntimeTests(unittest.TestCase):
                         outcome = await session.call_tool(tool, dict(payload, require_hard_deadline=True))
                         self.assertTrue(outcome.isError)
                         self.assertEqual(outcome.structuredContent["error"], "HARD_DEADLINE_UNSUPPORTED")
-                    looked_up = await session.call_tool("comsol_job_status", {"operation_id": "test-missing"})
-                    self.assertEqual(looked_up.structuredContent["status"], "unknown")
+                    for name in ("comsol_job_status","comsol_isolated_batch_status"):
+                        binding=dict(operation_id="test-missing",expected_execution_host=socket.gethostname(),
+                            expected_runtime_id=report["responding_runtime_id"],
+                            expected_runtime_source_sha256=report["runtime_source_sha256"])
+                        for extra,reason in (({"expected_execution_host":"wrong-host"},"RESPONDING_HOST_MISMATCH"),
+                            ({"expected_runtime_id":"wrong-instance"},"RESPONDING_RUNTIME_MISMATCH"),
+                            ({"expected_runtime_source_sha256":"0"*64},"RESPONDING_SOURCE_MISMATCH")):
+                            rejected=(await session.call_tool(name,dict(binding,**extra))).structuredContent
+                            self.assertEqual(rejected["error"],reason)
+                            self.assertFalse(rejected["resubmission_authorized"])
+                        looked_up=(await session.call_tool(name,binding)).structuredContent
+                        self.assertEqual(looked_up["responding_runtime_id"],report["responding_runtime_id"])
+                        self.assertFalse(looked_up["resubmission_authorized"])
+                        if name=="comsol_job_status":
+                            self.assertEqual(looked_up["status"],"unknown")
         asyncio.run(run())
 
     def test_stdio_budget_errors_and_local_renewal(self):

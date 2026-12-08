@@ -163,13 +163,18 @@ class Runtime:
     def _active_jobs(self):
         return [job['job_id'] for job in self.jobs.values() if job['status'] in ('queued', 'running')]
 
+    def responding_identity(self):
+        # The current responder is distinct from an original job's creator.
+        # Do not replace the historical runtime_id with this identity.
+        return dict(responding_host=socket.gethostname(),responding_pid=os.getpid(),
+                    responding_runtime_id=self.runtime_id,
+                    responding_source_sha256=self.runtime_source_sha256,
+                    responding_started_at_unix=self.started_at_unix,
+                    identity_scope="CONNECTOR_PROCESS_ONLY")
+
     def runtime_info(self):
         return {'runtime_id': self.runtime_id, 'paper2simu_version': __version__,
-                # This is the connector's responding process, not the calling
-                # controller, vendor solver, or authenticated native A04 peer.
-                'responding_host': socket.gethostname(),
-                'responding_pid': os.getpid(),
-                'identity_scope': 'CONNECTOR_PROCESS_ONLY',
+                **self.responding_identity(),
                 'runtime_root': str(self.root), 'python_executable': sys.executable,
                 'output_root': str(self.output_root), 'runtime_started_at_unix': self.started_at_unix,
                 'runtime_module_path': str(Path(__file__).resolve()),
@@ -183,19 +188,45 @@ class Runtime:
                 'python_version': platform.python_version(),
                 'os': platform.system(), 'os_release': platform.release()}
 
-    def expected_host_check(self, expected_execution_host=None):
+    def expected_host_check(self, expected_execution_host=None, expected_runtime_id=None,
+                            expected_runtime_source_sha256=None):
         """Metadata target check, never a resource or write authorization."""
-        actual=socket.gethostname()
+        actual=self.responding_identity()
+        error=None
         if expected_execution_host is not None and (
                 not isinstance(expected_execution_host,str)
                 or not expected_execution_host.strip()
-                or expected_execution_host.casefold()!=actual.casefold()):
-            return dict(success=False,status="BLOCKED",error="RESPONDING_HOST_MISMATCH",
+                or expected_execution_host.casefold()!=actual["responding_host"].casefold()):
+            error="RESPONDING_HOST_MISMATCH"
+        elif expected_runtime_id is not None and expected_runtime_id!=self.runtime_id:
+            error="RESPONDING_RUNTIME_MISMATCH"
+        elif (expected_runtime_source_sha256 is not None
+                and expected_runtime_source_sha256!=self.runtime_source_sha256):
+            error="RESPONDING_SOURCE_MISMATCH"
+        if error:
+            return dict(success=False,status="BLOCKED",error=error,
                         expected_execution_host=expected_execution_host,
-                        responding_host=actual,responding_pid=os.getpid(),
-                        runtime_id=self.runtime_id,identity_scope="CONNECTOR_PROCESS_ONLY",
-                        native_execution_authorized=False)
+                        expected_runtime_id=expected_runtime_id,
+                        expected_runtime_source_sha256=expected_runtime_source_sha256,
+                        **actual,native_execution_authorized=False,
+                        resubmission_authorized=False)
         return None
+
+    def observed_job_status(self,job_id=None,operation_id=None,*,isolated=False,
+                            expected_execution_host=None,expected_runtime_id=None,
+                            expected_runtime_source_sha256=None):
+        """Route metadata to the original lookup, without authorizing replay.
+        Preserve old runtime_id/job_id and label the current responder.
+        Wrong endpoint must not even enter the original status lookup.
+        """
+        mismatch=self.expected_host_check(expected_execution_host,expected_runtime_id,
+                                          expected_runtime_source_sha256)
+        if mismatch is not None:
+            return mismatch
+        result=(self.isolated_status(operation_id=operation_id,job_id=job_id)
+                if isolated else self.job_status(job_id,operation_id))
+        return dict(result,**self.responding_identity(),native_execution_authorized=False,
+                    resubmission_authorized=False)
 
     def execution_capabilities(self):
         # This probe describes the running connector and never enters the JVM.
