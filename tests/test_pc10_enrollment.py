@@ -210,8 +210,8 @@ class Preparation(unittest.TestCase):
         from server import pc10_adoption as adoption
         target = self.root / "registered.json"
         original = self.request.read_bytes()
-        with patch.object(adoption, "windows_admin", return_value={"sid": "test-sid"}), \\
-             patch.object(adoption, "canonical", side_effect=lambda path, *args: Path(path)), \\
+        with patch.object(adoption, "windows_admin", return_value={"sid": "test-sid"}), \
+             patch.object(adoption, "canonical", side_effect=lambda path, *args: Path(path)), \
              patch.object(adoption, "protected", side_effect=lambda path, sid: Path(path)):
             prepared = adoption.plan(self.request, self.receipt)
             approved = prepared["commissioning_sha256"]
