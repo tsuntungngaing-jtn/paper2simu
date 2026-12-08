@@ -359,6 +359,169 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertEqual(self.stopped,[(row["job_id"],"run1")])
         self.assertFalse(self.clock.status()["can_reserve"])
 
+    def test_ua_two_cases_original_clock_resume_and_handoff(self):
+        """Real SQLite claims, case snapshots, file readback; synthetic provider."""
+        import base64
+        import json
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from server.autonomous_a04_review import KINDS, NATIVE_SCHEMA, review_and_sign
+        from server.ua_case_cycle import execute_case_cycle, SCHEMA
+        from server.autonomous_exploration import validate_candidate
+        from server.pc10_host_primitives import sha_file
+        from server.orchestrator import ClosedLoopController
+        self.peer["os_identity"]="S-1-5-21-1004"
+        roles=("A05","A07")
+        keys={r:Ed25519PrivateKey.generate() for r in roles}
+        controller_root=self.root/"ua-cases"
+        controller_root.mkdir()
+        summaries=self.root/"ua-summaries"
+        summaries.mkdir()
+        cases=[]
+        for i,case_id in enumerate(("paper-a","paper-b")):
+            path=self.root/(case_id+".sqlite3")
+            clock=PersistentNativeClock(path,self.authority,now_ns=lambda:self.now)
+            contract=dict(self.contract,case_id=case_id,budget_seconds=14400,
+                          contract_sha256=str(i+1)*64)
+            clock.initialize(contract)
+            spec=dict(ua_contract="UA-20261208",interaction_mode="AI_ONLY",
+                execution_profile="STRICT_MULTI_AGENT",review_requirement="INDEPENDENT_REQUIRED",
+                current_task="solve",exploration_policy=dict(mode="UNATTENDED_CONDITIONAL",
+                    authorization_ref="controlled-approved-scope",max_candidates=2),
+                missing_information=[dict(quantity_id="T",description="unknown boundary temperature",
+                    kind="paper_boundary",unit="K",affects=["solve","claim_validation"])],
+                acceptance_spec=dict(criteria=[dict(id="temperature",metric="relative_error",
+                    reference=100,tolerance=.15,unit="K")]))
+            trials=[]
+            for j,value in enumerate((80,100) if i==0 else (100,)):
+                oid=case_id+"-"+str(j)
+                scope=dict(self.scope("comsol",oid),case_id=case_id)
+                cap=dict(self.capability(scope),ua_contract="UA-20261208")
+                assignment=dict(quantity_id="T",value=value,unit="K",origin="assumption",
+                    range=[80,100],basis="controlled temperature range",constraints=["positive"],
+                    evidence_refs=["controlled fixture"],falsifier="temperature disagreement",
+                    calibration_refs=[],validation_refs=[])
+                trials.append(dict(scope=scope,capability=cap,native_run_id=oid+"-run",
+                    assignments=[assignment],summary_path=str(summaries/(oid+".json"))))
+            cases.append(dict(case_id=case_id,spec=spec,clock_path=str(path),
+                clock_contract_sha256=contract["contract_sha256"],trials=trials))
+        project=dict(schema=SCHEMA,project_id="controlled-batch",plan_sha256=H,
+            resource_id="resource",controller_root=str(controller_root),expires_ns=1000*NS,cases=cases)
+        actual_calls=[]
+        fail_once=[True]
+        handoffs=[]
+        def verify(kind,payload):
+            if kind=="ua_case_cycle_handoff":
+                handoffs.append(payload["case_id"])
+            return True
+        authority=ReviewAuthority(H,H,verify)
+        def factory(case,trial,clock):
+            scope=trial["scope"]
+            oid=scope["operation_id"]
+            if oid=="paper-a-1" and fail_once[0]:
+                fail_once[0]=False
+                raise RuntimeError("controlled pre-reservation interruption")
+            actual_calls.append(oid)
+            bridge=self.new_bridge()
+            bridge.clock=clock
+            bridge.authority=authority
+            signed_scope=dict(scope,native_run_id=trial["native_run_id"],
+                capability_sha256=content_digest(trial["capability"]),native_peer=dict(self.peer))
+            peer=dict(role="A04",worker_id=self.peer["actor_id"],session_id=self.peer["session_id"],
+                endpoint_id=scope["endpoint_id"],sid=self.peer["os_identity"],
+                pid=self.peer["process_id"],birth_ns=self.peer["process_created_ns"])
+            policy=dict(schema=NATIVE_SCHEMA,execution_mode="UNATTENDED",human_hold=False,
+                resource_id=scope["resource_id"],endpoint_id=scope["endpoint_id"],
+                case_id=scope["case_id"],plan_sha256=scope["plan_sha256"],output_root=scope["output_root"],
+                a04_peer=peer,reviewer_sids={"A05":"S-1-5-21-1005","A07":"S-1-5-21-1007"},
+                service_sids={"A05":"S-1-5-21-2005","A07":"S-1-5-21-2007"},
+                principals={"A05":"review5","A07":"review7"},expires_ns=scope["expires_ns"],
+                max_grant_ns=200*NS,scopes=[content_digest(signed_scope)])
+            trust=dict(resource_id=scope["resource_id"],endpoint_id=scope["endpoint_id"],
+                reviewers={policy["principals"][r]:dict(kind=KINDS[r],public_key=base64.b64encode(
+                    keys[r].public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode()) for r in roles})
+            def load(s):
+                self.assertEqual(s,signed_scope)
+                approvals=[]
+                for role in roles:
+                    reviewer=dict(role=role,worker_id=role,session_id=role,endpoint_id=scope["endpoint_id"],
+                        sid=policy["reviewer_sids"][role],pid=50 if role=="A05" else 70,birth_ns=1)
+                    decision=dict(decision="ALLOW",scope_sha256=content_digest(s),reason="controlled review",
+                                  evidence_sha256=[H])
+                    approvals.append(review_and_sign(policy=policy,scope=s,review=decision,role=role,
+                        observe_reviewer=lambda:reviewer,private_key=keys[role],
+                        now_ns=lambda:self.now)["approval"])
+                # Controlled receipt verifier, not deployed provider evidence.
+                return dict(policy=policy,trust=trust,approvals=approvals,receipts={
+                    "A05":{"receipt_path":"controlled-a05","receipt_sha256":"5"*64},
+                    "A07":{"receipt_path":"controlled-a07","receipt_sha256":"7"*64}})
+            bridge.ua_review_bundle=load
+            summary=Path(trial["summary_path"])
+            output=self.out/(oid+".json")
+            computed={}
+            def prepare():
+                self.now+=20*NS
+            def solve():
+                computed["temperature"]=sum([trial["assignments"][0]["value"]]*4)/4
+                self.now+=40*NS
+            def save():
+                output.write_text(json.dumps(computed),encoding="utf-8")
+                reopened=json.loads(output.read_text(encoding="utf-8"))
+                sha=sha_file(output)
+                summary.write_text(json.dumps(dict(case_id=scope["case_id"],operation_id=oid,
+                    native_run_id=trial["native_run_id"],model_sha256=scope["model_sha256"],
+                    candidate_id=validate_candidate(case["spec"],trial["assignments"])["candidate_id"],
+                    artifacts=[dict(path=str(output),sha256=sha)],saved=dict(reopened_nonempty=bool(reopened),
+                        result_path=str(output),result_sha256=sha),
+                    observations={"temperature":{"value":reopened["temperature"],"unit":"K"}})),
+                    encoding="utf-8")
+                self.now+=30*NS
+            bridge.verify_terminal=lambda s,row,run:dict(job_id=row["job_id"],native_run_id=run,
+                active_processes=0,evidence_sha256=sha_file(summary))
+            bridge.observe_phase=lambda phase,s,run:dict(self.event(phase,s,run),
+                evidence_sha256=sha_file(summary) if phase=="terminal" else H)
+            return bridge,SimpleNamespace(route=scope["route"],prepare_held=prepare,
+                solve_once=solve,save_and_close=save)
+        def execute(auth=authority):
+            return execute_case_cycle(project,runtime=self.runtime,authority=auth,
+                administrator_sid="controlled-admin",bridge_factory=factory,
+                now_ns=lambda:self.now,protect=lambda p,sid:Path(p))
+        deny=ReviewAuthority(H,H,lambda kind,payload:kind!="ua_project_cycle")
+        with self.assertRaisesRegex(ValueError,"verification rejected"):
+            execute(deny)
+        self.assertEqual(self.c.inspect(),[])
+        with self.assertRaisesRegex(RuntimeError,"pre-reservation interruption"):
+            execute()
+        self.assertEqual(actual_calls,["paper-a-0"])
+        self.assertEqual(handoffs,[])
+        self.assertEqual(ClosedLoopController(controller_root).state("paper-a")["budgets"]["solve_count"],1)
+        result=execute()
+        self.assertEqual(result["completed"],["paper-a","paper-b"])
+        self.assertEqual(result["scientific_acceptance"],"NOT_ESTABLISHED")
+        self.assertEqual(actual_calls,["paper-a-0","paper-a-1","paper-b-0"])
+        self.assertEqual(handoffs,["paper-a","paper-b"])
+        self.assertEqual(len(self.c.inspect()),3)
+        self.assertTrue(all(row["released"] for row in self.c.inspect()))
+        controller=ClosedLoopController(controller_root)
+        for case,count in zip(cases,(2,1)):
+            state=controller.state(case["case_id"])
+            self.assertEqual(state["budgets"]["solve_count"],count)
+            self.assertEqual(state["budgets"]["user_question_count"],0)
+            self.assertEqual(state["ua_cycle_final"]["scientific_status"],"CONDITIONAL")
+            timing=PersistentNativeClock(case["clock_path"],authority,now_ns=lambda:self.now).status()
+            self.assertEqual(timing["verified_elapsed_ns"],count*40*NS)
+            self.assertEqual(timing["remaining_settled_ns"],(14400-count*40)*NS)
+        archive=controller.state("paper-a")["native_candidate_archive"]
+        self.assertEqual(archive["paper-a-0"]["comparison"]["numeric_comparison_status"],"FAIL")
+        self.assertEqual(archive["paper-a-1"]["comparison"]["numeric_comparison_status"],"PASS")
+        self.assertEqual(archive["paper-a-1"]["comparison"]["status"],"CONDITIONAL")
+        self.assertEqual(execute()["completed"],result["completed"])
+        self.assertEqual(len(actual_calls),3)
+        (self.out/"paper-a-0.json").write_text("{}",encoding="utf-8")
+        with self.assertRaisesRegex(PermissionError,"artifact changed"):
+            execute()
+        self.assertEqual(len(actual_calls),3)
+
     def test_native_clock_route_is_separate(self):
         scope=self.scope()
         request=dict(solver="fluent",operation="solve",original_job_state="VERIFIED_IDLE",
