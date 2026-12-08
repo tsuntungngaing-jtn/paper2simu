@@ -82,3 +82,75 @@ class NativeGatewayReview(TestCase):
                     with self.assertRaisesRegex(PermissionError,"differs from actual AI output"):
                         consumer.verify("ua_native_independent_review_record",payload)
                 self.assertEqual(len(calls),2)  # reads never dispatch a second turn
+
+
+    def test_strict_roster_append_after_reopen_preserves_original_receipt(self):
+        with TemporaryDirectory() as d:
+            root=Path(d); work=root/"work";work.mkdir()
+            enrollment=dict(host_id="h",provider_id="codex-app-server",provider_instance="p",
+                roles=["A05"],native_writes=False,provider_acl="READ_ONLY_ENFORCED",
+                expires_at=time.time()+1000)
+            H="a"*64;P="c"*64
+            def task(i):
+                b=dict(task_id="task",plan_sha256=H,dispatch_id="dispatch-"+str(i),
+                       operation_id="op-"+str(i),host_id="h",
+                       host_enrollment_sha256=content_digest(enrollment),role="A05",
+                       scope="independent_review")
+                b["idempotency_key"]=content_digest({k:b[k] for k in (
+                    "task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+                return b["idempotency_key"],dict(binding=b,prompt="review "+str(i))
+            k1,t1=task(1);k2,t2=task(2)
+            original={k1:t1};merged=dict(original,**{k2:t2})
+            calls=[];inputs={};approvals=[]
+            def thread(cwd):
+                calls.append("thread")
+                return "thread-"+str(len(calls))
+            def turn(t,prompt):
+                inputs[t]=prompt
+                return "turn-"+t
+            def read(t,v):
+                return dict(thread_id=t,turn_id=v,status="completed",outputs=[],
+                    input_sha256=hashlib.sha256(inputs[t].encode()).hexdigest())
+            client=SimpleNamespace(start_thread=thread,start_turn=turn,read_turn=read)
+            expected=dict(project_sha256=P,enrollment_sha256=content_digest(enrollment),
+                previous_roster_sha256=content_digest(original),addition_sha256=content_digest({k2:t2}),
+                current_roster_sha256=content_digest(merged),plan_sha256=H,index_sha256=H,
+                previous=original,addition={k2:t2})
+            allow=[False]
+            def verify(kind,payload):
+                if kind=="ua_gateway_roster_resume_append":
+                    approvals.append(payload)
+                    return allow[0] and payload==expected
+                return True
+            auth=ReviewAuthority(H,H,verify)
+            def open_gateway(roster,project=None):
+                return HostGateway(root/"gateway.db",enrollment=enrollment,roster=roster,
+                    authority=auth,client=client,cwd=work,receipt_key=b"x"*32,
+                    append_project_sha256=project)
+            g=open_gateway(original)
+            receipt=json.loads(g.invoke_readonly(t1["binding"]))
+            self.assertTrue(g.verify_receipt(receipt))
+            with self.assertRaisesRegex(ValueError,"durable roster changed"):
+                open_gateway(merged)
+            with self.assertRaisesRegex(ValueError,"resume_append"):
+                open_gateway(merged,P)
+            self.assertTrue(open_gateway(original).verify_receipt(receipt))
+            allow[0]=True
+            with self.assertRaisesRegex(ValueError,"changed or removed"):
+                open_gateway({k1:dict(t1,prompt="altered"),k2:t2},P)
+            with self.assertRaisesRegex(ValueError,"changed or removed"):
+                open_gateway({k2:t2},P)
+            with self.assertRaisesRegex(ValueError,"resume_append"):
+                open_gateway(merged,"d"*64)
+            g2=open_gateway(merged,P)
+            self.assertEqual(json.loads(g2.lookup_original(t1["binding"])),receipt)
+            self.assertTrue(g2.verify_receipt(receipt))
+            self.assertEqual(calls,["thread"])
+            second=json.loads(g2.invoke_readonly(t2["binding"]))
+            self.assertTrue(g2.verify_receipt(second))
+            self.assertEqual(calls,["thread","thread"])
+            g3=open_gateway(merged,P)
+            self.assertTrue(g3.verify_receipt(receipt))
+            self.assertTrue(g3.verify_receipt(second))
+            self.assertEqual(calls,["thread","thread"])
+            self.assertEqual(approvals[-1],expected)

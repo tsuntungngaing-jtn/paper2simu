@@ -15,7 +15,8 @@ from .review_authority import content_digest,require_verified,ReviewAuthority
 
 def open_isolated_gateway(config,*,enrollment,roster,authority,environment,receipt_key,
                           isolated_launcher=None,evidence_root=None,evidence_index=None,isolation_approval_id=None,
-                          observe_process=None,independent_isolation_review=None):
+                          observe_process=None,independent_isolation_review=None,
+                          append_project_sha256=None):
     required=("executable","profile","workspace","gateway_db","schema_file")
     if any(not isinstance(config.get(k),str) or not Path(config[k]).is_absolute() for k in required):
         raise ValueError("explicit absolute isolated deployment paths required")
@@ -72,7 +73,8 @@ def open_isolated_gateway(config,*,enrollment,roster,authority,environment,recei
         admission={"result":result,"observation":observation,"approval_id":isolation_approval_id,
                    "index_sha256":content_digest(evidence_index),"configuration_sha256":content_digest(config)}
         return HostGateway(paths["gateway_db"],enrollment=enrollment,roster=roster,
-                           authority=authority,client=client,cwd=paths["workspace"],receipt_key=receipt_key,isolation_admission=admission)
+                           authority=authority,client=client,cwd=paths["workspace"],receipt_key=receipt_key,
+                           isolation_admission=admission,append_project_sha256=append_project_sha256)
     except Exception:
         if isinstance(client,AppServer):
             client.close()
@@ -101,7 +103,7 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     import time
     from .pc10_host_primitives import protected
     from .ua_production_host import run_ua_project, validate_host_configuration, signed_project_authority, _peer
-    from .ua_case_cycle import _validate, project_authorized, project_sha256
+    from .ua_case_cycle import _validate, project_authorized, project_sha256, APPEND_SCHEMA
     from .review_authority import require_permission as require
     from .autonomous_a04_review import KINDS
     from . import shared_guard
@@ -173,6 +175,8 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
         for role in KINDS:
             launch=dict(role_launches[role])
             cfg=launch.pop("config")
+            if config["project"]["schema"]==APPEND_SCHEMA:
+                launch["append_project_sha256"]=project_sha256(config["project"])
             gateway=open_isolated_gateway(cfg,**launch)
             stack.callback(gateway.client.close)
             gateways[role]=gateway

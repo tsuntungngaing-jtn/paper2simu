@@ -307,6 +307,11 @@ class ProductionComposition(TestCase):
             def open_controlled(cfg,**kw):
                 role=kw["enrollment"]["roles"][0]
                 self.gateway_opened.append(role)
+                from server.ua_case_cycle import APPEND_SCHEMA, project_sha256
+                if self.config["project"]["schema"]==APPEND_SCHEMA:
+                    self.assertEqual(kw["append_project_sha256"],project_sha256(self.config["project"]))
+                else:
+                    self.assertNotIn("append_project_sha256",kw)
                 return self.gateways[role]
             with patch("server.pc10_host_primitives.protected",lambda p,sid:Path(p)), \
                  patch.object(integration,"open_isolated_gateway",side_effect=open_controlled) as opening:
