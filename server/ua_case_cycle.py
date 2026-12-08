@@ -168,7 +168,7 @@ def _live_project_authority(base, authority, project, case, trial, now_ns):
 
 
 def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_factory,
-                       now_ns=time.time_ns,protect=protected):
+                       now_ns=time.time_ns,protect=protected,state_sid=None):
     """Run finite approved AI_ONLY cases, reuse originals on restart, never retry
     an unresolved operation. Trusted host creates actual enrolled adapters.
     Return conditional numeric comparison and explicit independently accepted
@@ -176,9 +176,10 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
     project=json.loads(json.dumps(project,allow_nan=False))
     require(callable(bridge_factory) and callable(now_ns),"trusted strict adapter factory required")
     c=shared_guard.coordinator(runtime,required=True)
-    root=_validate(project,authority,c,now_ns(),protect,administrator_sid)
+    state_sid=administrator_sid if state_sid is None else state_sid
+    root=_validate(project,authority,c,now_ns(),protect,state_sid)
     for snapshot in root.glob("*.json"):
-        protect(snapshot,administrator_sid)
+        protect(snapshot,state_sid)
     clocks={}
     for case in project["cases"]:
         cid=case["case_id"]
@@ -261,7 +262,7 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
                         "original strict native execution bridge required")
                 bridge.authority=_live_project_authority(bridge.authority,authority,project,case,trial,now_ns)
                 execute_ua_enrolled(bridge,s,native_run_id=run,capability_receipt=trial["capability"],adapter=adapter)
-            result,ref,observations=_read_result(c,clock,trial,candidate_id,authority,administrator_sid,protect)
+            result,ref,observations=_read_result(c,clock,trial,candidate_id,authority,state_sid,protect)
             record=ctrl.consume_native_candidate(cid,oid,result,ref)
             if archived is None:
                 comparison=ctrl.evaluate_acceptance(cid,run,record["model_revision"],record["spec_revision"],observations)

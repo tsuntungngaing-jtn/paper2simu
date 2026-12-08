@@ -19,7 +19,7 @@ from .native_solve_accounting import NS
 class NativeExecutionBridge:
     def __init__(self,*,runtime,clock,authority,observe_peer,observe_phase,owned_stop,
                  verify_terminal,now_ns=time.time_ns,timer_factory=Timer, observe_baseline=None,
-                 ua_review_bundle=None):
+                 ua_review_bundle=None, record_clock_event=None):
         self.runtime=runtime; self.clock=clock; self.authority=authority
         self.observe_peer=observe_peer; self.observe_phase=observe_phase
         self.observe_baseline=observe_baseline
@@ -34,6 +34,14 @@ class NativeExecutionBridge:
         self._lock=Lock(); self._timer=None; self._stop_attempted=False
         self._scope=None; self._row=None; self._run=None; self._gate=None
         self._deferred_start=False; self._barrier_at_ns=None
+        if record_clock_event is not None and not callable(record_clock_event):
+            raise ValueError("trusted clock evidence writer required")
+        self.record_clock_event=record_clock_event
+
+    def _clock_append(self, phase, event, observation=None):
+        if self.record_clock_event is not None:
+            self.record_clock_event(phase,event,observation)
+        return self.clock.append(phase,event)
 
     def _write_gate(self, scope):
         # Explicit enrollment only: missing strict configuration does not select baseline.
@@ -154,7 +162,7 @@ class NativeExecutionBridge:
         event=dict(operation_id=scope["operation_id"],native_run_id=native_run_id,at_ns=self.now_ns(),
                    evidence_sha256=gate["binding_sha256"],provider=scope["route"],claim_id=row["job_id"],
                    owner=row["owner"],resource_id=scope["resource_id"],case_id=scope["case_id"],grant_sha256=gate["binding_sha256"])
-        self.clock.append("reserve",event)
+        self._clock_append("reserve",event,gate["binding"])
         return {"job_id":row["job_id"],"operation_id":scope["operation_id"],"state":"RESERVED",
                 "execution_performed":False,"native_validation":"NOT_RUN"}
 
@@ -206,7 +214,7 @@ class NativeExecutionBridge:
         self._barrier_at_ns=self.now_ns()
         if not deferred_start:
             event=self.observe_phase("start",self._scope,self._run)
-            self.clock.append("start",event)
+            self._clock_append("start",event)
             remaining-=max(0,self.now_ns()-event["at_ns"])
         remaining=min(remaining,self._scope["expires_ns"]-self.now_ns())
         if remaining<=0:
@@ -233,13 +241,13 @@ class NativeExecutionBridge:
         event=self.observe_phase("start",self._scope,self._run)
         if event["at_ns"]<self._barrier_at_ns:
             raise ValueError("native start precedes held barrier")
-        return self.clock.append("start",event)
+        return self._clock_append("start",event)
 
     def native_solve_ended(self):
         """Actual native phase-end evidence; saving is not charged afterwards."""
         self._claim("running")
         event=self.observe_phase("end",self._scope,self._run)
-        result=self.clock.append("end",event)
+        result=self._clock_append("end",event)
         if self._timer is not None:
             self._timer.cancel()
             self._timer.join()
@@ -258,7 +266,7 @@ class NativeExecutionBridge:
         require_verified(self.authority,"native_solve_terminal",{"scope":self._scope,"proof":proof})
         event=self.observe_phase("terminal",self._scope,self._run)
         if event["evidence_sha256"]!=proof["evidence_sha256"]: raise ValueError("terminal evidence mismatch")
-        result=self.clock.append("terminal",event)
+        result=self._clock_append("terminal",event)
         self.c.release(self._row["job_id"],self._row["owner"],{"native_stopped":True,"evidence":proof})
         return dict(result,resource_retained=False,scientific_status="NOT_RUN",
                     stop_requested=self._stop_attempted)
@@ -347,6 +355,9 @@ def execute_enrolled(bridge,scope,*,native_run_id,capability_receipt,adapter):
         raise
     finally:
         if held:
+            if bridge._timer is not None:
+                bridge._timer.cancel()
+                bridge._timer.join()
             adapter.close()
 
 
