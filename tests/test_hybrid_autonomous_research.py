@@ -102,6 +102,52 @@ class Exploration(TestCase):
                     with self.assertRaises(ValueError):
                         controller.propose_exploration("p", [candidate()])
 
+    def test_ua_categorical_native_setting_candidates(self):
+        # Synthetic choices only: no vendor capability or production authority.
+        for kind, task, alternatives in (
+            ("paper_mesh", "mesh", ["structured", "unstructured"]),
+            ("paper_solver_setting", "solver_configuration", ["direct", "iterative"]),
+            ("paper_postprocessing_setting", "postprocessing", ["area_average", "mass_average"]),
+            ("paper_model_choice", "physics_binding", ["model_a", "model_b"]),
+        ):
+            with self.subTest(kind=kind), TemporaryDirectory() as d:
+                s = spec()
+                s.update(ua_contract="UA-20261208", interaction_mode="AI_ONLY",
+                         execution_profile="STRICT_MULTI_AGENT", review_requirement="INDEPENDENT_REQUIRED",
+                         current_task=task)
+                s["missing_information"][0].update(kind=kind, quantity_id="method",
+                    description="synthetic unknown method", unit="1", affects=[task, "claim_validation"])
+                c = ClosedLoopController(d)
+                self.assertEqual(c.start("p", s)["workflow_state"], "EVIDENCE_INTAKE")
+                self.assertFalse(c.admit("p", task)["success"])
+                a = dict(candidate(), quantity_id="method", unit="1", value=alternatives[0],
+                         range=alternatives, basis="synthetic alternative method",
+                         constraints=["requires physical and native compatibility"],
+                         falsifier="fails conservation or convergence check")
+                for bad in ([alternatives[0]], [alternatives[0], alternatives[0]]):
+                    with self.assertRaisesRegex(ValueError, "distinct categorical"):
+                        c.propose_exploration("p", [dict(a, range=bad)])
+                with self.assertRaisesRegex(ValueError, "categorical alternatives"):
+                    c.propose_exploration("p", [dict(a, value="unlisted")])
+                p = c.propose_exploration("p", [a])
+                c.select_exploration("p", p["candidate_id"])
+                readback = ClosedLoopController(d).admit("p", task)
+                self.assertEqual(readback["status"], "CONDITIONAL_READY")
+                self.assertFalse(readback["native_execution_authorized"])
+                self.assertFalse(c.admit("p", "claim_validation")["success"])
+                other = c.propose_exploration("p", [dict(a, value=alternatives[1])])
+                self.assertNotEqual(p["candidate_id"], other["candidate_id"])
+
+    def test_ua_numeric_parameter_cannot_be_replaced_by_category(self):
+        with TemporaryDirectory() as d:
+            s = spec()
+            s.update(ua_contract="UA-20261208", interaction_mode="AI_ONLY",
+                     execution_profile="STRICT_MULTI_AGENT", review_requirement="INDEPENDENT_REQUIRED")
+            c = ClosedLoopController(d)
+            c.start("p", s)
+            with self.assertRaisesRegex(ValueError, "categorical alternatives"):
+                c.propose_exploration("p", [dict(candidate(), value="slow", range=["slow", "fast"])])
+
     def test_original_profile_unchanged(self):
         with TemporaryDirectory() as d:
             s=spec()

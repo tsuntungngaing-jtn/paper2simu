@@ -12,6 +12,8 @@ UA_KINDS = KINDS | {"paper_initial_condition", "paper_mesh", "paper_solver_setti
 ORIGINS = {"digitized_estimate", "derived", "library", "documented_default", "assumption", "inferred", "fitted"}
 TASKS = {"solve", "physics_binding", "material_assignment", "geometry", "model_build", "calibration"}
 UA_TASKS = TASKS | {"mesh", "solver_configuration", "postprocessing"}
+UA_CATEGORICAL_KINDS = {"paper_model_choice", "paper_mesh", "paper_solver_setting",
+                        "paper_postprocessing_setting"}
 FIELDS = {"quantity_id", "value", "unit", "origin", "range", "basis", "constraints",
           "evidence_refs", "falsifier", "calibration_refs", "validation_refs"}
 
@@ -86,11 +88,16 @@ def validate_candidate(spec, assignments):
             if (not isinstance(bounds, list) or len(bounds) != 2 or not all(_number(x) for x in bounds)
                     or not bounds[0] <= a["value"] <= bounds[1]):
                 raise ValueError("finite physical hypothesis range required")
-        elif (gaps[q].get("kind") != "paper_model_choice" or not isinstance(a["value"], str)
-              or not a["value"].strip() or not isinstance(bounds, list)
-              or not all(isinstance(x, str) and x.strip() for x in bounds)
-              or a["value"] not in bounds):
-            raise ValueError("explicit categorical alternatives or numeric range required")
+        else:
+            categorical = (UA_CATEGORICAL_KINDS if interaction_mode(spec) == "AI_ONLY"
+                           else {"paper_model_choice"})
+            if (gaps[q].get("kind") not in categorical or not isinstance(a["value"], str)
+                    or not a["value"].strip() or not isinstance(bounds, list)
+                    or not all(isinstance(x, str) and x.strip() for x in bounds)
+                    or a["value"] not in bounds):
+                raise ValueError("explicit categorical alternatives or numeric range required")
+            if interaction_mode(spec) == "AI_ONLY" and (len(bounds) < 2 or len(set(bounds)) != len(bounds)):
+                raise ValueError("distinct categorical alternatives required for UA hypothesis")
         for k in ("evidence_refs", "calibration_refs", "validation_refs"):
             if not isinstance(a[k], list) or not all(isinstance(x, str) and x.strip() for x in a[k]):
                 raise ValueError("explicit reference lists required")

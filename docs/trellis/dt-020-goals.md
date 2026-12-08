@@ -11,11 +11,11 @@ This record uses the original DT-020 operation and budget. Status describes the 
 | G05 Positive execution | VERIFIED | Requires original operation, scoped resource and budget | Owned Worker, evidence, release and settlement | Complete controlled chain; handle stop, crash, failure, ACK loss and duplicate work | Spawned adapter, owned terminal, original Coordinator and clock exercised through production entry; see coverage below. |
 | G06 Baseline | VERIFIED | Prior historical comparison and G05 | Historical worker and current caller differential | Useful execution retained; unsafe histories continue to block | Historical PC10 differential and controlled execution comparisons complete; field equivalence remains unverified. |
 | G07 PC10 readiness | BLOCKED_EXTERNAL | Actual resource disposition and applicable window unavailable | Existing DT-020 field handoff | Original model, IDs and 14400s budget; reject invented bindings | Retained preflight and operator readback; authority disposition and registered deployment unresolved |
-| G08 Delivery | PENDING | G01–G06 and release review | Offline suite, controlled integration, CI and deployment prompt | Verified branch ready for authorized merge; no commercial solve from central tests | Draft PR 57, final regression and merge outstanding |
+| G08 Delivery | PENDING | G01â€“G06 and release review | Offline suite, controlled integration, CI and deployment prompt | Verified branch ready for authorized merge; no commercial solve from central tests | Draft PR 57, final regression and merge outstanding |
 
 ## Scope of verification
 
-G03�CG06 VERIFIED denotes central controlled or historical evidence within the stated scope. It does not certify a production deployment. Keep G02 IMPLEMENTED until two real site identities and effective ACLs have been checked.
+G03¨CG06 VERIFIED denotes central controlled or historical evidence within the stated scope. It does not certify a production deployment. Keep G02 IMPLEMENTED until two real site identities and effective ACLs have been checked.
 
 - G02: An unprivileged caller can request only the existing fixed action named after the immutable policy digest. OS denial propagates without fallback. The trusted host does the original ledger writes. No delegate-writable grants, clock or resource receipts were introduced.
 - G03: Tests exercise expiry, scoped renewal, replay denial, altered records, fixtures, task expiry, count retention and two successive renewals. A one-sided renewal during a previous queue run blocks the next dispatch. At reservation the original policy checks the applicable window and count. An existing policy continues on its pinned deployment; see the side-by-side deployment handoff. No in-flight binary migration is claimed.
@@ -24,3 +24,23 @@ G03�CG06 VERIFIED denotes central controlled or historical evidence within the s
 - G06: The historical PC10 windows-isolated-deadline-2 patch used Request/State, native Batch, Worker and Job Object. Central v0.4.0 is 6cf6355; 339 archived jobs demonstrate field execution and a retained sample demonstrates reopen. The current RT-003 host uses Java/MPh, a held release barrier, original budget and verified terminal/output receipts. Expired readback and repeated manual privilege coupling had controlled counterexamples and scoped changes. The historical whole-paper verdict was NOT_PASS. No new field equivalence or science verdict is inferred.
 - G07: Use [the PC10 deployment and field acceptance prompt](dt-020-pc10-field-handoff.md). B01 and B13 still require actual evidence.
 - G08: Verify six CI checks on the exact release head. At 98f2d87 the local Windows suite passed 856 tests and 158 subtests; its single skip required directory symlink privileges. Record final-head evidence in the release handoff. The changes are additive to the existing 0.6.6 baseline, with unchanged original policy and ledger schemas.
+
+
+## UA-20261208 concentrated development goals (PR #58)
+
+This separate goal scope follows the confirmed UA contract and reuses DT-017/020/021; the earlier DT-020 G01–G08 evidence above is unchanged. Baseline: 73f3d31c71928cea80da08db0259a9f69dcda184. No PC10 change or new commercial execution. SRE v0.2.0: preserve existing authority, use minimal source-backed fixes, distinguish controlled results from service restoration.
+
+| Goal | Status | Evidence / next dependency |
+|---|---|---|
+| G01 | IN_PROGRESS | Frozen contract and canonical Skill precedence present; actual production entry and loading identity still require review. |
+| G02 | PENDING | Existing enrollment/adoption and fixed host action do not yet demonstrate unified project commissioning. |
+| G03 | PENDING | Project-wide scoped receipt composition not established. |
+| G04 | PENDING | Existing registered window renewal is not project-cycle authorization. |
+| G05 | PENDING | Genuine independent production AI review integration not established; no fixture promotion. |
+| G06 | PENDING | Existing bounded research path is not full strict native operations. |
+| G07 | IN_PROGRESS | Fix categorical mesh, solver and postprocessing conditional planning in existing controller. Regression covers distinct alternatives, unlisted values, numeric gap rejection, persistence and no native authorization; CI not yet observed at this change. Autonomous evidence acquisition and production review remain open. |
+| G08 | PENDING | Existing DT-020 controlled recovery is historical-profile evidence, not strict UA closure. |
+| G09 | PENDING | Need nonzero controlled strict end-to-end operations and accounting. |
+| G10 | IN_PROGRESS | Baseline five workflows passed; verify new exact head and review before any deployment. |
+
+No new runtime gate, authority store, task identifier, or budget. Categorical candidate expansion is restricted to UA AI_ONLY; legacy model-choice handling stays unchanged. The assignment remains conditional and cannot authorize native execution. Do not dispatch PC10 until actual release gates are satisfied.
