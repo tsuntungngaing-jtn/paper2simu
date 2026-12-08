@@ -9,6 +9,7 @@ from copy import deepcopy
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from threading import RLock
 
 STATES = (
     'NEW', 'EVIDENCE_INTAKE', 'SPEC_COMPILATION', 'WAITING_FOR_USER', 'MODEL_BUILD',
@@ -46,12 +47,20 @@ class INVALID(ValueError):
     """Illegal workflow transition."""
 
 
+class CaseSnapshot(dict):
+    """Detached in-memory read version; metadata is never persisted in JSON."""
+    def __init__(self, case, expected):
+        super().__init__(deepcopy(case))
+        self.expected = expected
+
+
 class WorkflowStore:
     def __init__(self, root: str | Path):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self._cases: dict[str, dict[str, Any]] = {}
         self._snapshots: dict[str, bytes] = {}
+        self._cache_lock = RLock()
         self._load_all()
 
     def _path(self, case_id: str) -> Path:
@@ -99,14 +108,17 @@ class WorkflowStore:
                 finally:
                     fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
-    def _write(self, case: dict):
+    def _write(self, case: dict, *, creating=False):
         case_id = case['case_id']
         target = self._path(case_id)
-        candidate = deepcopy(case)
+        if not creating and not isinstance(case, CaseSnapshot):
+            raise INVALID('Original versioned case snapshot required')
+        expected = None if creating else case.expected
+        candidate = deepcopy(dict(case))
         raw = json.dumps(candidate, indent=2, sort_keys=True, allow_nan=False).encode('utf-8')
         with self._case_lock(case_id):
             current = target.read_bytes() if target.exists() else None
-            if current != self._snapshots.get(case_id):
+            if current != expected:
                 raise INVALID('Original case snapshot changed; reload and reconcile before writing')
             fd, name = tempfile.mkstemp(prefix='.case-', suffix='.tmp', dir=self.root)
             try:
@@ -118,8 +130,11 @@ class WorkflowStore:
             finally:
                 if os.path.exists(name):
                     os.unlink(name)
-            self._snapshots[case_id] = raw
-            self._cases[case_id] = candidate
+            with self._cache_lock:
+                self._snapshots[case_id] = raw
+                self._cases[case_id] = candidate
+                if isinstance(case, CaseSnapshot):
+                    case.expected = raw
 
     def create(self, case_id: str, **extra) -> dict:
         if case_id in self._cases or self._path(case_id).exists():
@@ -139,11 +154,12 @@ class WorkflowStore:
                                     'max_user_questions': extra.get('max_user_questions', 20)},
             'timestamps': {}, 'requires_revalidation': False, **extra,
         }
-        self._write(case)
-        return deepcopy(case)
+        self._write(case, creating=True)
+        return self.get(case_id)
 
     def get(self, case_id: str) -> dict:
-        return deepcopy(self._cases[case_id])
+        with self._cache_lock:
+            return CaseSnapshot(self._cases[case_id], self._snapshots[case_id])
 
     def save(self, case: dict):
         if case['case_id'] not in self._cases:

@@ -39,6 +39,22 @@ class Persistence(TestCase):
             self.assertEqual(WorkflowStore(root).get("case")["workflow_state"], "EVIDENCE_INTAKE")
             self.assertEqual(WorkflowStore(root).get("case")["budgets"]["solve_count"], 0)
 
+    def test_two_reads_from_same_store_cannot_overwrite_newer_snapshot(self):
+        with TemporaryDirectory() as root:
+            store = WorkflowStore(root)
+            store.create("case")
+            a, b = store.get("case"), store.get("case")
+            a["budgets"]["solve_count"] = 1
+            store.save(a)
+            b["budgets"]["solve_count"] = 99
+            with self.assertRaisesRegex(INVALID, "snapshot changed"):
+                store.save(b)
+            with self.assertRaisesRegex(INVALID, "versioned case snapshot"):
+                store.save(dict(a))
+            a["budgets"]["solve_count"] = 2
+            store.save(a)
+            self.assertEqual(WorkflowStore(root).get("case")["budgets"]["solve_count"], 2)
+
     def test_spawned_stale_writer_after_original_update(self):
         with TemporaryDirectory() as root:
             first = WorkflowStore(root)
