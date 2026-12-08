@@ -1,4 +1,8 @@
 """Host-side UA native review consumer. No enrollment, solver or self-issued grant."""
+import hashlib
+import json
+from pathlib import Path
+from .pc10_host_primitives import protected
 from .autonomous_a04_review import NATIVE_SCHEMA, NATIVE_PROTOCOL, KINDS, authorize_scope
 from .a04_signed_build import verify_approvals, check, _json_clone, HASH
 from .review_authority import ReviewAuthority, content_digest, require_verified
@@ -47,3 +51,128 @@ def verify_native_reviews(authority, scope, load_bundle, now):
     check(len({r["receipt_sha256"] for r in receipts.values()})==2,
           "distinct independent audit receipts required")
     return {"scope_sha256":content_digest(scope),"signatures":signatures}
+
+
+def read_signed_native_review(payload, audit_root, now, *, protect=protected):
+    """Read the actual independently protected signer audit, not caller labels.
+
+    The root is supplied by trusted host enrollment. ACL checking is separate
+    from content/hash verification; tests can inject only a controlled observer.
+    This checks the recorded decision, not whether the AI reasoning is correct
+    or whether a later veto exists. The underlying authority still verifies
+    independent AI provenance and current decision applicability.
+    """
+    policy, scope, role = payload["policy"], payload["scope"], payload["role"]
+    approval, receipt = payload["approval"], payload["receipt"]
+    authorize_scope(policy, scope, now)
+    check(role in KINDS, "independent review role required")
+    service_sid=policy["service_sids"][role]
+    root=protect(audit_root,service_sid)
+    check(root.is_dir() and not root.is_relative_to(Path(scope["output_root"])),
+          "signer audit root must be outside writable native outputs")
+    path=protect(receipt["receipt_path"],service_sid)
+    check(path.is_file() and path.parent==root,"receipt outside enrolled signer audit root")
+    raw=path.read_bytes()
+    check(hashlib.sha256(raw).hexdigest()==receipt["receipt_sha256"],"signer audit receipt changed")
+    audit=json.loads(raw)
+    check(isinstance(audit,dict) and set(audit)=={"at_ns","service_identity","request","response"},
+          "exact signer audit envelope required")
+    service=audit["service_identity"]
+    check(isinstance(service,dict) and set(service)=={"sid","pid","birth_ns"} and
+          service["sid"]==service_sid and type(service["pid"]) is int and service["pid"]>0 and
+          type(service["birth_ns"]) is int and type(audit["at_ns"]) is int and
+          0<service["birth_ns"]<=approval["issued_ns"]<=audit["at_ns"]<=now,
+          "signer audit service identity or chronology differs")
+    request,response=audit["request"],audit["response"]
+    check(isinstance(request,dict) and set(request)=={"scope","review"} and request["scope"]==scope and
+          isinstance(response,dict) and set(response)=={"decision","approval","review_record"} and
+          response["decision"]=="ALLOW" and response["approval"]==approval,
+          "signer audit does not contain exact ALLOW and approval")
+    record=response["review_record"]
+    check(isinstance(record,dict) and set(record)=={"review","reviewer_peer","policy_sha256","kind",
+          "principal","scope_sha256"} and record["review"]==request["review"] and
+          record["policy_sha256"]==content_digest(policy) and record["scope_sha256"]==content_digest(scope) and
+          record["kind"]==KINDS[role] and record["principal"]==policy["principals"][role],
+          "signer audit scope or policy differs")
+    peer=record["reviewer_peer"]
+    check(isinstance(peer,dict) and set(peer)=={"role","worker_id","session_id","endpoint_id","sid","pid","birth_ns"} and
+          peer["role"]==role and peer["sid"]==policy["reviewer_sids"][role] and
+          peer["endpoint_id"]==scope["endpoint_id"] and type(peer["pid"]) is int and peer["pid"]>0 and
+          type(peer["birth_ns"]) is int and 0<peer["birth_ns"]<=approval["issued_ns"] and
+          all(isinstance(peer[k],str) and peer[k].strip() for k in ("worker_id","session_id")),
+          "actual recorded independent reviewer identity differs")
+    review=record["review"]
+    check(isinstance(review,dict) and set(review)=={"decision","scope_sha256","reason","evidence_sha256"} and
+          review["decision"]=="ALLOW" and review["scope_sha256"]==content_digest(scope) and
+          isinstance(review["reason"],str) and bool(review["reason"].strip()) and
+          isinstance(review["evidence_sha256"],list) and bool(review["evidence_sha256"]) and
+          all(isinstance(x,str) and HASH.fullmatch(x) for x in review["evidence_sha256"]),
+          "actual recorded review evidence required")
+    return audit
+
+
+class ProtectedNativeReviewHost:
+    """Compose the existing trusted authority with protected signer receipts.
+
+    The administrator/host supplies existing protected config and role-specific
+    audit roots. dispatch_reviews is an enrolled AI dispatch adapter, not a
+    model-controlled function or automatic signer. No authority is synthesized.
+    The host's original verifier must approve real AI provenance and current
+    veto status; a valid signature/audit alone never substitutes for that.
+    """
+    def __init__(self, *, base_authority, administrator_sid, policy_path, trust_path,
+                 audit_roots, dispatch_reviews, now_ns, protect=protected):
+        check(isinstance(base_authority,ReviewAuthority) and callable(dispatch_reviews) and
+              callable(now_ns) and isinstance(administrator_sid,str) and administrator_sid.strip() and
+              isinstance(audit_roots,dict) and set(audit_roots)==set(KINDS),
+              "trusted enrolled native review host configuration required")
+        self.base=base_authority
+        self.sid=administrator_sid
+        self.policy_path=Path(policy_path)
+        self.trust_path=Path(trust_path)
+        self.audit_roots={k:Path(v) for k,v in audit_roots.items()}
+        self.dispatch_reviews=dispatch_reviews
+        self.now_ns=now_ns
+        self.protect=protect
+        self.authority=ReviewAuthority(self.base.plan_sha256,self.base.index_sha256,self.verify)
+
+    def _context(self):
+        values=[]
+        for path in (self.policy_path,self.trust_path):
+            self.protect(path.parent,self.sid)
+            path=self.protect(path,self.sid)
+            values.append(json.loads(path.read_bytes()))
+        return values
+
+    def load_bundle(self, scope):
+        policy,trust=self._context()
+        check(policy.get("schema")==NATIVE_SCHEMA,"actual native review policy required")
+        authorize_scope(policy,scope,self.now_ns())
+        require_verified(self.base,"ua_native_review_context",
+                         {"scope":scope,"policy":policy,"trust":trust})
+        results=self.dispatch_reviews(_json_clone(scope))
+        check(isinstance(results,dict) and set(results)==set(KINDS),
+              "both independently dispatched review responses required")
+        approvals,receipts=[],{}
+        for role in KINDS:
+            result=results[role]
+            check(isinstance(result,dict) and result.get("decision")=="ALLOW" and
+                  all(k in result for k in ("approval","receipt_path","receipt_sha256")),
+                  "independent reviewer denied, held or failed")
+            approvals.append(result["approval"])
+            receipts[role]={k:result[k] for k in ("receipt_path","receipt_sha256")}
+        return {"policy":policy,"trust":trust,"approvals":approvals,"receipts":receipts}
+
+    def verify(self, kind, payload):
+        if kind not in {"ua_native_review_context","ua_native_independent_review_record"}:
+            return self.base.verify(kind,payload)
+        policy,trust=self._context()
+        if policy!=payload["policy"]:
+            return False
+        if kind=="ua_native_review_context":
+            return trust==payload["trust"] and self.base.verify(kind,payload) is True
+        role=payload["role"]
+        audit=read_signed_native_review(payload,self.audit_roots[role],self.now_ns(),protect=self.protect)
+        # The host's original independent verifier must authenticate AI
+        # provenance and any later veto; protected content is not that proof.
+        return self.base.verify(kind,dict(payload,audit=audit)) is True

@@ -227,14 +227,29 @@ class NativeBridgeTests(unittest.TestCase):
             return dict(policy=policy,trust=trust,approvals=approvals,receipts={
                 "A05":{"receipt_path":"synthetic-a05","receipt_sha256":"5"*64},
                 "A07":{"receipt_path":"synthetic-a07","receipt_sha256":"7"*64}})
+        # An actual small deterministic calculation and file readback, not
+        # merely a timer callback or an installed commercial solver.
+        import json
+        import hashlib
+        model_path=self.out/"synthetic-model.json"
+        solution_path=self.out/"synthetic-solution.json"
+        model={"k":2.0,"left":100.0,"right":0.0,"cells":4,"length":1.0}
+        computed={}
         def prepare():
             calls.append("prepare")
+            model_path.write_text(json.dumps(model),encoding="utf-8")
             self.now+=20*NS
         def solve():
             calls.append("solve")
+            m=json.loads(model_path.read_text(encoding="utf-8"))
+            temperatures=[m["left"]+(m["right"]-m["left"])*i/m["cells"] for i in range(m["cells"]+1)]
+            flux=-m["k"]*(temperatures[1]-temperatures[0])/(m["length"]/m["cells"])
+            computed.update(temperatures=temperatures,flux=flux)
             self.now+=40*NS
         def save():
             calls.append("save")
+            solution_path.write_text(json.dumps(computed),encoding="utf-8")
+            self.assertEqual(json.loads(solution_path.read_text(encoding="utf-8")),computed)
         adapter=SimpleNamespace(route=scope["route"],prepare_held=prepare,solve_once=solve,save_and_close=save)
         with self.assertRaises(PermissionError):
             execute_ua_enrolled(self.bridge,scope,native_run_id="ua-run",capability_receipt=cap,adapter=adapter)
@@ -258,12 +273,61 @@ class NativeBridgeTests(unittest.TestCase):
             execute_ua_enrolled(self.bridge,scope,native_run_id="ua-run",capability_receipt=cap,adapter=adapter)
         self.assertEqual(self.c.inspect(),[])
         self.bridge.authority=self.authority
+        # Exercise the actual protected-record consumer with controlled ACL
+        # observations and real audit files created by the signer path.
+        from server.ua_native_review import ProtectedNativeReviewHost
+        from server.a04_pipe_host import audit_event
+        policy_path=self.root/"ua-policy.json"
+        trust_path=self.root/"ua-trust.json"
+        policy_path.write_text(json.dumps(policy),encoding="utf-8")
+        trust_path.write_text(json.dumps(trust),encoding="utf-8")
+        roots={r:self.root/("review-"+r) for r in roles}
+        for root in roots.values():
+            root.mkdir()
+        def dispatch(s):
+            self.assertEqual(s,signed_scope)
+            responses={}
+            for role in roles:
+                reviewer=dict(role=role,worker_id=role,session_id=role,endpoint_id=scope["endpoint_id"],
+                              sid=policy["reviewer_sids"][role],pid=50 if role=="A05" else 70,birth_ns=1)
+                verdict=dict(decision="ALLOW",scope_sha256=content_digest(s),reason="controlled review",evidence_sha256=[H])
+                response=review_and_sign(policy=policy,scope=s,review=verdict,role=role,
+                    observe_reviewer=lambda:reviewer,private_key=keys[role],now_ns=lambda:self.now)
+                receipt=audit_event(roots[role],dict(at_ns=self.now,
+                    service_identity=dict(sid=policy["service_sids"][role],pid=80 if role=="A05" else 90,birth_ns=1),
+                    request=dict(scope=s,review=verdict),response=response))
+                responses[role]=dict(response,**receipt)
+            calls.append("review")
+            return responses
+        def trusted_verify(kind,payload):
+            if kind=="ua_native_independent_review_record":
+                return payload["audit"]["response"]["approval"]==payload["approval"]
+            return True
+        host=ProtectedNativeReviewHost(base_authority=ReviewAuthority(H,H,trusted_verify),
+            administrator_sid="synthetic-admin",policy_path=policy_path,trust_path=trust_path,
+            audit_roots=roots,dispatch_reviews=dispatch,now_ns=lambda:self.now,
+            protect=lambda path,sid:Path(path))
+        self.bridge.authority=host.authority
+        self.bridge.ua_review_bundle=host.load_bundle
+        self.bridge.verify_terminal=lambda scope,row,run:dict(job_id=row["job_id"],native_run_id=run,
+            active_processes=0,evidence_sha256=hashlib.sha256(solution_path.read_bytes()).hexdigest())
+        self.bridge.observe_phase=lambda phase,s,run:dict(self.event(phase,s,run),
+            evidence_sha256=hashlib.sha256(solution_path.read_bytes()).hexdigest() if phase=="terminal" else H)
         calls.clear()
         result=execute_ua_enrolled(self.bridge,scope,native_run_id="ua-run",capability_receipt=cap,adapter=adapter)
         self.assertEqual(calls,["review","review","prepare","review","solve","save"])
         self.assertEqual(result["verified_elapsed_ns"],40*NS)
         self.assertEqual(result["remaining_settled_ns"],200*NS)
         self.assertTrue(self.c.get(operation_id="op1")["released"])
+        self.assertEqual(computed["flux"],200.0)
+        self.assertEqual(computed["temperatures"],[100.0,75.0,50.0,25.0,0.0])
+        self.assertEqual(sum(len(list(root.glob("*.json"))) for root in roots.values()),6)
+        # Corrupt a retained signed record; actual protected readback rejects.
+        from server.ua_native_review import verify_native_reviews
+        bundle=host.load_bundle(signed_scope)
+        Path(bundle["receipts"]["A05"]["receipt_path"]).write_text("{}",encoding="utf-8")
+        with self.assertRaisesRegex(PermissionError,"receipt changed"):
+            verify_native_reviews(host.authority,signed_scope,lambda s:bundle,self.now)
 
     def test_native_clock_route_is_separate(self):
         scope=self.scope()
