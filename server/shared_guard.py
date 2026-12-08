@@ -145,7 +145,13 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
                     continue
                 if path in current_records:
                     current = current_records[path]
-                    if (row.get('status') != 'failed' or current['historical_outcome'] != 'failed'
+                    standing = (current.get('recovery_mode') == 'STANDING_LOCAL_BOOT'
+                                and current.get('historical_lifecycle') == 'LOCAL_PROCESS_ENDED_BY_BOOT_BOUNDARY'
+                                and current.get('native_result') == 'LOST_UNVERIFIED'
+                                and current.get('scientific_status') == 'UNVERIFIED'
+                                and current.get('historical_budget') == 'UNCHANGED')
+                    eligible = {'failed', 'queued', 'running', 'recovery_pending'} if standing else {'failed'}
+                    if (row.get('status') not in eligible or current['historical_outcome'] != row['status']
                             or current['job_id'] != row['job_id'] or current['operation_id'] != op
                             or current['manifest_sha256'] != hashlib.sha256(original).hexdigest()):
                         raise ValueError('current resource association drift')
