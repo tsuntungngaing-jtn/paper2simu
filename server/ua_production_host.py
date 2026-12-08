@@ -308,7 +308,8 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
             and resource.get("host","").casefold()==socket.gethostname().casefold()
             and resource.get("administrator_sid")==administrator_sid
             and resource.get("disposition")=="EXCLUSIVE_ADMITTED"
-            and set(resource.get("roots",[]))=={str(x) for x in roots}
+            and isinstance(resource.get("roots"),list)
+            and {canonical(x) for x in resource["roots"]}==set(roots)
             and isinstance(resource.get("observations"),list) and resource["observations"]
             and isinstance(resource.get("current_admission"),dict),
             "actual original exclusive resource and current control receipt required")
