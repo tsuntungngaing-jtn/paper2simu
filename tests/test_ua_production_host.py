@@ -609,7 +609,7 @@ class ProductionComposition(TestCase):
             "native_solve_terminal_proof","native_solve_held_release",
             "ua_native_reopened_result","ua_native_worker_instance",
             "ua_native_parameter_binding","ua_native_preparation","ua_native_terminal_observation",
-            "ua_project_cycle","ua_project_grant","ua_gateway_roster_resume_append",
+            "ua_project_cycle","ua_project_grant","ua_gateway_roster_resume_append","ua_case_cycle_handoff",
         }|{k for k in live_kinds if k.startswith(("native_solve_","ua_native_","ua_current_"))}
         commissioning["live_authority"]=dict(pipe=r"\\.\pipe\Paper2Simu-A04-controlled-live",
             server_identity=dict(sid="S-1-5-21-100-200-300-1009",pid=999,birth_ns=1),
