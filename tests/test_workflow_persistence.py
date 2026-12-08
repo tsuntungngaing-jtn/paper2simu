@@ -22,6 +22,38 @@ def stale_child(root, ready, go, result):
 
 
 class Persistence(TestCase):
+    def test_initial_scientific_contract_is_atomic_before_transition(self):
+        from unittest.mock import patch
+        from server.orchestrator import ClosedLoopController
+        with TemporaryDirectory() as root:
+            controller=ClosedLoopController(root)
+            spec=dict(acceptance_spec=dict(criteria=[dict(id="temperature",metric="relative_error",
+                        reference=100,tolerance=.15,unit="K")]),
+                      missing_information=[dict(quantity_id="T",description="unknown temperature",
+                                                affects=["solve"])])
+            # Interrupt after atomic creation but before the first transition.
+            with patch.object(controller.store,"transition",side_effect=OSError("controlled crash")):
+                with self.assertRaisesRegex(OSError,"controlled crash"):
+                    controller.start("case",spec)
+            resumed=ClosedLoopController(root)
+            state=resumed.resume("case",spec)
+            self.assertEqual(state["initial_spec"],spec)
+            self.assertEqual(state["spec"],spec)
+            self.assertEqual(state["pending_decisions"][0]["quantity_id"],"T")
+            self.assertEqual(state["budgets"]["solve_count"],0)
+            self.assertEqual(state["workflow_state"],"NEW")
+            with self.assertRaisesRegex(ValueError,"contract differs"):
+                resumed.resume("case",dict(spec,acceptance_spec=None))
+
+    def test_malformed_input_does_not_create_partial_case(self):
+        from server.orchestrator import ClosedLoopController
+        with TemporaryDirectory() as root:
+            controller=ClosedLoopController(root)
+            with self.assertRaises(KeyError):
+                controller.start("case",{"missing_information":[{"quantity_id":"T"}]})
+            self.assertEqual(WorkflowStore(root)._cases,{})
+            self.assertEqual(controller.start("case",{})["workflow_state"],"EVIDENCE_INTAKE")
+
     def test_stale_controller_and_nested_alias_cannot_overwrite(self):
         with TemporaryDirectory() as root:
             first = WorkflowStore(root)

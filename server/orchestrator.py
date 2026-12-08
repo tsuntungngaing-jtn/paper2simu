@@ -48,9 +48,10 @@ class ClosedLoopController:
         explore = exploration.enabled(spec)
         if case_id in self.store._cases:
             raise ValueError("original case exists; resume without resetting budgets")
-        case = self.store.create(case_id, **extra)
-        self._specs[case_id] = spec
-        self._evidence[case_id] = EvidenceLedger()
+        # Compile the entire initial scientific snapshot before creating
+        # the durable case. A crash cannot leave an empty case ID that later
+        # rejects its own original contract or tempts a budget reset.
+        evidence = EvidenceLedger()
         missing = spec.get('missing_information') or []
         decisions = []
         for item in missing:
@@ -67,12 +68,11 @@ class ClosedLoopController:
                                consequence_if_unresolved='Only dependent candidate/claim blocked',
                                next_action='A01/A02/A03/A09 propose bounded evidence-labeled candidates')
                 decisions.append(req)
-        case = self.store.get(case_id)
-        case['pending_decisions'] = decisions
-        case['spec'] = spec
-        case['initial_spec'] = copy.deepcopy(spec)
-        case['evidence_records'] = self._evidence[case_id].all()
-        self.store.save(case)
+        extra.update(pending_decisions=decisions,spec=spec,initial_spec=copy.deepcopy(spec),
+                     evidence_records=evidence.all())
+        case = self.store.create(case_id, **extra)
+        self._specs[case_id] = spec
+        self._evidence[case_id] = evidence
         if not self.admit(case_id, spec.get('current_task', 'solve'))['success']:
             if not explore or any(d['requires_user'] for d in decisions
                                   if spec.get('current_task', 'solve') in d['affected_tasks']):
