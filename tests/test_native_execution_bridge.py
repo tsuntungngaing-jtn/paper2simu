@@ -371,6 +371,8 @@ class NativeBridgeTests(unittest.TestCase):
         from server.pc10_host_primitives import sha_file
         from server.orchestrator import ClosedLoopController
         self.peer["os_identity"]="S-1-5-21-1004"
+        self.now=20000*NS
+        expiry=self.now+1000*NS
         roles=("A05","A07")
         keys={r:Ed25519PrivateKey.generate() for r in roles}
         controller_root=self.root/"ua-cases"
@@ -399,7 +401,7 @@ class NativeBridgeTests(unittest.TestCase):
             trials=[]
             for j,value in enumerate((80,100) if i==0 else (100,)):
                 oid=case_id+"-"+str(j)
-                scope=dict(self.scope("comsol",oid),case_id=case_id)
+                scope=dict(self.scope("comsol",oid),case_id=case_id,expires_ns=expiry)
                 cap=dict(self.capability(scope),ua_contract="UA-20261208")
                 assignment=dict(quantity_id="T",value=value,unit="K",origin="assumption",
                     range=[80,100],basis="controlled temperature range",constraints=["positive"],
@@ -410,13 +412,16 @@ class NativeBridgeTests(unittest.TestCase):
             cases.append(dict(case_id=case_id,spec=spec,clock_path=str(path),
                 clock_contract_sha256=contract["contract_sha256"],trials=trials))
         project=dict(schema=SCHEMA,project_id="controlled-batch",plan_sha256=H,
-            resource_id="resource",controller_root=str(controller_root),expires_ns=1000*NS,cases=cases)
+            resource_id="resource",controller_root=str(controller_root),expires_ns=expiry,cases=cases)
         actual_calls=[]
         fail_once=[True]
         handoffs=[]
+        live_checks=[]
         def verify(kind,payload):
             if kind=="ua_case_cycle_handoff":
                 handoffs.append(payload["case_id"])
+            if kind=="ua_case_trial":
+                live_checks.append(payload["trial"]["scope"]["operation_id"])
             return True
         authority=ReviewAuthority(H,H,verify)
         def factory(case,trial,clock):
@@ -506,6 +511,7 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertEqual(handoffs,["paper-a","paper-exhausted","paper-b"])
         self.assertEqual(len(self.c.inspect()),3)
         self.assertTrue(all(row["released"] for row in self.c.inspect()))
+        self.assertTrue(all(live_checks.count(oid)>3 for oid in actual_calls))
         controller=ClosedLoopController(controller_root)
         for case,count in zip(cases,(2,0,1)):
             state=controller.state(case["case_id"])
@@ -532,6 +538,26 @@ class NativeBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError,"artifact changed"):
             execute()
         self.assertEqual(len(actual_calls),3)
+
+    def test_ua_project_live_gate_revocation_keeps_terminal_readback(self):
+        from server.ua_case_cycle import _live_project_authority
+        scope=self.scope()
+        project={"expires_ns":scope["expires_ns"]}
+        trial={"scope":scope}
+        allowed=[True]
+        project_authority=ReviewAuthority(H,H,lambda kind,payload:allowed[0])
+        base=self.authority
+        gate=_live_project_authority(base,project_authority,project,{},trial,lambda:self.now)
+        self.assertTrue(gate.verify("native_a04_write_grant",{"scope":scope}))
+        self.assertFalse(gate.verify("native_a04_write_grant",{"scope":dict(scope,case_id="other")}))
+        allowed[0]=False
+        self.assertFalse(gate.verify("native_a04_write_grant",{"scope":scope}))
+        self.assertFalse(gate.verify("ua_native_review_context",{"scope":scope}))
+        self.assertTrue(gate.verify("native_solve_terminal",{"scope":scope}))
+        allowed[0]=True
+        self.now=scope["expires_ns"]
+        self.assertFalse(gate.verify("native_a04_write_grant",{"scope":scope}))
+        self.assertTrue(gate.verify("native_solve_terminal",{"scope":scope}))
 
     def test_native_clock_route_is_separate(self):
         scope=self.scope()

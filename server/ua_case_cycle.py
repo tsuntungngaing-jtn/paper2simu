@@ -144,6 +144,29 @@ def _read_result(c,clock,trial,candidate_id,authority,sid,protect):
     return result,ref,data["observations"]
 
 
+def _live_project_authority(base, authority, project, case, trial, now_ns):
+    """Recheck the original project grant at each write boundary.
+
+    Do not gate owned-stop or original terminal readback on an active
+    submission grant; revocation must not prevent safe cleanup.
+    """
+    write_checks={"native_a04_endpoint_isolation","native_a04_write_grant",
+                  "native_solve_route_enrollment","native_solve_adapter_instance",
+                  "ua_native_review_context","ua_native_independent_review_record"}
+    original=trial["scope"]
+    approval={"project_sha256":content_digest(project),"case":case,"trial":trial}
+    def verify(kind,payload):
+        if kind in write_checks:
+            scope=payload.get("scope")
+            if (not isinstance(scope,dict) or any(scope.get(k)!=v for k,v in original.items())
+                    or now_ns()>=min(project["expires_ns"],original["expires_ns"])
+                    or authority.verify("ua_project_cycle",project) is not True
+                    or authority.verify("ua_case_trial",approval) is not True):
+                return False
+        return base.verify(kind,payload) is True
+    return ReviewAuthority(base.plan_sha256,base.index_sha256,verify)
+
+
 def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_factory,
                        now_ns=time.time_ns,protect=protected):
     """Run finite approved AI_ONLY cases, reuse originals on restart, never retry
@@ -164,6 +187,8 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
         require(contract["case_id"]==cid and contract["resource_id"]==c.resource_id
                 and contract["contract_sha256"]==case["clock_contract_sha256"]
                 and contract["budget_seconds"]==14400,"original four-hour native clock required")
+        require(all(row["end_ns"] is not None and row["end_ns"]<=now_ns() for row in contract["history"]),
+                "original historical solve time cannot be in the future")
         st=c.path.stat()
         require(contract["coordinator_identity"]==content_digest(dict(path=str(c.path),device=st.st_dev,
                 inode=st.st_ino,resource_id=c.resource_id)),"original coordinator identity differs")
@@ -231,8 +256,10 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
                 bridge,adapter=bridge_factory(case,trial,clock)
                 require(isinstance(bridge,NativeExecutionBridge) and bridge.runtime is runtime
                         and bridge.clock is clock and bridge.observe_baseline is None
-                        and callable(bridge.ua_review_bundle) and bridge.authority.plan_sha256==authority.plan_sha256,
+                        and callable(bridge.ua_review_bundle) and isinstance(bridge.authority,ReviewAuthority)
+                        and bridge.authority.plan_sha256==authority.plan_sha256,
                         "original strict native execution bridge required")
+                bridge.authority=_live_project_authority(bridge.authority,authority,project,case,trial,now_ns)
                 execute_ua_enrolled(bridge,s,native_run_id=run,capability_receipt=trial["capability"],adapter=adapter)
             result,ref,observations=_read_result(c,clock,trial,candidate_id,authority,administrator_sid,protect)
             record=ctrl.consume_native_candidate(cid,oid,result,ref)
