@@ -33,7 +33,7 @@ This separate goal scope follows the confirmed UA contract and reuses DT-017/020
 | Goal | Status | Evidence / next dependency |
 |---|---|---|
 | G01 | IN_PROGRESS | Frozen contract and canonical Skill precedence present; actual production entry and loading identity still require review. |
-| G02 | PENDING | Existing enrollment/adoption and fixed host action do not yet demonstrate unified project commissioning. |
+| G02 | IN_PROGRESS | Historical unregistered recovery: adoption plan emits exact commissioning digest; commission-registration consumes reviewed prepared draft through existing administrator registration. No new authority and no native run. Controlled regression checks matching digest, blocked draft, staging and unchanged original; real Windows registration and strict project commissioning remain open. |
 | G03 | PENDING | Project-wide scoped receipt composition not established. |
 | G04 | PENDING | Existing registered window renewal is not project-cycle authorization. |
 | G05 | PENDING | Genuine independent production AI review integration not established; no fixture promotion. |
@@ -44,3 +44,5 @@ This separate goal scope follows the confirmed UA contract and reuses DT-017/020
 | G10 | IN_PROGRESS | Baseline five workflows passed; verify new exact head and review before any deployment. |
 
 No new runtime gate, authority store, task identifier, or budget. Categorical candidate expansion is restricted to UA AI_ONLY; legacy model-choice handling stays unchanged. The assignment remains conditional and cannot authorize native execution. Do not dispatch PC10 until actual release gates are satisfied.
+
+Historical recovery commissioning: an actual administrator may run `python -m server.pc10_adoption plan --request <original> --resource-receipt <actual-protected-receipt> --window-receipt <actual-protected-window>` (omit optional receipts only if already bound and applicable). Review the ready draft and its commissioning_sha256. In that same authorized session, use `commission-registration` with the same inputs, `--output <new-protected-policy> --commissioning-sha256 <reviewed-digest> --approve`. A changed draft or absent evidence is rejected. This is a convenience over existing registration only; it does not mint a resource/window receipt, create an executor identity, enroll a task, run fixtures, or start a solver. Existing enrolled policies use their original pinned workflow. No PC10 dispatch from this development record.
