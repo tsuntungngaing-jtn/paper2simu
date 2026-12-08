@@ -12,7 +12,7 @@ import time
 from .a04_resource_gate import FIELDS
 from .acceptance_contract import validate_acceptance
 from .autonomous_exploration import interaction_mode, validate_candidate
-from .native_first import UA_CONTRACT, digest
+from .native_first import UA_CONTRACT, ROUTES, digest
 from .native_execution_bridge import NativeExecutionBridge, execute_ua_enrolled
 from .native_solve_accounting import NS
 from .orchestrator import ClosedLoopController
@@ -36,8 +36,9 @@ def _validate(project, authority, coordinator, now, protect, sid):
         and type(project["expires_ns"]) is int and now<project["expires_ns"],
         "exact current approved UA project required")
     require_verified(authority,"ua_project_cycle",project)
+    roots=set(coordinator.roots())
     root=protect(project["controller_root"],sid)
-    require(root.is_dir() and not any(root.is_relative_to(p) for p in coordinator.roots()),
+    require(root.is_dir() and not any(root.is_relative_to(p) for p in roots),
             "original private controller root required")
     require(isinstance(project["cases"],list) and project["cases"],"approved cases required")
     seen_cases,seen_ops,seen_runs,seen_summaries,seen_clocks=set(),set(),set(),set(),set()
@@ -47,7 +48,11 @@ def _validate(project, authority, coordinator, now, protect, sid):
                 and case["case_id"].casefold() not in seen_cases
                 and case["case_id"] not in {".",".."}
                 and Path(case["case_id"]).name==case["case_id"]
-                and "/" not in case["case_id"] and chr(92) not in case["case_id"]
+                and not any(ch in case["case_id"] for ch in '/\\:*?"<>|')
+                and not case["case_id"].endswith((" ","."))
+                and not any(ord(ch)<32 for ch in case["case_id"])
+                and case["case_id"].split(".")[0].upper() not in
+                    {"CON","PRN","AUX","NUL",*(f"COM{i}" for i in range(1,10)),*(f"LPT{i}" for i in range(1,10))}
                 and digest(case["clock_contract_sha256"])
                 and interaction_mode(case["spec"])=="AI_ONLY"
                 and case["spec"].get("current_task","solve")=="solve"
@@ -57,7 +62,8 @@ def _validate(project, authority, coordinator, now, protect, sid):
         validate_acceptance(case["spec"]["acceptance_spec"])
         path=protect(case["clock_path"],sid)
         require(path.is_file() and path not in seen_clocks
-                and not any(path.is_relative_to(p) for p in coordinator.roots()),
+                and path.parent!=root
+                and not any(path.is_relative_to(p) for p in roots),
                 "distinct existing private native clock required")
         seen_clocks.add(path)
         trials=case["trials"]
@@ -67,24 +73,44 @@ def _validate(project, authority, coordinator, now, protect, sid):
         for trial in trials:
             require(isinstance(trial,dict) and set(trial)==TRIAL_FIELDS,"exact trial inventory required")
             s=trial["scope"]
-            require(isinstance(s,dict) and set(s)==FIELDS and s["case_id"]==case["case_id"]
+            require(isinstance(s,dict) and set(s)==FIELDS
+                    and all(isinstance(s[k],str) and s[k].strip() for k in FIELDS-{"expires_ns"})
+                    and s["case_id"]==case["case_id"]
                     and s["resource_id"]==project["resource_id"] and s["plan_sha256"]==project["plan_sha256"]
+                    and digest(s["plan_sha256"]) and digest(s["model_sha256"])
+                    and s["solver"] in ROUTES and s["route"] in ROUTES[s["solver"]]
+                    and not s["route"].endswith("_saved_solution")
                     and s["operation"] in {"solve","replay"} and type(s["expires_ns"]) is int
-                    and s["expires_ns"]<=project["expires_ns"]
-                    and isinstance(s["operation_id"],str) and s["operation_id"] not in seen_ops
-                    and isinstance(trial["native_run_id"],str) and trial["native_run_id"] not in seen_runs
-                    and isinstance(trial["capability"],dict) and trial["capability"].get("ua_contract")==UA_CONTRACT,
+                    and 0<s["expires_ns"]<=project["expires_ns"]
+                    and s["operation_id"] not in seen_ops
+                    and isinstance(trial["native_run_id"],str) and trial["native_run_id"].strip()
+                    and trial["native_run_id"] not in seen_runs,
                     "trial outside approved strict case scope")
+            require(canonical(s["output_root"]) in roots,"trial output root outside original resource")
+            cap=trial["capability"]
+            require(isinstance(cap,dict) and cap.get("ua_contract")==UA_CONTRACT
+                    and cap.get("route")==s["route"] and cap.get("phase_barrier")=="VERIFIED"
+                    and cap.get("owned_stop")=="VERIFIED" and cap.get("independent_watchdog")=="VERIFIED"
+                    and cap.get("budget_mode")=="NATIVE_SOLVE_TIME" and digest(cap.get("evidence_sha256")),
+                    "trial lacks exact original phase/stop/accounting capability")
             cid=validate_candidate(case["spec"],trial["assignments"])["candidate_id"]
             require(cid not in candidate_ids,"candidate duplicated in original case")
             candidate_ids.add(cid)
-            summary=Path(trial["summary_path"])
-            require(summary.is_absolute() and summary.resolve()==summary and summary not in seen_summaries,
-                    "unique original summary path required")
+            summary=canonical(trial["summary_path"],False)
+            require(summary not in seen_summaries and summary.parent!=root,
+                    "unique original summary outside controller snapshot namespace required")
             parent=protect(summary.parent,sid)
-            require(not any(parent.is_relative_to(p) for p in coordinator.roots()),
+            require(not any(parent.is_relative_to(p) for p in roots),
                     "summary must be outside native writable roots")
             seen_ops.add(s["operation_id"]); seen_runs.add(trial["native_run_id"]); seen_summaries.add(summary)
+    # Check all cases together, including cross-case collisions. SQLite's
+    # auxiliary files are part of the original store namespace.
+    ledger_paths={coordinator.path,*seen_clocks}
+    require(len(ledger_paths)==len(seen_clocks)+1,"original clock aliases Coordinator")
+    ledger_files=ledger_paths|{Path(str(p)+suffix) for p in ledger_paths for suffix in ("-wal","-shm","-journal")}
+    require(not seen_summaries & ledger_files
+            and not any(p.parent==root for p in ledger_files),
+            "summary/controller namespace aliases original ledger files")
     return root
 
 

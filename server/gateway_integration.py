@@ -100,7 +100,8 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     from contextlib import ExitStack
     import time
     from .pc10_host_primitives import protected
-    from .ua_production_host import run_ua_project, SCHEMA, CONFIG_FIELDS
+    from .ua_production_host import run_ua_project, SCHEMA, CONFIG_FIELDS, _peer
+    from .ua_case_cycle import _validate
     from .review_authority import require_permission as require
     from .autonomous_a04_review import KINDS
     from . import shared_guard
@@ -122,6 +123,14 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
             and time.time_ns()<config["project"]["expires_ns"]
             and not any(path.is_relative_to(root) for root in c.roots()),
             "original resource/private host configuration required")
+    cases=config["project"].get("cases")
+    require(isinstance(cases,list) and cases and isinstance(cases[0],dict)
+            and isinstance(cases[0].get("trials"),list) and cases[0]["trials"]
+            and isinstance(cases[0]["trials"][0],dict)
+            and isinstance(cases[0]["trials"][0].get("scope"),dict),
+            "original project trial inventory required")
+    peer=_peer(cases[0]["trials"][0]["scope"],config["a04_registry"],administrator_sid)
+    _validate(config["project"],authority,c,time.time_ns(),protected,peer["os_identity"])
     require(isinstance(role_launches,dict) and set(role_launches)==set(KINDS),
             "two actual independently enrolled role launches required")
     required={"config","enrollment","roster","authority","environment","receipt_key",

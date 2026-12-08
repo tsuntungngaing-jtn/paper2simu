@@ -60,6 +60,7 @@ class ProductionComposition(TestCase):
                        os_identity=self.identity["sid"],process_id=self.identity["pid"],
                        process_created_ns=self.identity["birth_ns"])
         self.started_calls=[]; self.waits=[]; self.workers=[]; self.authority_checks=[]
+        self.gateway_opened=[]
         self.deny_project=False;self.deny_role=None;self.missing_signer=None;self.force_stop=False
         self.preparation_ns=20*NS
         self.authority=ReviewAuthority(H,H,self.verify)
@@ -299,9 +300,12 @@ class ProductionComposition(TestCase):
                     observe_process=lambda *args:None)
             # The external App Server launcher is controlled, not the
             # production entry or any downstream native/review composition.
+            def open_controlled(cfg,**kw):
+                role=kw["enrollment"]["roles"][0]
+                self.gateway_opened.append(role)
+                return self.gateways[role]
             with patch("server.pc10_host_primitives.protected",lambda p,sid:Path(p)), \
-                 patch.object(integration,"open_isolated_gateway",
-                              side_effect=lambda cfg,**kw:self.gateways[kw["enrollment"]["roles"][0]]) as opening:
+                 patch.object(integration,"open_isolated_gateway",side_effect=open_controlled) as opening:
                 result=integration.run_enrolled_ua_project(self.config_path,runtime=self.runtime,
                     authority=self.authority,administrator_sid=self.admin,role_launches=launches)
                 self.assertEqual(opening.call_count,2)
@@ -325,6 +329,32 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.execute(),result)
         self.assertEqual(len(self.workers),1)
         self.assertEqual(self.started_calls,["A05","A07"])
+
+    def test_project_inventory_rejects_path_collisions_before_gateway_launch(self):
+        trial=self.config["project"]["cases"][0]["trials"][0]
+        original=trial["summary_path"]
+        for bad in (str(self.cases/"case.json"),str(self.clock.path),
+                    str(self.c.path)+"-wal"):
+            with self.subTest(path=bad):
+                trial["summary_path"]=bad
+                self.config_path.write_bytes(canonical(self.config))
+                with self.assertRaisesRegex(PermissionError,"namespace"):
+                    self.execute(launch=True)
+                self.assertEqual(self.gateway_opened,[])
+                self.assertEqual(self.c.inspect(),[])
+        trial["summary_path"]=original
+        self.config_path.write_bytes(canonical(self.config))
+        self.assertEqual(self.execute(launch=True)["status"],"APPROVED_CASES_COMPLETED")
+        self.assertEqual(self.gateway_opened,["A05","A07"])
+
+    def test_project_inventory_rejects_wrong_capability_before_gateway_launch(self):
+        trial=self.config["project"]["cases"][0]["trials"][0]
+        trial["capability"]["route"]="fluent_journal_batch"
+        self.config_path.write_bytes(canonical(self.config))
+        with self.assertRaisesRegex(PermissionError,"phase/stop/accounting capability"):
+            self.execute(launch=True)
+        self.assertEqual(self.gateway_opened,[])
+        self.assertEqual(self.c.inspect(),[])
 
     def test_production_expired_review_renews_same_operation(self):
         self.preparation_ns=360*NS
