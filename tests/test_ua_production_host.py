@@ -215,7 +215,10 @@ class ProductionComposition(TestCase):
                 return "turn-"+thread
             def wait_terminal(self,thread,turn):
                 outer.waits.append(role)
-                outer.now+=NS
+                # Gateway start_intent uses the real wall clock even in
+                # this controlled fixture. A slow Windows CI setup must not
+                # make the simulated signer timestamp predate that intent.
+                outer.now=max(outer.now,time.time_ns())+NS
                 decision=dict(decision="DENY" if outer.deny_role==role else "ALLOW",
                     scope_sha256=content_digest(outer.review_scope),
                     reason="controlled role decision "+thread,evidence_sha256=[H])
