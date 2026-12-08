@@ -251,6 +251,29 @@ def verify_local_resource_receipt(config,resource,authority,administrator_sid,ro
     require_verified(authority,"ua_original_resource_receipt",{"reference":ref,"receipt":resource})
 
 
+def verify_local_worker_deployment(config,administrator_sid,roots):
+    """Only the resource-side deployment can satisfy the approved Worker pin."""
+    python=canonical(config["worker_python"])
+    require(sha_file(python)==config["worker_python_sha256"]
+            and source_digest()==config["source_sha256"],"approved Worker deployment differs")
+    registry=_private(config["a04_registry"],administrator_sid,roots)
+    return python,registry
+
+
+def verify_local_recovery_trust(config,runtime,authority,administrator_sid,coordinator):
+    """Reuse the original protected trust; never use a controller-side copy."""
+    ref=config["recovery_trust"]
+    path=_private(ref["path"],administrator_sid,coordinator.roots())
+    trust=read_ref(ref,administrator_sid,protect=protected)
+    require(isinstance(trust,dict) and trust.get("host_id")==socket.gethostname().casefold()
+            and trust.get("resource_id")==coordinator.resource_id
+            and (not runtime.reconciliation_trust or canonical(runtime.reconciliation_trust)==path),
+            "original resource reconciliation trust mismatch")
+    require_verified(authority,"ua_original_recovery_trust",
+                     {"reference":ref,"resource_receipt":config["resource_receipt"],"trust":trust})
+    return trust
+
+
 def _pending_trials(project,coordinator):
     """Only claim-free original operations may need fresh launch admission.
 
@@ -514,10 +537,7 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
     roots=c.roots()
     require(not any(config_path.is_relative_to(p) for p in roots),"private host configuration required")
     authority=signed_project_authority(config,authority,administrator_sid,roots)
-    python=canonical(config["worker_python"])
-    require(sha_file(python)==config["worker_python_sha256"]
-            and source_digest()==config["source_sha256"],"approved Worker deployment differs")
-    registry=_private(config["a04_registry"],administrator_sid,roots)
+    python,registry=verify_local_worker_deployment(config,administrator_sid,roots)
     trials=[(case,trial) for case in project["cases"] for trial in case["trials"]]
     require(bool(trials) and isinstance(ops,dict) and set(ops)=={t["scope"]["operation_id"] for _,t in trials},
             "exact original operation host inventory required")
@@ -539,14 +559,7 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
             "project_sha256":grant_sha,"project":project_grant(project),
             "reference":resource_ref,"receipt":resource})
     recovery_ref=config["recovery_trust"]
-    recovery_path=_private(recovery_ref["path"],administrator_sid,roots)
-    recovery_trust=read_ref(recovery_ref,administrator_sid,protect=protected)
-    require(recovery_trust.get("host_id")==socket.gethostname().casefold()
-            and recovery_trust.get("resource_id")==c.resource_id
-            and (not runtime.reconciliation_trust or canonical(runtime.reconciliation_trust)==recovery_path),
-            "original resource reconciliation trust mismatch")
-    require_verified(authority,"ua_original_recovery_trust",
-                     {"reference":recovery_ref,"resource_receipt":resource_ref,"trust":recovery_trust})
+    recovery_trust=verify_local_recovery_trust(config,runtime,authority,administrator_sid,c)
     def resource_recheck(scope,actual_roots,idle):
         require(set(actual_roots)==set(roots)
                 and read_ref(resource_ref,administrator_sid,protect=protected)==resource

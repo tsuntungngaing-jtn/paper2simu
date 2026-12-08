@@ -103,7 +103,8 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     import time
     from .pc10_host_primitives import protected
     from .ua_production_host import (run_ua_project, validate_host_configuration, signed_project_authority,
-        _peer, _pending_trials, read_local_resource_receipt, verify_local_resource_receipt)
+        _peer, _pending_trials, read_local_resource_receipt, verify_local_resource_receipt,
+        verify_local_worker_deployment, verify_local_recovery_trust)
     from .ua_case_cycle import _validate, project_authorized, project_sha256, APPEND_SCHEMA
     from .review_authority import require_permission as require
     from .autonomous_a04_review import KINDS
@@ -129,17 +130,21 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
             and time.time_ns()<config["project"]["expires_ns"]
             and not any(path.is_relative_to(root) for root in c.roots()),
             "original resource/private host configuration required")
+    # Reject wrong resource-side deployment or trust before any reviewer process.
+    # The native composition rechecks these same helpers after gateway startup.
+    _,registry=verify_local_worker_deployment(config,administrator_sid,c.roots())
+    verify_local_recovery_trust(config,runtime,project_authority,administrator_sid,c)
     cases=config["project"].get("cases")
     require(isinstance(cases,list) and cases and isinstance(cases[0],dict)
             and isinstance(cases[0].get("trials"),list) and cases[0]["trials"]
             and isinstance(cases[0]["trials"][0],dict)
             and isinstance(cases[0]["trials"][0].get("scope"),dict),
             "original project trial inventory required")
-    peer=_peer(cases[0]["trials"][0]["scope"],config["a04_registry"],administrator_sid)
+    peer=_peer(cases[0]["trials"][0]["scope"],registry,administrator_sid)
     _validate(config["project"],project_authority,c,time.time_ns(),protected,peer["os_identity"])
     pending=_pending_trials(config["project"],c)
     if pending:
-        pending_peer=_peer(pending[0][1]["scope"],config["a04_registry"],administrator_sid)
+        pending_peer=_peer(pending[0][1]["scope"],registry,administrator_sid)
         require(pending_peer["os_identity"]==peer["os_identity"],
                 "original controller owner differs from active writer")
     require(isinstance(role_launches,dict) and set(role_launches)==set(KINDS),

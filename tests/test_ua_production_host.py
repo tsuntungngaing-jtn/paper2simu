@@ -369,6 +369,33 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.workers,[])
         self.assertEqual(self.c.inspect(),[])
 
+    def test_worker_pin_and_recovery_trust_checked_before_role_launch(self):
+        original=self.config["worker_python_sha256"]
+        self.config["worker_python_sha256"]="0"*64
+        self.config_path.write_bytes(canonical(self.config))
+        for launch in (False,True):
+            with self.assertRaisesRegex(PermissionError,"Worker deployment differs"):
+                self.execute(launch=launch)
+        self.config["worker_python_sha256"]=original
+        original_ref=dict(self.config["recovery_trust"])
+        trust_path=Path(original_ref["path"])
+        original_bytes=trust_path.read_bytes()
+        trust=json.loads(original_bytes)
+        trust["host_id"]="other-host"
+        trust_path.write_bytes(canonical(trust))
+        self.config["recovery_trust"]=dict(path=str(trust_path),sha256=sha_file(trust_path))
+        self.config_path.write_bytes(canonical(self.config))
+        for launch in (False,True):
+            with self.assertRaisesRegex(PermissionError,"reconciliation trust mismatch"):
+                self.execute(launch=launch)
+        self.assertEqual(self.gateway_opened,[])
+        self.assertEqual(self.workers,[])
+        self.assertEqual(self.c.inspect(),[])
+        trust_path.write_bytes(original_bytes)
+        self.config["recovery_trust"]=original_ref
+        self.config_path.write_bytes(canonical(self.config))
+        self.assertEqual(self.execute(launch=True)["status"],"APPROVED_CASES_COMPLETED")
+
     def test_project_inventory_rejects_path_collisions_before_gateway_launch(self):
         trial=self.config["project"]["cases"][0]["trials"][0]
         original=trial["summary_path"]
