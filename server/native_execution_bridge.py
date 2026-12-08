@@ -33,6 +33,7 @@ class NativeExecutionBridge:
             raise ValueError("trusted endpoint and native observer/stop callbacks required")
         self._lock=Lock(); self._timer=None; self._stop_attempted=False
         self._scope=None; self._row=None; self._run=None; self._gate=None
+        self._deferred_start=False; self._barrier_at_ns=None
 
     def _write_gate(self, scope):
         # Explicit enrollment only: missing strict configuration does not select baseline.
@@ -183,7 +184,7 @@ class NativeExecutionBridge:
             self._stop_attempted=True
         self.owned_stop(self._row["job_id"],self._run)
 
-    def before_native_solve(self):
+    def before_native_solve(self, *, deferred_start=False):
         """Called at verified native start barrier, before releasing the solver.
 
         The trusted adapter must keep the native solve held until this method
@@ -201,9 +202,12 @@ class NativeExecutionBridge:
         view=self.clock.status()
         remaining=view["remaining_settled_ns"]
         if remaining is None or remaining<=0: raise ValueError("native solve budget unavailable")
-        event=self.observe_phase("start",self._scope,self._run)
-        self.clock.append("start",event)
-        remaining-=max(0,self.now_ns()-event["at_ns"])
+        self._deferred_start=deferred_start
+        self._barrier_at_ns=self.now_ns()
+        if not deferred_start:
+            event=self.observe_phase("start",self._scope,self._run)
+            self.clock.append("start",event)
+            remaining-=max(0,self.now_ns()-event["at_ns"])
         remaining=min(remaining,self._scope["expires_ns"]-self.now_ns())
         if remaining<=0:
             self._stop()
@@ -220,6 +224,16 @@ class NativeExecutionBridge:
             self._stop()
             raise ValueError("watchdog or grant expired before native solve release")
         return {"remaining_at_barrier_ns":remaining,"watchdog_armed":True}
+
+    def observed_native_start(self):
+        """Record actual worker start after release, never infer from ready."""
+        self._claim("running")
+        if not self._deferred_start or self._timer is None:
+            raise ValueError("original observed-call barrier required")
+        event=self.observe_phase("start",self._scope,self._run)
+        if event["at_ns"]<self._barrier_at_ns:
+            raise ValueError("native start precedes held barrier")
+        return self.clock.append("start",event)
 
     def native_solve_ended(self):
         """Actual native phase-end evidence; saving is not charged afterwards."""
@@ -303,6 +317,12 @@ def execute_enrolled(bridge,scope,*,native_run_id,capability_receipt,adapter):
         raise ValueError("adapter route does not match scope")
     if not all(callable(getattr(adapter,k,None)) for k in ("prepare_held","solve_once","save_and_close")):
         raise ValueError("enrolled adapter protocol incomplete")
+    held=capability_receipt.get("phase_protocol")=="OBSERVED_HELD_CALL"
+    if held and (bridge.ua_review_bundle is None or not callable(getattr(adapter,"solve_held",None))
+                 or not callable(getattr(adapter,"close",None))):
+        raise PermissionError("enrolled strict observed-call adapter required")
+    if not held and callable(getattr(adapter,"solve_held",None)):
+        raise PermissionError("actual held-call adapter requires approved phase protocol")
     require_verified(bridge.authority,"native_solve_adapter_instance",{"scope":scope,"capability":capability_receipt})
     # Failures before reservation do not own an operation. Once reserved,
     # an exception in preparation or review must stop only the original owned
@@ -311,9 +331,13 @@ def execute_enrolled(bridge,scope,*,native_run_id,capability_receipt,adapter):
     try:
         bridge.begin_preparation()
         adapter.prepare_held()
-        bridge.before_native_solve()
-        adapter.solve_once()
-        bridge.native_solve_ended()
+        if held:
+            adapter.solve_held(arm=lambda:bridge.before_native_solve(deferred_start=True),
+                               started=bridge.observed_native_start,returned=bridge.native_solve_ended)
+        else:
+            bridge.before_native_solve()
+            adapter.solve_once()
+            bridge.native_solve_ended()
         adapter.save_and_close()
         return bridge.finalize()
     except BaseException:
@@ -321,6 +345,9 @@ def execute_enrolled(bridge,scope,*,native_run_id,capability_receipt,adapter):
         # The resource-side controller is independent of the Codex chat.
         bridge._stop()
         raise
+    finally:
+        if held:
+            adapter.close()
 
 
 def execute_ua_enrolled(bridge,scope,*,native_run_id,capability_receipt,adapter):
