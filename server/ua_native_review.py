@@ -192,3 +192,81 @@ class ProtectedNativeReviewHost:
         # The host's original independent verifier must authenticate AI
         # provenance and any later veto; protected content is not that proof.
         return self.base.verify(kind,dict(payload,audit=audit)) is True
+
+
+def gateway_native_review_authority(independent, gateway, bindings_for_scope):
+    """Bind existing read-only AI dispatch receipts to native signer audits.
+
+    Use the actual enrolled gateway's durable original receipts. The protected
+    host provides the approved scope-to-dispatch mapping and the independent
+    authority still decides provenance, eligibility and live veto. No signer
+    keys, provider login, new dispatch IDs, or native execution here.
+    """
+    from .host_gateway import HostGateway
+    from .historical_evidence import canonical
+    check(isinstance(independent,ReviewAuthority) and isinstance(gateway,HostGateway)
+          and callable(bindings_for_scope),"enrolled gateway and approved review bindings required")
+
+    def verify(kind,payload):
+        if kind!="ua_native_independent_review_record":
+            return independent.verify(kind,payload) is True
+        scope=payload["scope"]
+        role=payload["role"]
+        check(role in KINDS and scope["plan_sha256"]==independent.plan_sha256,
+              "native review outside original plan")
+        bindings=_json_clone(bindings_for_scope(scope))
+        check(isinstance(bindings,dict) and set(bindings)==set(KINDS),
+              "two approved original AI review dispatches required")
+        require_verified(independent,"ua_native_gateway_dispatch_bindings",
+                         {"scope":scope,"bindings":bindings})
+        receipts,decisions={},{}
+        exact_scope=canonical(scope).decode("utf-8")
+        for reviewer_role,binding in bindings.items():
+            check(isinstance(binding,dict) and binding.get("role")==reviewer_role
+                  and binding.get("scope")=="independent_review"
+                  and binding.get("plan_sha256")==scope["plan_sha256"]
+                  and binding.get("operation_id")==scope["operation_id"],
+                  "gateway dispatch does not bind original independent operation")
+            raw=gateway.lookup_original(binding)
+            receipt=json.loads(raw)
+            check(gateway.verify_receipt(receipt)
+                  and receipt.get("host_binding")==binding
+                  and receipt.get("identity_kind")=="app_server_thread_worker"
+                  and receipt.get("provider_observation",{}).get("status")=="completed",
+                  "actual completed independent gateway receipt required")
+            require_verified(independent,"round12_worker_receipt",receipt)
+            check(gateway.prompt_contains(binding,exact_scope),
+                  "actual reviewer prompt lacks exact native scope")
+            outputs=receipt["provider_observation"].get("outputs")
+            check(isinstance(outputs,list) and len(outputs)==1
+                  and isinstance(outputs[0],dict) and isinstance(outputs[0].get("text"),str),
+                  "one structured AI review output required")
+            decision=json.loads(outputs[0]["text"])
+            check(isinstance(decision,dict) and set(decision)=={
+                  "decision","scope_sha256","reason","evidence_sha256"}
+                  and decision["scope_sha256"]==content_digest(scope)
+                  and decision["decision"]=="ALLOW",
+                  "actual AI review did not allow this exact operation")
+            receipts[reviewer_role]=receipt
+            decisions[reviewer_role]=decision
+        ids=[v["actual_identity"] for v in receipts.values()]
+        check(all(isinstance(v,dict) and all(isinstance(v.get(k),str) and v[k]
+                  for k in ("provider_id","provider_instance","worker_id","thread_id","call_id"))
+                  for v in ids),"actual provider worker identities required")
+        check(len({(v["provider_instance"],v["thread_id"]) for v in ids})==2
+              and len({(v["provider_instance"],v["worker_id"]) for v in ids})==2
+              and len({(v["provider_instance"],v["call_id"]) for v in ids})==2,
+              "independent AI worker identities required")
+        audit=payload["audit"]
+        check(audit["request"]["scope"]==scope
+              and audit["request"]["review"]==decisions[role]
+              and audit["response"]["review_record"]["review"]==decisions[role],
+              "signed review differs from actual AI output")
+        # The independent authority, not the gateway MAC, must authenticate the
+        # relationship between the actual AI worker and enrolled signer peer,
+        # the evidence itself and any later independent veto.
+        return independent.verify(kind,dict(payload,
+                    provider_receipt=receipts[role],
+                    independent_provider_identities=ids)) is True
+
+    return ReviewAuthority(independent.plan_sha256,independent.index_sha256,verify)
