@@ -170,6 +170,17 @@ class HostGateway:
         # admitted while this one is running; poll the original only.
         return self.lookup_original(binding)
 
+    def dispatch_or_lookup(self,binding):
+        """Use the immutable roster and original durable call identity.
+
+        No retry on an unresolved provider response. A later invocation
+        reads the original thread/turn, never submits another turn.
+        """
+        key,_=self._admit(binding,lookup=True)
+        if self._row(key) is not None:
+            return self.lookup_original(binding)
+        return self.invoke_readonly(binding)
+
     def recover_thread_only(self,binding):
         """Only a separately verified unique readback can bind an unknown turn."""
         k,task=self._admit(binding,lookup=True)
