@@ -3,6 +3,8 @@ import base64
 import hashlib
 import json
 import os
+import socket
+from datetime import datetime, timezone
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -135,7 +137,19 @@ class ProductionComposition(TestCase):
             progress_path=str(self.out/"progress.log"),parameter_updates={"T0":"100[K]"},
             qoi_readbacks={q:dict(expression=q,unit="1",dataset_tag="dset1",solution_tag="sol1",inner=1,outer=1)
                            for q in self.ids})
+        evidence=dict(path=str(raw_phase),sha256=sha_file(raw_phase))
+        self.resource_observation=dict(boot=datetime.fromtimestamp(1000,timezone.utc).isoformat(),
+            processes=[dict(ProcessId=999999,Name="System")],
+            services=[dict(Name="Legacy",State="Stopped",StartMode="Disabled")],tasks=[])
+        self.resource=self.write("resource.json",dict(resource_id="resource",host=socket.gethostname(),
+            administrator_sid=self.admin,disposition="EXCLUSIVE_ADMITTED",roots=[str(self.out)],
+            observations=[evidence],current_admission=dict(schema="current-resource-admission/1",
+                epoch_id="controlled",resource_id="resource",host=socket.gethostname(),roots=[str(self.out)],
+                operation_ids=["op"],license_type="CPU_LOCKED",license_evidence=[evidence],
+                coverage_evidence=[evidence],excluded_entries=[dict(entry_id="legacy",kind="WINDOWS_SERVICE",
+                    name="Legacy",command_fragments=["legacy.py"],evidence=[evidence])],records=[])))
         self.config=dict(schema=host.SCHEMA,project=self.project,worker_python=str(self.python),
+            resource_receipt=dict(path=str(self.resource),sha256=sha_file(self.resource)),
             worker_python_sha256=sha_file(self.python),source_sha256=self.source,a04_registry=str(registry),
             operations={"op":dict(preparation=prep,parameter_bindings={"T":{"name":"T0","unit":"K"}},
                 phase_review=dict(path=str(phase),sha256=sha_file(phase)),review_policy=str(policy_path),
@@ -254,7 +268,7 @@ class ProductionComposition(TestCase):
             def close(self): pass
         # Test boundaries only: real production API has no injectable worker,
         # clock, OS observer or ACL bypass supplied from configuration.
-        with patch.object(host,"protected",lambda p,sid:Path(p)),              patch.object(host,"local_process_identity",lambda pid:self.identity),              patch.object(host,"_now_ns",lambda:self.now),              patch.object(host,"OwnedComsolWorker",Worker),              patch("server.native_owned_controller.time.time_ns",lambda:self.now):
+        with patch.object(host,"protected",lambda p,sid:Path(p)),              patch.object(host,"local_process_identity",lambda pid:self.identity),              patch.object(host,"_now_ns",lambda:self.now),              patch.object(host,"OwnedComsolWorker",Worker),              patch("server.native_owned_controller.time.time_ns",lambda:self.now), patch("server.current_resource_admission.protected",lambda p,sid:Path(p)), patch("server.current_resource_admission.observe_local",lambda:self.resource_observation):
             if not launch:
                 return host.run_ua_project(self.config_path,runtime=self.runtime,
                     authority=self.authority,administrator_sid=self.admin,gateways=self.gateways)
@@ -293,6 +307,17 @@ class ProductionComposition(TestCase):
         self.assertGreater(self.authority_checks.count("ua_native_independent_review_record"),2)
         self.assertEqual(self.execute(),result)
         self.assertEqual(len(self.workers),1)
+        self.assertEqual(self.started_calls,["A05","A07"])
+
+    def test_production_current_resource_denial_keeps_original_history(self):
+        self.resource_observation["services"][0]["StartMode"]="Auto"
+        with self.assertRaisesRegex(PermissionError,"not stopped and disabled"):
+            self.execute()
+        self.assertEqual(self.c.inspect(),[])
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],0)
+        self.assertEqual(self.workers,[])
+        self.resource_observation["services"][0]["StartMode"]="Disabled"
+        self.assertEqual(self.execute()["status"],"APPROVED_CASES_COMPLETED")
         self.assertEqual(self.started_calls,["A05","A07"])
 
     def test_production_missing_signer_fails_before_claim(self):

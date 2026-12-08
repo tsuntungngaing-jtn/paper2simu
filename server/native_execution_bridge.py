@@ -19,7 +19,7 @@ from .native_solve_accounting import NS
 class NativeExecutionBridge:
     def __init__(self,*,runtime,clock,authority,observe_peer,observe_phase,owned_stop,
                  verify_terminal,now_ns=time.time_ns,timer_factory=Timer, observe_baseline=None,
-                 ua_review_bundle=None, record_clock_event=None):
+                 ua_review_bundle=None, record_clock_event=None, resource_recheck=None):
         self.runtime=runtime; self.clock=clock; self.authority=authority
         self.observe_peer=observe_peer; self.observe_phase=observe_phase
         self.observe_baseline=observe_baseline
@@ -37,6 +37,9 @@ class NativeExecutionBridge:
         if record_clock_event is not None and not callable(record_clock_event):
             raise ValueError("trusted clock evidence writer required")
         self.record_clock_event=record_clock_event
+        if resource_recheck is not None and not callable(resource_recheck):
+            raise ValueError("trusted original resource observer required")
+        self.resource_recheck=resource_recheck
 
     def _clock_append(self, phase, event, observation=None):
         if self.record_clock_event is not None:
@@ -142,6 +145,8 @@ class NativeExecutionBridge:
             request["ua_contract"]="UA-20261208"
             request["initial_native_review"]=ua_review
         def admit(roots,jobs):
+            if self.resource_recheck is not None:
+                self.resource_recheck(scope,roots,True)
             receipts=shared_guard.history_receipts(self.runtime,c,roots)
             legacy=shared_guard.legacy_receipts(self.runtime,c,roots)
             shared_guard.check_history(roots,jobs,scope["operation_id"],receipts,legacy)
@@ -182,6 +187,8 @@ class NativeExecutionBridge:
             fresh=self._write_gate(self._scope)
             if fresh["binding_sha256"]!=self._gate["binding_sha256"]:
                 raise PermissionError("original peer changed during independent review")
+        if self.resource_recheck is not None:
+            self.resource_recheck(self._scope,self.c.roots(),True)
         self.c.transition(self._row["job_id"],self._row["owner"],"launching")
 
     def _stop(self):
@@ -207,6 +214,8 @@ class NativeExecutionBridge:
             fresh=self._write_gate(self._scope)
             if fresh["binding_sha256"]!=self._gate["binding_sha256"]:
                 raise PermissionError("original peer changed during independent review")
+        if self.resource_recheck is not None:
+            self.resource_recheck(self._scope,self.c.roots(),False)
         view=self.clock.status()
         remaining=view["remaining_settled_ns"]
         if remaining is None or remaining<=0: raise ValueError("native solve budget unavailable")

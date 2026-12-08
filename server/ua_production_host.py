@@ -7,6 +7,7 @@ callback from JSON, privilege bootstrap, signer key, or new executor.
 import hashlib
 import json
 import os
+import socket
 from pathlib import Path
 import time
 from threading import Timer
@@ -29,7 +30,7 @@ from .ua_native_review import GatewaySignerDispatch, ProtectedNativeReviewHost, 
 
 SCHEMA="ua-production-host/1"
 CONFIG_FIELDS={"schema","project","worker_python","worker_python_sha256","source_sha256",
-               "a04_registry","operations"}
+               "a04_registry","operations","resource_receipt"}
 OP_FIELDS={"preparation","parameter_bindings","phase_review","review_policy","review_trust",
            "review_audits","review_bindings","audit_root","clock_evidence_root"}
 
@@ -296,6 +297,36 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
     trials=[(case,trial) for case in project["cases"] for trial in case["trials"]]
     require(bool(trials) and isinstance(ops,dict) and set(ops)=={t["scope"]["operation_id"] for _,t in trials},
             "exact original operation host inventory required")
+    # Reuse the original administrator-issued resource receipt and the same
+    # physical exclusion observation as the existing baseline. Never import
+    # baseline-only local history exceptions into the strict lane.
+    from .current_resource_admission import observe_exclusive_scope, observe_local
+    resource_ref=config["resource_receipt"]
+    _private(resource_ref["path"],administrator_sid,roots)
+    resource=read_ref(resource_ref,administrator_sid,protect=protected)
+    require(resource.get("resource_id")==c.resource_id
+            and resource.get("host","").casefold()==socket.gethostname().casefold()
+            and resource.get("administrator_sid")==administrator_sid
+            and resource.get("disposition")=="EXCLUSIVE_ADMITTED"
+            and set(resource.get("roots",[]))=={str(x) for x in roots}
+            and isinstance(resource.get("observations"),list) and resource["observations"]
+            and isinstance(resource.get("current_admission"),dict),
+            "actual original exclusive resource and current control receipt required")
+    require_verified(authority,"ua_original_resource_receipt",{"reference":resource_ref,"receipt":resource})
+    def resource_recheck(scope,actual_roots,idle):
+        require(set(actual_roots)==set(roots)
+                and read_ref(resource_ref,administrator_sid,protect=protected)==resource,
+                "original resource disposition changed")
+        for item in resource["observations"]:
+            require(sha_file(_private(item["path"],administrator_sid,roots))==item["sha256"],
+                    "original resource evidence changed")
+        require_verified(authority,"ua_original_resource_receipt",{"reference":resource_ref,"receipt":resource})
+        _scope,_boot,observation=observe_exclusive_scope(resource["current_admission"],
+                resource_id=c.resource_id,host=resource["host"],roots=resource["roots"],
+                operation_ids=ops,operation_id=scope["operation_id"],sid=administrator_sid,idle=idle,
+                observer=observe_local)
+        require_verified(authority,"ua_current_resource_observation",{"scope":scope,"observation":observation})
+        return observation
     initial_peer=_peer(trials[0][1]["scope"],registry,administrator_sid)
     state_sid=initial_peer["os_identity"]
     _private(c.path,state_sid,roots)
@@ -364,7 +395,8 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
         bridge=NativeExecutionBridge(runtime=runtime,clock=clock,authority=review_host.authority,
                     observe_peer=observe,observe_phase=adapter.observe_phase,owned_stop=adapter.owned_stop,
                     verify_terminal=adapter.verify_terminal,ua_review_bundle=review_host.load_bundle,
-                    record_clock_event=adapter.clock_record,now_ns=_now_ns)
+                    record_clock_event=adapter.clock_record,now_ns=_now_ns,
+                    resource_recheck=resource_recheck)
         adapter.bridge=bridge
         return bridge,adapter
     return execute_case_cycle(project,runtime=runtime,authority=base,administrator_sid=administrator_sid,
