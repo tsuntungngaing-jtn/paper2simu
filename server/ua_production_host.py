@@ -26,7 +26,7 @@ from .pc10_native_entry import RunAudit
 from .pc10_native_policy import durable
 from .review_authority import ReviewAuthority, content_digest, require_verified, require_permission as require
 from .ua_case_cycle import execute_case_cycle, _validate, APPEND_SCHEMA, project_grant, project_sha256, project_authorized, trial_approval
-from .ua_native_review import GatewaySignerDispatch, ProtectedNativeReviewHost, gateway_native_review_authority
+from .ua_native_review import GatewaySignerDispatch, ProtectedNativeReviewHost, gateway_native_review_authority, _role_gateways
 
 SCHEMA="ua-production-host/1"
 APPEND_HOST_SCHEMA="ua-production-host/2"
@@ -657,6 +657,13 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways,co
     state_sid=initial_peer["os_identity"]
     _validate(project,authority,c,_now_ns(),protected,state_sid)
     pending_ids={t["scope"]["operation_id"] for _,t in pending}
+    if pending:
+        # Reuse the dispatch's existing role admission before binding a new
+        # candidate. A changed inventory cannot turn history-only composition
+        # with no gateways into a new native launch.
+        active_gateways=_role_gateways(gateways)
+        require(len({g.enrollment["provider_instance"] for g in active_gateways.values()})==2,
+                "distinct enrolled provider instances required for signer dispatch")
     _private(c.path,state_sid,roots)
     _private(c.path.parent,state_sid,roots,directory=True)
     phases={}

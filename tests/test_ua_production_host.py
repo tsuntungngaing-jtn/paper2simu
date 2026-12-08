@@ -251,7 +251,7 @@ class ProductionComposition(TestCase):
                             outputs=[{"text":json.dumps(self.decisions[thread])}] if done else [])
         return ControlledProvider()
 
-    def execute(self,*,launch=False):
+    def execute(self,*,launch=False,without_launchers=False):
         outer=self
         class Job:
             pid=101;created_at=1
@@ -312,6 +312,8 @@ class ProductionComposition(TestCase):
                     commissioning_ref=self.commissioning_ref)
             from server import gateway_integration as integration
             launches={}
+            expected_launches=2 if any(self.c.get(operation_id=t["scope"]["operation_id"]) is None
+                for case in self.project["cases"] for t in case["trials"]) else 0
             for role,g in self.gateways.items():
                 launches[role]=dict(config=dict(profile=str(self.root/("profile-"+role)),
                     workspace=str(g.cwd),gateway_db=str(g.db),production_access=False),
@@ -340,9 +342,10 @@ class ProductionComposition(TestCase):
             with patch("server.pc10_host_primitives.protected",lambda p,sid:Path(p)), \
                  patch.object(integration,"open_isolated_gateway",side_effect=open_controlled) as opening:
                 result=integration.run_enrolled_ua_project(self.config_path,runtime=self.runtime,
-                    authority=self.authority,administrator_sid=self.admin,role_launches=launches,
+                    authority=self.authority,administrator_sid=self.admin,
+                    role_launches=None if without_launchers else launches,
                     commissioning_ref=self.commissioning_ref)
-                self.assertEqual(opening.call_count,2)
+                self.assertEqual(opening.call_count,expected_launches)
                 return result
 
     def test_production_composition_wait_sign_solve_reopen_resume(self):
@@ -363,6 +366,19 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.execute(),result)
         self.assertEqual(len(self.workers),1)
         self.assertEqual(self.started_calls,["A05","A07"])
+
+    def test_enrolled_entry_uses_original_history_without_reopening_role_services(self):
+        with self.assertRaisesRegex(PermissionError,"two actual independently enrolled role launches required"):
+            self.execute(launch=True,without_launchers=True)
+        self.assertEqual(self.gateway_opened,[])
+        self.assertEqual(self.c.inspect(),[])
+        result=self.execute(launch=True)
+        self.assertEqual(result["status"],"APPROVED_CASES_COMPLETED")
+        self.assertEqual(self.execute(launch=True,without_launchers=True),result)
+        self.assertEqual(self.gateway_opened,["A05","A07"])
+        self.assertEqual(self.started_calls,["A05","A07"])
+        self.assertEqual(len(self.workers),1)
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
 
     def test_retained_clock_observer_chronology_rejected_on_resume(self):
         result=self.execute(launch=True)

@@ -148,10 +148,16 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     peer=_peer(cases[0]["trials"][0]["scope"],registry,administrator_sid)
     _validate(config["project"],project_authority,c,time.time_ns(),protected,peer["os_identity"])
     pending=_pending_trials(config["project"],c)
-    if pending:
-        pending_peer=_peer(pending[0][1]["scope"],registry,administrator_sid)
-        require(pending_peer["os_identity"]==peer["os_identity"],
-                "original controller owner differs from active writer")
+    if not pending:
+        # Existing claims are consumed or held by the native composition.
+        # Never reopen a provider or dispatch a review merely to read them.
+        require(protected(path,administrator_sid).read_bytes()==raw,
+                "approved host configuration changed during original claim lookup")
+        return run_ua_project(path,runtime=runtime,authority=authority,
+                              administrator_sid=administrator_sid,gateways={})
+    pending_peer=_peer(pending[0][1]["scope"],registry,administrator_sid)
+    require(pending_peer["os_identity"]==peer["os_identity"],
+            "original controller owner differs from active writer")
     require(isinstance(role_launches,dict) and set(role_launches)==set(KINDS),
             "two actual independently enrolled role launches required")
     required={"config","enrollment","roster","authority","environment","receipt_key",
