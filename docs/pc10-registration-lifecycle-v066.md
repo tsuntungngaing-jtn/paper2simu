@@ -10,6 +10,10 @@ unverified FIRST declarations, and expired submission window. No vendor solve
 was submitted. SRE companion review: e445e9193522fefa996e75c6d44de5bb6558a1fe
 (advisory, not authorization).
 
+## Initial commissioning after repeated non-elevated B01
+
+Follow [UA field commissioning](autonomy-contract-ua-v066.md#field-commissioning-and-changed-evidence). A non-elevated DIAGNOSTIC_ONLY projection is not the actual administrator preparation. After ACCESS_DENIED, retain the original result; do not repeat the same ordinary-account command until the relevant evidence/authority changes. Prepare one packet covering actual resource disposition, original protected history/clock, applicable task and management period, and phase requirements. Use an actual authorized trusted host for one commissioning session when possible. The existing prepare-registration is non-authorizing; use existing adoption materialization only with real protected issuer decisions and registration only after successful validation. A registered original remains pinned. Do not ask the human to manually assemble each derived binding; B01-derived fields are one dependency, not independent approval requests. If real authority cannot be obtained, distinguish that external block from a failing authorized invocation. This section adds operational guidance, not a new implemented privileged bootstrap or project-wide grant mechanism.
+
 ## R06/R07: one read-only preparation, no first-error loop
 
 From the actual elevated, dedicated installed candidate interpreter:
