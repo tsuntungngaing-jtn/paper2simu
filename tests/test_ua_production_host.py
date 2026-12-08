@@ -63,6 +63,7 @@ class ProductionComposition(TestCase):
         self.gateway_opened=[]
         self.pending_rosters={}
         self.deny_project=False;self.deny_role=None;self.missing_signer=None;self.force_stop=False
+        self.deny_index=False
         self.preparation_ns=20*NS
         self.live_resource_change=False
         self.authority=ReviewAuthority(H,H,self.verify)
@@ -179,6 +180,8 @@ class ProductionComposition(TestCase):
     def verify(self,kind,payload):
         self.authority_checks.append(kind)
         if kind=="ua_project_cycle" and self.deny_project:
+            return False
+        if kind=="index_delta_approval" and self.deny_index:
             return False
         if kind=="native_clock_initialize":
             return payload==self.contract
@@ -379,6 +382,13 @@ class ProductionComposition(TestCase):
 
     def test_signed_appendable_project_grant_before_gateway_start(self):
         from server.ua_case_cycle import APPEND_SCHEMA, project_grant, project_sha256
+        from server.dynamic_evidence import stage
+        index_root=self.root/"project-evidence";index_root.mkdir()
+        anchor=stage(index_root,"initial",canonical({"receipt_id":"initial","kind":"controlled original source"}))
+        anchor_file=self.write("initial-index.json",anchor)
+        anchor_ref=dict(path=str(anchor_file),sha256=sha_file(anchor_file))
+        anchor_sha=content_digest(anchor)
+        self.authority=ReviewAuthority(H,anchor_sha,self.verify)
         self.project["schema"]=APPEND_SCHEMA
         # A single project can outlive a trial's short submission window.
         self.project["expires_ns"]=self.scope["expires_ns"]+500*NS
@@ -399,7 +409,7 @@ class ProductionComposition(TestCase):
                 k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode()) for r,k in keys.items()}))
         trust_ref=dict(path=str(trust),sha256=sha_file(trust))
         statement=dict(purpose="UA_PROJECT_GRANT",host_id=socket.gethostname().casefold(),
-            resource_id="resource",administrator_sid=self.admin,plan_sha256=H,index_sha256=H,
+            resource_id="resource",administrator_sid=self.admin,plan_sha256=H,index_sha256=anchor_sha,
             project_sha256=project_sha256(self.project),project=project_grant(self.project),
             trust_sha256=trust_ref["sha256"])
         def sign(role,review=None):
@@ -455,6 +465,31 @@ class ProductionComposition(TestCase):
             b=self.config["operations"]["op"]["review_bindings"][0][role]
             old_receipts[role]=json.loads(g.lookup_original(b))
             self.assertTrue(g.verify_receipt(old_receipts[role]))
+        # Reuse actual retained gateway receipt bytes as the additive index.
+        delta={}
+        for prior in old_receipts.values():
+            delta.update(stage(index_root,prior["receipt_id"],canonical(prior)))
+        merged=dict(anchor,**delta)
+        index_sha=content_digest(merged)
+        approval=dict(decision="APPROVE_INDEX_DELTA",
+            binding=dict(old_index_sha256=anchor_sha,delta_sha256=content_digest(delta),
+                new_index_sha256=index_sha,plan_sha256=H),
+            producer_worker=old_receipts["A05"]["actual_identity"]["worker_id"],
+            reviewer_worker=old_receipts["A07"]["actual_identity"]["worker_id"],reviewer_role="A07")
+        step=self.write("index-delta.json",dict(delta=delta,approval=approval))
+        lineage=self.write("index-lineage.json",dict(schema="ua-project-index-lineage/1",
+            root=str(index_root),anchor=anchor_ref,steps=[dict(path=str(step),sha256=sha_file(step))]))
+        self.authority=ReviewAuthority(H,index_sha,self.verify)
+        # A changed index with no approved continuity cannot reach gateways.
+        with self.assertRaisesRegex(PermissionError,"approved additive lineage required"):
+            self.execute(launch=True)
+        self.config["project_index_lineage"]=dict(path=str(lineage),sha256=sha_file(lineage))
+        install()
+        self.deny_index=True
+        with self.assertRaisesRegex(ValueError,"index_delta_approval"):
+            self.execute(launch=True)
+        self.deny_index=False
+        self.assertEqual(self.gateway_opened,["A05","A07"])
         original_resource=self.resource.read_bytes()
         original_grant=receipt.read_bytes()
         original_policy=Path(self.config["operations"]["op"]["review_policy"]).read_bytes()
@@ -510,6 +545,8 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.resource.read_bytes(),original_resource)
         self.assertEqual(receipt.read_bytes(),original_grant)
         self.assertEqual(Path(self.config["operations"]["op"]["review_policy"]).read_bytes(),original_policy)
+        self.assertIn("ua_project_index_lineage",self.authority_checks)
+        self.assertIn("index_delta_approval",self.authority_checks)
         for role,g in self.gateways.items():
             self.assertTrue(g.verify_receipt(old_receipts[role]))
         self.assertEqual(self.execute()["status"],"APPROVED_CASES_COMPLETED")

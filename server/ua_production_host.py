@@ -40,9 +40,80 @@ def validate_host_configuration(config):
     require(isinstance(config,dict) and isinstance(config.get("project"),dict),
             "exact approved host composition configuration required")
     append=config["project"].get("schema")==APPEND_SCHEMA
+    required=CONFIG_FIELDS|{"project_grant_receipt","project_grant_trust"} if append else CONFIG_FIELDS
+    optional={"project_index_lineage"} if append else set()
     require(config.get("schema")== (APPEND_HOST_SCHEMA if append else SCHEMA)
-            and set(config)==(CONFIG_FIELDS|{"project_grant_receipt","project_grant_trust"} if append else CONFIG_FIELDS),
+            and required<=set(config)<=required|optional,
             "exact versioned host composition configuration required")
+
+
+def _verify_project_index_lineage(config,authority,administrator_sid,roots,anchor_sha,protect):
+    """Use the existing additive evidence index, not a new authority or ledger.
+
+    The dual-signed grant binds its initial index. Every later index must be
+    an independently accepted additive extension of those exact original
+    bytes. Current authority is still mandatory for the resulting index.
+    """
+    from .native_first import digest
+    from .dynamic_evidence import approve_delta
+    from .receipt_evidence import load_receipt
+    require(digest(anchor_sha) and digest(authority.index_sha256),"actual project index digests required")
+    ref=config.get("project_index_lineage")
+    if ref is None:
+        require(anchor_sha==authority.index_sha256,"original index changed; approved additive lineage required")
+        return
+    def private(path):
+        p=protect(path,administrator_sid)
+        require(not any(p.is_relative_to(root) for root in roots),
+                "project index evidence outside native writable roots required")
+        return p
+    def read(item):
+        p=private(item["path"])
+        private(p.parent)
+        return read_ref(item,administrator_sid,protect=protect)
+    lineage=read(ref)
+    require(isinstance(lineage,dict) and set(lineage)=={"schema","root","anchor","steps"}
+            and lineage["schema"]=="ua-project-index-lineage/1"
+            and isinstance(lineage["steps"],list) and len(lineage["steps"])<=128,
+            "exact bounded additive index lineage required")
+    root=private(lineage["root"])
+    require(root.is_dir(),"original private evidence root required")
+    index=read(lineage["anchor"])
+    require(isinstance(index,dict) and content_digest(index)==anchor_sha,
+            "original signed project index anchor changed")
+    def validate_entries(entries,merged):
+        require(isinstance(entries,dict),"actual evidence index entries required")
+        for ident,entry in entries.items():
+            require(isinstance(ident,str) and ident and isinstance(entry,dict)
+                    and set(entry)=={"path","sha256"} and isinstance(entry["path"],str),
+                    "exact evidence receipt reference required")
+            name=Path(entry["path"])
+            require(not name.is_absolute() and ".." not in name.parts,
+                    "evidence receipt outside approved root")
+            p=private(root/name)
+            require(p.is_relative_to(root),"evidence receipt outside approved root")
+            load_receipt(root,merged,ident)
+    validate_entries(index,index)
+    steps=[]
+    for step_ref in lineage["steps"]:
+        step=read(step_ref)
+        require(isinstance(step,dict) and set(step)=={"delta","approval"}
+                and isinstance(step["delta"],dict) and isinstance(step["approval"],dict),
+                "exact independently approved index delta required")
+        validate_entries(step["delta"],dict(index,**step["delta"]))
+        # Adapt only the input index identity for the existing verifier.
+        # Never manufacture an approval for a historical index or a grant.
+        previous=ReviewAuthority(authority.plan_sha256,content_digest(index),
+            lambda kind,payload: kind=="index_delta_approval" and authority.verify(kind,payload) is True)
+        result=approve_delta(root,index,step["delta"],step["approval"],previous)
+        index=result["index"]
+        steps.append(step_ref)
+    require(content_digest(index)==authority.index_sha256,
+            "current index is not the approved additive continuation")
+    require_verified(authority,"ua_project_index_lineage",{
+        "project_sha256":project_sha256(config["project"]),"plan_sha256":authority.plan_sha256,
+        "anchor_sha256":anchor_sha,"current_index_sha256":authority.index_sha256,
+        "lineage":ref,"steps":steps})
 
 
 def signed_project_authority(config,authority,administrator_sid,roots,*,now_ns=None,protect=None):
@@ -75,9 +146,11 @@ def signed_project_authority(config,authority,administrator_sid,roots,*,now_ns=N
             and isinstance(packet,dict) and set(packet)=={"statement","review","approval"},
             "actual scoped project signature trust/packet required")
     statement=packet["statement"]
+    require(isinstance(statement,dict),"actual project grant statement required")
+    anchor_sha=statement.get("index_sha256")
     expected=dict(purpose="UA_PROJECT_GRANT",host_id=trust["host_id"],
                   resource_id=grant["resource_id"],administrator_sid=administrator_sid,
-                  plan_sha256=authority.plan_sha256,index_sha256=authority.index_sha256,
+                  plan_sha256=authority.plan_sha256,index_sha256=anchor_sha,
                   project_sha256=project_sha256(config["project"]),project=grant,
                   trust_sha256=trust_ref["sha256"])
     require(statement==expected and grant["plan_sha256"]==authority.plan_sha256,
@@ -93,6 +166,7 @@ def signed_project_authority(config,authority,administrator_sid,roots,*,now_ns=N
     enrollment=dict(project_sha256=expected["project_sha256"],reference=trust_ref,
                     trust=trust,purpose="UA_PROJECT_GRANT",resource_receipt=config["resource_receipt"])
     require_verified(authority,"ua_project_grant_trust_enrollment",enrollment)
+    _verify_project_index_lineage(config,authority,administrator_sid,roots,anchor_sha,protect)
     def verify(kind,payload):
         if kind!="ua_project_grant":
             return authority.verify(kind,payload) is True
@@ -102,6 +176,7 @@ def signed_project_authority(config,authority,administrator_sid,roots,*,now_ns=N
             if (read_ref(trust_ref,administrator_sid,protect=protect)!=trust
                     or read_ref(receipt_ref,administrator_sid,protect=protect)!=packet):
                 return False
+            _verify_project_index_lineage(config,authority,administrator_sid,roots,anchor_sha,protect)
             return (authority.verify("ua_project_grant_trust_enrollment",enrollment) is True
                     and authority.verify("ua_project_grant_live",{
                         "project_sha256":expected["project_sha256"],"receipt":receipt_ref,
