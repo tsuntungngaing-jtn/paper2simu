@@ -10,8 +10,8 @@ import hashlib
 from pathlib import Path
 import time
 from .a04_resource_gate import FIELDS
-from .acceptance_contract import validate_acceptance
-from .autonomous_exploration import interaction_mode, validate_candidate
+from .acceptance_contract import validate_acceptance, compare_observations
+from .autonomous_exploration import interaction_mode, enabled, validate_candidate
 from .native_first import UA_CONTRACT, ROUTES, digest
 from .native_execution_bridge import NativeExecutionBridge, execute_ua_enrolled
 from .native_solve_accounting import NS
@@ -54,7 +54,9 @@ def _validate(project, authority, coordinator, now, protect, sid):
                 and case["case_id"].split(".")[0].upper() not in
                     {"CON","PRN","AUX","NUL",*(f"COM{i}" for i in range(1,10)),*(f"LPT{i}" for i in range(1,10))}
                 and digest(case["clock_contract_sha256"])
+                and isinstance(case["spec"],dict)
                 and interaction_mode(case["spec"])=="AI_ONLY"
+                and enabled(case["spec"])
                 and case["spec"].get("current_task","solve")=="solve"
                 and bool(case["spec"].get("acceptance_spec",{}).get("criteria")),
                 "exact approved AI_ONLY case and scientific contract required")
@@ -62,7 +64,6 @@ def _validate(project, authority, coordinator, now, protect, sid):
         validate_acceptance(case["spec"]["acceptance_spec"])
         path=protect(case["clock_path"],sid)
         require(path.is_file() and path not in seen_clocks
-                and path.parent!=root
                 and not any(path.is_relative_to(p) for p in roots),
                 "distinct existing private native clock required")
         seen_clocks.add(path)
@@ -108,8 +109,9 @@ def _validate(project, authority, coordinator, now, protect, sid):
     ledger_paths={coordinator.path,*seen_clocks}
     require(len(ledger_paths)==len(seen_clocks)+1,"original clock aliases Coordinator")
     ledger_files=ledger_paths|{Path(str(p)+suffix) for p in ledger_paths for suffix in ("-wal","-shm","-journal")}
-    require(not seen_summaries & ledger_files
-            and not any(p.parent==root for p in ledger_files),
+    require(len(ledger_files)==4*len(ledger_paths)
+            and not seen_summaries & ledger_files
+            and not any(p.parent==root and p.suffix.casefold()==".json" for p in ledger_files),
             "summary/controller namespace aliases original ledger files")
     return root
 
@@ -340,6 +342,25 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
                 else:
                     require(archived["binding"]==state["native_candidate_bindings"][oid]
                             and archived["run"]==record,"archived original run changed")
+                    # Recompute frozen numerical comparison from the original
+                    # reopened summary without mutating the current case or
+                    # pretending a current calibration validates an old run.
+                    comparison=archived["comparison"]
+                    checks,numeric=compare_observations(spec["acceptance_spec"],observations,record["status"])
+                    require(isinstance(comparison,dict)
+                            and comparison.get("criteria")==checks
+                            and comparison.get("numeric_comparison_status")==numeric
+                            and comparison.get("run_id")==run
+                            and comparison.get("model_revision")==record["model_revision"]
+                            and comparison.get("spec_revision")==record["spec_revision"]
+                            and comparison.get("conditional_exploration") is True
+                            and comparison.get("final_scientific_pass") is False
+                            and comparison.get("scope")=="configured_criteria_only"
+                            and comparison.get("evidence_authentication")=="caller_supplied_unverified"
+                            and (comparison.get("status")==numeric if numeric!="PASS" else
+                                 comparison.get("status") in {"CONDITIONAL","INSUFFICIENT_EVIDENCE",
+                                     "CALIBRATED_NOT_INDEPENDENTLY_VALIDATED"}),
+                            "archived original numerical comparison changed")
         state=ctrl.state(cid)
         archive=state.get("native_candidate_archive",{})
         recovered=any(x["run"]["status"]=="NOT_RUN" for x in archive.values())

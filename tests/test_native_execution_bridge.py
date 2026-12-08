@@ -534,6 +534,17 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertEqual(archive["paper-a-1"]["comparison"]["status"],"CONDITIONAL")
         self.assertEqual(execute()["completed"],result["completed"])
         self.assertEqual(len(actual_calls),3)
+        # Original result bytes remain unchanged; altering only persisted
+        # comparison must not be accepted on restart or handoff.
+        snapshot=controller_root/"paper-a.json"
+        raw=snapshot.read_bytes()
+        forged=json.loads(raw)
+        forged["native_candidate_archive"]["paper-a-0"]["comparison"]["numeric_comparison_status"]="PASS"
+        snapshot.write_text(json.dumps(forged),encoding="utf-8")
+        with self.assertRaisesRegex(PermissionError,"numerical comparison changed"):
+            execute()
+        self.assertEqual(len(actual_calls),3)
+        snapshot.write_bytes(raw)
         (self.out/"paper-a-0.json").write_text("{}",encoding="utf-8")
         with self.assertRaisesRegex(PermissionError,"artifact changed"):
             execute()

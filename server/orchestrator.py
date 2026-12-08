@@ -13,7 +13,7 @@ from . import autonomous_exploration as exploration
 from .calibration import CalibrationLedger
 from .scientific_validity import evaluate_scientific_validity
 
-from .acceptance_contract import LAYER_ORDER, validate_acceptance
+from .acceptance_contract import LAYER_ORDER, validate_acceptance, compare_observations
 from .review_authority import ReviewAuthority, content_digest, require_verified
 
 
@@ -520,28 +520,8 @@ class ClosedLoopController:
                 or spec_revision != case['spec_revision'] or run.get('model_revision') != model_revision
                 or run.get('spec_revision') != spec_revision):
             return {'status': 'STALE', 'criteria': []}
-        checks = []
-        for criterion in contract['criteria']:
-            obs = observations.get(criterion['id'])
-            check = {'id': criterion['id'], 'status': 'NOT_RUN', 'criterion': criterion,
-                     'evidence_authentication': 'caller_supplied_unverified'}
-            if obs is not None:
-                value = obs.get('value') if isinstance(obs, dict) else None
-                if (isinstance(value, bool) or not isinstance(value, (int, float))
-                        or not math.isfinite(value) or obs.get('unit') != criterion['unit']):
-                    check['status'] = 'FAIL'
-                    check['reason'] = 'Invalid value or mismatched unit'
-                else:
-                    error = abs(value - criterion['reference'])
-                    if criterion['metric'] == 'relative_error':
-                        error /= abs(criterion['reference'])
-                    check.update(status='PASS' if error < criterion['tolerance'] else 'FAIL',
-                                 error=error, observation=obs)
-            checks.append(check)
-        status = aggregate([{**c, 'required': True} for c in checks])
-        if run.get('status') not in ('PASS', 'COMPLETED', 'SUCCESS'):
-            status = 'BLOCKED'
-        numeric_status = status
+        checks, numeric_status = compare_observations(contract, observations, run.get('status'))
+        status = numeric_status
         candidate = next((x for x in case.get('exploration_candidates', [])
                           if x['candidate_id'] == run.get('exploration_candidate')), None)
         beliefs = list((case.get('spec') or {}).get('parameter_beliefs') or [])
