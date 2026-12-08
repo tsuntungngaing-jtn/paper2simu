@@ -1,0 +1,169 @@
+"""Installed trusted resource-host entry for an already commissioned UA project.
+
+Consume protected site configuration, actual role services and independent
+signed live authority. No account, task, remote listener, privilege, key,
+resource ledger or native operation is enrolled by this entry.
+"""
+import argparse
+import json
+import os
+import socket
+from pathlib import Path
+
+from .a04_windows_peer import local_process_identity
+from .gateway_integration import run_enrolled_ua_project
+from .native_first import digest
+from .pc10_host_primitives import canonical,protected,read_ref,sha_file,source_digest
+from .review_authority import content_digest,require_permission as require
+from .runtime import Runtime
+from .ua_live_authority import open_live_authority
+from .ua_production_host import validate_host_configuration,read_local_resource_receipt
+from .ua_role_service import RoleAppServer,SCHEMA as ROLE_SCHEMA,FIELDS as ROLE_FIELDS,PIN_FIELDS
+from .ua_case_cycle import APPEND_SCHEMA
+
+SCHEMA="ua-installed-host/1"
+FIELDS={"schema","administrator_sid","host_id","source_sha256","host_config",
+        "commissioning","index_sha256","coordination_db","output_root","roles"}
+ROLE_ENTRY_FIELDS={"role_config","transport","receipt_key","evidence_root","evidence_index",
+                   "isolation_approval_id"}
+
+
+def _private_ref(ref,sid,roots):
+    require(isinstance(ref,dict) and set(ref)=={"path","sha256"} and digest(ref["sha256"]),
+            "exact retained host reference required")
+    path=protected(ref["path"],sid)
+    protected(path.parent,sid)
+    require(path.is_file() and not any(path.is_relative_to(root) for root in roots)
+            and sha_file(path)==ref["sha256"],"original private host reference differs")
+    return path
+
+
+def _load(ref,sid,roots):
+    return json.loads(_private_ref(ref,sid,roots).read_bytes())
+
+
+def _role_launches(entries,config,resource,administrator_sid,state_sid,commissioning,roots):
+    if entries=={}:
+        # Existing no-new-work branch verifies original claims without roles.
+        return None
+    require(isinstance(entries,dict) and set(entries)=={"A05","A07"},
+            "two actual separately enrolled role services required")
+    result={}
+    sids={administrator_sid,state_sid}
+    for role,entry in entries.items():
+        require(isinstance(entry,dict) and set(entry)==ROLE_ENTRY_FIELDS,
+                "exact enrolled role transport references required")
+        rc=_load(entry["role_config"],administrator_sid,roots)
+        pin=entry["transport"]
+        require(isinstance(rc,dict) and set(rc)==ROLE_FIELDS and rc["schema"]==ROLE_SCHEMA
+                and rc["role"]==role and rc["administrator_sid"]==administrator_sid
+                and rc["writer_sid"]==state_sid and rc["role_sid"] not in sids
+                and rc["source_sha256"]==config["source_sha256"]
+                and isinstance(pin,dict) and set(pin)==PIN_FIELDS
+                and pin["role_config_sha256"]==entry["role_config"]["sha256"]
+                and pin["pipe"]==rc["pipe"]
+                and pin["server_identity"]["sid"]==pin["provider_identity"]["sid"]==rc["role_sid"],
+                "original independent role transport/configuration differs")
+        sids.add(rc["role_sid"])
+        g=dict(rc["gateway_config"],role_transport=pin)
+        e=rc["enrollment"];roster=rc["roster"]
+        key=_private_ref(entry["receipt_key"],state_sid,roots).read_bytes()
+        require(len(key)>=32,"original private Gateway receipt authentication key required")
+        index=_load(entry["evidence_index"],administrator_sid,roots)
+        evidence_root=protected(entry["evidence_root"],administrator_sid)
+        require(evidence_root.is_dir() and not any(evidence_root.is_relative_to(root) for root in roots)
+                and isinstance(index,dict) and isinstance(entry["isolation_approval_id"],str)
+                and entry["isolation_approval_id"] in index,
+                "actual role isolation evidence required")
+        authority=open_live_authority(config,resource,administrator_sid,commissioning,
+                                     index_sha256=content_digest(index),protect=protected)
+        # This is the fixed real adapter; configuration cannot supply a
+        # Python callback, shell command, credentials or arbitrary RPC.
+        def launch(paths,environment,protocol,*,pin=pin,g=g,e=e,roster=roster):
+            return RoleAppServer(pin=pin,configuration=g,enrollment=e,roster=roster,protocol=protocol)
+        result[role]=dict(config=g,enrollment=e,roster=roster,authority=authority,
+            environment={},receipt_key=key,isolated_launcher=launch,
+            observe_process=lambda client:client.observation(),evidence_root=evidence_root,
+            evidence_index=index,isolation_approval_id=entry["isolation_approval_id"])
+    return result
+
+
+def _windows_host():
+    return os.name=="nt"
+
+
+def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_execution_host):
+    """Execute through the existing enrolled production composition.
+
+    The immutable launch manifest is pinned by the actual site's fixed OS
+    action. Live project/role/operation approval still uses the original
+    signed commissioning and independent verifier. No fallback to baseline.
+    """
+    require(_windows_host() and isinstance(expected_execution_host,str)
+            and expected_execution_host.casefold()==socket.gethostname().casefold(),
+            "actual expected resource execution host required")
+    me=local_process_identity(os.getpid())
+    path=protected(manifest_path,administrator_sid)
+    protected(path.parent,administrator_sid)
+    require(digest(manifest_sha256) and sha_file(path)==manifest_sha256,
+            "original fixed installed-host manifest required")
+    m=json.loads(path.read_bytes())
+    require(isinstance(m,dict) and set(m)==FIELDS and m["schema"]==SCHEMA
+            and m["administrator_sid"]==administrator_sid
+            and m["host_id"]==socket.gethostname().casefold()
+            and m["source_sha256"]==source_digest() and digest(m["index_sha256"]),
+            "original approved installed-host deployment differs")
+    output=canonical(m["output_root"])
+    config_path=_private_ref(m["host_config"],administrator_sid,[output])
+    config=json.loads(config_path.read_bytes())
+    validate_host_configuration(config)
+    project=config["project"]
+    require(project["schema"]==APPEND_SCHEMA and config["source_sha256"]==m["source_sha256"],
+            "strict commissioned appendable project required")
+    runtime=Runtime(output_root=output)
+    try:
+        # Preserve actual existing environment enrollment; never overwrite it
+        # from a controller-supplied manifest or register a missing resource.
+        require(runtime.require_a04_gate is True and runtime.tool_role=="operator"
+                and runtime.resource_id==project["resource_id"]
+                and runtime.coordination_path is not None
+                and canonical(runtime.coordination_path)==canonical(m["coordination_db"]),
+                "actual original strict runtime/resource enrollment required")
+        resource=read_local_resource_receipt(config,administrator_sid,runtime.resource_id,protect=protected)
+        roots=[canonical(root) for root in resource["roots"]]
+        require(output in roots and not any(path.is_relative_to(root) for root in roots)
+                and not any(config_path.is_relative_to(root) for root in roots),
+                "private host configuration outside native outputs required")
+        authority=open_live_authority(config,resource,administrator_sid,m["commissioning"],
+                                      index_sha256=m["index_sha256"],protect=protected)
+        launches=_role_launches(m["roles"],config,resource,administrator_sid,me["sid"],
+                               m["commissioning"],roots)
+        require(sha_file(protected(path,administrator_sid))==manifest_sha256
+                and sha_file(config_path)==m["host_config"]["sha256"],
+                "original installed-host input changed")
+        return run_enrolled_ua_project(config_path,runtime=runtime,authority=authority,
+            administrator_sid=administrator_sid,role_launches=launches,
+            commissioning_ref=m["commissioning"])
+    finally:
+        runtime.executor.shutdown(wait=False,cancel_futures=True)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest",required=True)
+    parser.add_argument("--manifest-sha256",required=True)
+    parser.add_argument("--administrator-sid",required=True)
+    parser.add_argument("--expected-execution-host",required=True)
+    args=parser.parse_args()
+    try:
+        result=run_installed_host(args.manifest,args.manifest_sha256,args.administrator_sid,
+                                  args.expected_execution_host)
+        print(json.dumps(result,ensure_ascii=False,allow_nan=False))
+    except (ValueError,PermissionError,OSError,RuntimeError,KeyError,TypeError) as exc:
+        parser.exit(1,json.dumps(dict(status="BLOCKED",error_type=type(exc).__name__,
+                                      error=str(exc),execution_host=socket.gethostname()),
+                                 ensure_ascii=False)+"\n")
+
+
+if __name__=="__main__":
+    main()
