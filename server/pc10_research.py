@@ -12,7 +12,7 @@ import re
 from contextlib import contextmanager
 
 from .review_authority import content_digest
-from .pc10_native_policy import require, protected, canonical, sha_file
+from .pc10_host_primitives import require, protected, canonical, sha_file
 from .orchestrator import ClosedLoopController
 from .repair import RepairController
 

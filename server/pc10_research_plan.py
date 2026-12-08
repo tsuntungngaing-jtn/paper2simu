@@ -4,15 +4,10 @@ import math
 from pathlib import Path
 import re
 from .autonomous_exploration import validate_candidate
-from .review_authority import content_digest
+from .review_authority import content_digest, require_permission as require
 from .acceptance_contract import validate_acceptance
 from uncertainty.parameter_belief import ParameterBelief
 from uncertainty.sensitivity import plan_endpoint_runs
-
-
-def require(ok, message):
-    if not ok:
-        raise PermissionError(message)
 
 
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,127}")

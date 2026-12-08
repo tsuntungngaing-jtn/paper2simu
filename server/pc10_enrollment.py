@@ -12,9 +12,10 @@ import socket
 import sys
 import time
 
-from .pc10_native_policy import (POLICY_FIELDS, OPTIONAL_POLICY_FIELDS, canonical,
-                                 protected, require, sha_file, source_digest,
-                                 read_ref, windows_admin, validate_policy, fixture_only, fixture_grant_digest)
+from .pc10_policy_contract import (POLICY_FIELDS, OPTIONAL_POLICY_FIELDS, PREPARATION,
+                                  validate_policy, fixture_only, fixture_grant_digest)
+from .pc10_host_primitives import (canonical, protected, require, sha_file, source_digest,
+                                  read_ref as _read_protected_ref, windows_admin)
 from .review_authority import content_digest
 from .native_first import digest
 from .native_solve_accounting import project
@@ -25,6 +26,10 @@ MODES = ("enrollment","clock_enrollment")
 DEPLOYMENT = ("worker_python","worker_python_sha256","source_sha256")
 MISSING = (None, "")
 ERRORS = (ValueError, PermissionError, OSError, RuntimeError, KeyError, TypeError, AttributeError)
+
+
+def read_ref(ref, sid):
+    return _read_protected_ref(ref, sid, protect=protected)
 
 
 def _text(v):
@@ -219,7 +224,6 @@ def prepare_registration(request, receipt_path=None, *, window_path=None):
             block("fixtures","FIXTURE_SCOPE_INVALID","Preserve original separately authorized normal and stop operations")
     else:
         block("fixtures","FIXTURE_SCOPE_INVALID","Original fixture list required")
-    from .pc10_native_policy import PREPARATION
     for label,o in ops:
         if not isinstance(o,dict):
             block(label,"OPERATION_REQUIRED","Original exact operation required")
