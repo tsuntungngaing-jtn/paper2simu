@@ -349,6 +349,65 @@ def _validate_preparation(case,trial,op):
                 "exact approved QoI expression/dataset/solution required")
 
 
+def verify_retained_clock_observation(path,payload,trial,contract_sha256,state_sid,*,now_ns,protect):
+    """Validate the existing resource-side clock receipt, without issuing
+    independent authority or using another ledger. No live-process requirement
+    for completed history; the separate independent verifier still authenticates
+    provenance and original reconciliation evidence.
+    """
+    scope=trial["scope"]
+    event=payload["event"]
+    phase=payload["phase"]
+    p=protect(path,state_sid)
+    protect(p.parent,state_sid)
+    require(p.is_file() and not p.is_relative_to(Path(scope["output_root"])),
+            "original private clock observation required")
+    raw=json.loads(p.read_bytes())
+    require(isinstance(raw,dict) and set(raw)=={"kind","payload","observation","host","recorded_ns"}
+            and raw["kind"]=="native_clock_event" and raw["payload"]==payload
+            and payload["contract_sha256"]==contract_sha256
+            and event["operation_id"]==scope["operation_id"]
+            and event["native_run_id"]==trial["native_run_id"]
+            and content_digest(raw["observation"])==event["evidence_sha256"],
+            "original clock observation binding differs")
+    peer=raw["host"]; obs=raw["observation"]
+    require(isinstance(peer,dict) and set(peer)=={"sid","pid","birth_ns"}
+            and peer["sid"]==state_sid and type(peer["pid"]) is int and peer["pid"]>0
+            and type(peer["birth_ns"]) is int and type(raw["recorded_ns"]) is int
+            and type(event["at_ns"]) is int
+            and 0<peer["birth_ns"]<=event["at_ns"]<=raw["recorded_ns"]<=now_ns()
+            and isinstance(obs,dict),"original clock observer identity/chronology differs")
+    if phase=="reserve":
+        require(set(obs)=={"scope","peer"} and obs["scope"]==scope
+                and obs["peer"]["role"]=="A04"
+                and all(obs["peer"][k]==scope[k] for k in ("actor_id","session_id","endpoint_id"))
+                and (obs["peer"]["os_identity"],obs["peer"]["process_id"],obs["peer"]["process_created_ns"])
+                    ==(peer["sid"],peer["pid"],peer["birth_ns"])
+                and event["grant_sha256"]==event["evidence_sha256"]
+                and event["case_id"]==scope["case_id"] and event["resource_id"]==scope["resource_id"]
+                and event["provider"]==scope["route"],"original clock reservation observation differs")
+    elif phase=="start":
+        require(obs.get("phase")=="call_started" and obs.get("at_ns")==event["at_ns"]
+                and isinstance(obs.get("nonce"),str) and bool(obs["nonce"]),
+                "original native start observation differs")
+    elif phase=="end":
+        require(obs.get("phase")=="call_return" and obs.get("call_end_ns")==event["at_ns"]
+                and type(obs.get("call_start_ns")) is int
+                and 0<obs["call_start_ns"]<=event["at_ns"]<=obs.get("at_ns",0)
+                and isinstance(obs.get("nonce"),str) and bool(obs["nonce"]),
+                "original native end observation differs")
+    elif phase=="terminal":
+        require(obs.get("case_id")==scope["case_id"] and obs.get("operation_id")==scope["operation_id"]
+                and obs.get("native_run_id")==trial["native_run_id"]
+                and obs.get("model_sha256")==scope["model_sha256"]
+                and obs.get("saved",{}).get("owned_terminal",{}).get("exit_observed_ns")==event["at_ns"]
+                and obs["saved"]["owned_terminal"].get("active_processes")==0,
+                "original terminal clock observation differs")
+    else:
+        raise PermissionError("local clock receipt is not a normal observed phase")
+    return raw
+
+
 class _OwnedWorkerAdapter:
     """Translate existing OwnedComsolWorker protocol into the strict bridge."""
     route="comsol_java_mph"
@@ -471,9 +530,12 @@ class _OwnedWorkerAdapter:
             host=dict(sid=peer["os_identity"],pid=peer["process_id"],birth_ns=peer["process_created_ns"])
         else:
             host=self.audit.host
-        durable(root/("clock-"+content_digest(payload)+".json"),
-                dict(kind="native_clock_event",payload=payload,observation=observation,
-                     host=host,recorded_ns=_now_ns()))
+        path=root/("clock-"+content_digest(payload)+".json")
+        durable(path,dict(kind="native_clock_event",payload=payload,observation=observation,
+                          host=host,recorded_ns=_now_ns()))
+        # Check the actual retained record before the original Clock consumes it.
+        verify_retained_clock_observation(path,payload,self.trial,contract["contract_sha256"],
+                                          self.state_sid,now_ns=_now_ns,protect=protected)
 
     def owned_stop(self,job_id,run):
         require(job_id==self.bridge._row["job_id"] and run==self.run,"owned original run required")
@@ -641,6 +703,21 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways,co
     # Composition config must remain byte-identical for new writes. Readback
     # and terminal cleanup are not dependent on a current submission grant.
     def verify(kind,payload):
+        if kind=="native_clock_event":
+            pair=trial_map.get(payload.get("event",{}).get("operation_id"))
+            if pair is not None:
+                case,trial=pair
+                path=Path(ops[trial["scope"]["operation_id"]]["clock_evidence_root"])/(
+                    "clock-"+content_digest(payload)+".json")
+                # Original independently reconciled events may have no normal
+                # A04 receipt. Preserve their existing independent verifier.
+                # A present normal receipt must never be ignored on conflict.
+                if os.path.lexists(path):
+                    try:
+                        verify_retained_clock_observation(path,payload,trial,case["clock_contract_sha256"],
+                            state_sid,now_ns=_now_ns,protect=protected)
+                    except (OSError,ValueError,KeyError,TypeError):
+                        return False
         if kind in {"ua_project_cycle","ua_project_grant","ua_trial_inventory_append","ua_case_trial","native_a04_endpoint_isolation",
                     "native_a04_write_grant","ua_native_review_context","ua_native_role_signer_enrollment",
                     "ua_native_gateway_dispatch_bindings","ua_native_role_signer_binding"}:

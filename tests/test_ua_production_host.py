@@ -364,6 +364,25 @@ class ProductionComposition(TestCase):
         self.assertEqual(len(self.workers),1)
         self.assertEqual(self.started_calls,["A05","A07"])
 
+    def test_retained_clock_observer_chronology_rejected_on_resume(self):
+        result=self.execute(launch=True)
+        paths=list(self.clock_audit.glob("clock-*.json"))
+        path=next(p for p in paths if json.loads(p.read_bytes())["payload"]["phase"]=="start")
+        original=path.read_bytes()
+        record=json.loads(original)
+        record["recorded_ns"]=record["payload"]["event"]["at_ns"]-1
+        path.write_bytes(canonical(record))
+        # The controlled independent verifier validates the payload and
+        # observation digest but intentionally does not validate chronology.
+        # The production receipt consumer must reject before another solve.
+        with self.assertRaisesRegex(ValueError,"native_clock_event verification rejected"):
+            self.execute()
+        self.assertEqual(len(self.workers),1)
+        self.assertEqual(self.started_calls,["A05","A07"])
+        path.write_bytes(original)
+        self.assertEqual(self.execute(),result)
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
+
     def test_native_signed_review_record_rejects_changed_evidence_and_missing_signature(self):
         from server.ua_native_review import read_signed_native_review
         self.execute(launch=True)
