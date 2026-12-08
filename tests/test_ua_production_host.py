@@ -648,6 +648,9 @@ class ProductionComposition(TestCase):
         self.deny_live_project=True
         self.assertFalse(fixed.verify("ua_project_grant_live",{}))
         signed_calls=[]
+        # Capture real wall time before execute() patches the native worker
+        # clock. The live verifier uses real time, not the simulated solver.
+        wall_clock=time.time_ns
         def exchange(pipe,identity,request):
             self.assertEqual(pipe,commissioning["live_authority"]["pipe"])
             self.assertEqual(identity,commissioning["live_authority"]["server_identity"])
@@ -657,7 +660,7 @@ class ProductionComposition(TestCase):
             # The actual independent decision is controlled only inside
             # this test transport. Production never owns this private key.
             decision=self.verify(request["kind"],request["payload"])
-            at=time.time_ns()
+            at=wall_clock()
             s=dict(protocol=PROTOCOL,request_sha256=content_digest(request),
                 principal=roles[0],decision="ALLOW" if decision is True else "DENY",
                 issued_ns=at,expires_ns=at+1_000_000_000)
