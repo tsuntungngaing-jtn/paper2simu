@@ -14,6 +14,7 @@ from .native_first import ROUTES
 
 NATIVE_SCHEMA = "ua-native-review/1"
 NATIVE_PROTOCOL = "paper2simu-a04-native/1"
+NATIVE_RECORD_PROTOCOL = "paper2simu-a04-native-review-record/1"
 NATIVE_SCOPE = NATIVE_FIELDS | {"native_run_id", "capability_sha256", "native_peer"}
 
 KINDS={"A05":"native_a04_endpoint_isolation","A07":"native_a04_write_grant"}
@@ -158,7 +159,13 @@ def review_and_sign(*,policy,scope,review,role,observe_reviewer,private_key,now_
        "expires_ns":min(scope["expires_ns"],now+policy["max_grant_ns"])}
     protocol = NATIVE_PROTOCOL if policy.get("schema") == NATIVE_SCHEMA else "paper2simu-a04-build/1"
     a["signature"]=base64.b64encode(private_key.sign(canonical({"protocol":protocol,"decision":a}))).decode()
-    return {"decision":"ALLOW","approval":a,"review_record":record}
+    result={"decision":"ALLOW","approval":a,"review_record":record}
+    if policy.get("schema")==NATIVE_SCHEMA:
+        # Preserve the original scope grant protocol and additionally
+        # authenticate the exact independent decision, evidence and peer.
+        body=dict(protocol=NATIVE_RECORD_PROTOCOL,approval=a,review_record=record)
+        result["review_record_signature"]=base64.b64encode(private_key.sign(canonical(body))).decode()
+    return result
 
 class FixtureTaskGate:
     """Resource-side commissioning gate: missing policy permits no mutation.

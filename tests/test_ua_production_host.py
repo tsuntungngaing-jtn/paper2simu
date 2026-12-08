@@ -364,6 +364,33 @@ class ProductionComposition(TestCase):
         self.assertEqual(len(self.workers),1)
         self.assertEqual(self.started_calls,["A05","A07"])
 
+    def test_native_signed_review_record_rejects_changed_evidence_and_missing_signature(self):
+        from server.ua_native_review import read_signed_native_review
+        self.execute(launch=True)
+        path=next(self.reviews["A05"].glob("*.json"))
+        audit=json.loads(path.read_bytes())
+        trust=json.loads(Path(self.config["operations"]["op"]["review_trust"]).read_bytes())
+        approval=audit["response"]["approval"]
+        def read():
+            payload=dict(scope=self.review_scope,policy=self.policy,role="A05",
+                approval=approval,receipt=dict(receipt_path=str(path),receipt_sha256=sha_file(path)))
+            return read_signed_native_review(payload,self.reviews["A05"],self.now,
+                protect=lambda p,sid:Path(p),trust=trust,require_record_signature=True)
+        self.assertEqual(read(),audit)
+        original=path.read_bytes()
+        audit["request"]["review"]["reason"]="changed after signing"
+        audit["response"]["review_record"]["review"]["reason"]="changed after signing"
+        path.write_bytes(canonical(audit))
+        with self.assertRaisesRegex(PermissionError,"review record signature invalid"):
+            read()
+        audit=json.loads(original)
+        audit["response"].pop("review_record_signature")
+        path.write_bytes(canonical(audit))
+        with self.assertRaisesRegex(PermissionError,"signed review record required"):
+            read()
+        path.write_bytes(original)
+        self.assertEqual(read(),json.loads(original))
+
     def test_other_host_resource_receipt_stops_before_local_coordinator_or_gateway(self):
         receipt=json.loads(self.resource.read_bytes())
         receipt["host"]=socket.gethostname()+"-different-resource-host"

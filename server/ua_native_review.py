@@ -1,9 +1,13 @@
 """Host-side UA native review consumer. No enrollment, solver or self-issued grant."""
+import base64
 import hashlib
 import json
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pathlib import Path
 from .pc10_host_primitives import protected
-from .autonomous_a04_review import NATIVE_SCHEMA, NATIVE_PROTOCOL, KINDS, authorize_scope
+from .autonomous_a04_review import NATIVE_SCHEMA, NATIVE_PROTOCOL, NATIVE_RECORD_PROTOCOL, KINDS, authorize_scope
+from .historical_evidence import canonical
 from .a04_signed_build import verify_approvals, check, _json_clone, HASH
 from .review_authority import ReviewAuthority, content_digest, require_verified
 
@@ -69,7 +73,8 @@ def verify_native_reviews(authority, scope, load_bundle, now_ns):
             "receipts":receipts,"verified_at_ns":verified_at}
 
 
-def read_signed_native_review(payload, audit_root, now, *, protect=protected):
+def read_signed_native_review(payload, audit_root, now, *, protect=protected,
+                              trust=None, require_record_signature=False):
     """Read the actual independently protected signer audit, not caller labels.
 
     The root is supplied by trusted host enrollment. ACL checking is separate
@@ -100,8 +105,9 @@ def read_signed_native_review(payload, audit_root, now, *, protect=protected):
           0<service["birth_ns"]<=approval["issued_ns"]<=audit["at_ns"]<=now,
           "signer audit service identity or chronology differs")
     request,response=audit["request"],audit["response"]
+    fields={"decision","approval","review_record"}
     check(isinstance(request,dict) and set(request)=={"scope","review"} and request["scope"]==scope and
-          isinstance(response,dict) and set(response)=={"decision","approval","review_record"} and
+          isinstance(response,dict) and fields<=set(response)<=fields|{"review_record_signature"} and
           response["decision"]=="ALLOW" and response["approval"]==approval,
           "signer audit does not contain exact ALLOW and approval")
     record=response["review_record"]
@@ -124,6 +130,19 @@ def read_signed_native_review(payload, audit_root, now, *, protect=protected):
           isinstance(review["evidence_sha256"],list) and bool(review["evidence_sha256"]) and
           all(isinstance(x,str) and HASH.fullmatch(x) for x in review["evidence_sha256"]),
           "actual recorded review evidence required")
+    signature=response.get("review_record_signature")
+    check(not require_record_signature or (trust is not None and isinstance(signature,str)),
+          "actual independent signed review record required")
+    if trust is not None and "review_record_signature" in response:
+        try:
+            entry=trust["reviewers"][approval["principal"]]
+            check(trust["resource_id"]==scope["resource_id"] and trust["endpoint_id"]==scope["endpoint_id"]
+                  and entry["kind"]==KINDS[role],"review record trust scope differs")
+            key=Ed25519PublicKey.from_public_bytes(base64.b64decode(entry["public_key"],validate=True))
+            key.verify(base64.b64decode(signature,validate=True),
+                       canonical(dict(protocol=NATIVE_RECORD_PROTOCOL,approval=approval,review_record=record)))
+        except (KeyError,ValueError,TypeError,InvalidSignature) as exc:
+            raise PermissionError("independent review record signature invalid") from exc
     return audit
 
 
@@ -137,7 +156,7 @@ class ProtectedNativeReviewHost:
     veto status; a valid signature/audit alone never substitutes for that.
     """
     def __init__(self, *, base_authority, administrator_sid, policy_path, trust_path,
-                 audit_roots, dispatch_reviews, now_ns, protect=protected):
+                 audit_roots, dispatch_reviews, now_ns, protect=protected,require_record_signature=False):
         check(isinstance(base_authority,ReviewAuthority) and callable(dispatch_reviews) and
               callable(now_ns) and isinstance(administrator_sid,str) and administrator_sid.strip() and
               isinstance(audit_roots,dict) and set(audit_roots)==set(KINDS),
@@ -150,6 +169,7 @@ class ProtectedNativeReviewHost:
         self.dispatch_reviews=dispatch_reviews
         self.now_ns=now_ns
         self.protect=protect
+        self.require_record_signature=require_record_signature
         self.authority=ReviewAuthority(self.base.plan_sha256,self.base.index_sha256,self.verify)
 
     def _context(self):
@@ -188,7 +208,8 @@ class ProtectedNativeReviewHost:
         if kind=="ua_native_review_context":
             return trust==payload["trust"] and self.base.verify(kind,payload) is True
         role=payload["role"]
-        audit=read_signed_native_review(payload,self.audit_roots[role],self.now_ns(),protect=self.protect)
+        audit=read_signed_native_review(payload,self.audit_roots[role],self.now_ns(),protect=self.protect,
+                                        trust=trust,require_record_signature=self.require_record_signature)
         # The host's original independent verifier must authenticate AI
         # provenance and any later veto; protected content is not that proof.
         return self.base.verify(kind,dict(payload,audit=audit)) is True
