@@ -42,7 +42,8 @@ class CurrentScope(TestCase):
         self.policy=SimpleNamespace(sid="test",receipt={"current_admission":self.scope},data={
             "execution_profile":"BASELINE_SINGLE_WRITER","strict_required":False,"review_requirement":"ADVISORY",
             "human_hold":False,"independent_veto":False,"host":"test","resource_id":"r","roots":[str(self.out)],
-            "fixtures":[],"production":{"operation_id":"new-op"},"clock_contract":{"case_id":"P044"}})
+            "fixtures":[],"production":{"operation_id":"new-op"},"clock_contract":{"case_id":"P044"},
+            "counted_job_ids":["old"],"historical_submission_count":1})
         self.live={"boot":datetime.fromtimestamp(1000,timezone.utc).isoformat(),
                    "processes":[{"ProcessId":999999,"Name":"System"}],
                    "services":[{"Name":"Legacy","State":"Stopped","StartMode":"Disabled"}],"tasks":[]}
@@ -233,3 +234,16 @@ class CurrentScope(TestCase):
         del self.scope["origin_directory"]
         with self.assertRaises(PermissionError):
             self.verify()
+
+
+    def test_standing_cannot_erase_historical_submission_or_enter_strict_route(self):
+        self._enable_standing()
+        self.policy.data["counted_job_ids"] = []
+        with self.assertRaisesRegex(PermissionError, "cumulative budget"):
+            self.verify()
+        self.policy.data["counted_job_ids"] = ["old"]
+        with self.assertRaisesRegex(PermissionError, "protected baseline"):
+            observe_exclusive_scope(self.scope, resource_id="r", host="test",
+                roots=[str(self.out)], operation_ids=["new-op"], operation_id="new-op",
+                sid="test", idle=True, observer=lambda:self.live)
+        self.assertEqual(self.verify()[self.path]["historical_budget"], "UNCHANGED")
