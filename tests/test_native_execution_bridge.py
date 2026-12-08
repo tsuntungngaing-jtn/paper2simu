@@ -288,6 +288,9 @@ class NativeBridgeTests(unittest.TestCase):
             self.assertEqual(s,signed_scope)
             responses={}
             for role in roles:
+                # Nonzero review latency: actual decisions are signed AFTER
+                # the consumer starts waiting for the independent dispatch.
+                self.now+=2*NS
                 reviewer=dict(role=role,worker_id=role,session_id=role,endpoint_id=scope["endpoint_id"],
                               sid=policy["reviewer_sids"][role],pid=50 if role=="A05" else 70,birth_ns=1)
                 verdict=dict(decision="ALLOW",scope_sha256=content_digest(s),reason="controlled review",evidence_sha256=[H])
@@ -322,12 +325,39 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertEqual(computed["flux"],200.0)
         self.assertEqual(computed["temperatures"],[100.0,75.0,50.0,25.0,0.0])
         self.assertEqual(sum(len(list(root.glob("*.json"))) for root in roots.values()),6)
+        original=self.c.get(operation_id="op1")["request"]
+        self.assertEqual(original["ua_contract"],"UA-20261208")
+        self.assertEqual(original["initial_native_review"]["scope_sha256"],content_digest(signed_scope))
+        self.assertEqual(set(original["initial_native_review"]["receipts"]),set(roles))
         # Corrupt a retained signed record; actual protected readback rejects.
         from server.ua_native_review import verify_native_reviews
         bundle=host.load_bundle(signed_scope)
         Path(bundle["receipts"]["A05"]["receipt_path"]).write_text("{}",encoding="utf-8")
         with self.assertRaisesRegex(PermissionError,"receipt changed"):
-            verify_native_reviews(host.authority,signed_scope,lambda s:bundle,self.now)
+            verify_native_reviews(host.authority,signed_scope,lambda s:bundle,lambda:self.now)
+        bundle=host.load_bundle(signed_scope)
+        def expired_after_dispatch(s):
+            self.now+=201*NS
+            return bundle
+        with self.assertRaisesRegex(PermissionError,"expired"):
+            verify_native_reviews(host.authority,signed_scope,expired_after_dispatch,lambda:self.now)
+
+    def test_preparation_failure_retains_claim_and_stops_owned_run(self):
+        scope=self.scope()
+        def deny(kind,payload):
+            return not (kind=="native_a04_write_grant" and bool(self.c.inspect()))
+        self.bridge.authority=ReviewAuthority(H,H,deny)
+        adapter=SimpleNamespace(route=scope["route"],
+            prepare_held=lambda:self.fail("preparation must not start"),
+            solve_once=lambda:self.fail("solve must not start"),
+            save_and_close=lambda:self.fail("save must not start"))
+        with self.assertRaisesRegex(ValueError,"verification rejected"):
+            execute_enrolled(self.bridge,scope,native_run_id="run1",
+                             capability_receipt=self.capability(scope),adapter=adapter)
+        row=self.c.get(operation_id="op1")
+        self.assertFalse(row["released"])
+        self.assertEqual(self.stopped,[(row["job_id"],"run1")])
+        self.assertFalse(self.clock.status()["can_reserve"])
 
     def test_native_clock_route_is_separate(self):
         scope=self.scope()

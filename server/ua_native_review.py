@@ -8,7 +8,7 @@ from .a04_signed_build import verify_approvals, check, _json_clone, HASH
 from .review_authority import ReviewAuthority, content_digest, require_verified
 
 
-def verify_native_reviews(authority, scope, load_bundle, now):
+def verify_native_reviews(authority, scope, load_bundle, now_ns):
     """Read current host-owned decisions and verify exact operation signatures.
 
     The trusted host must authenticate protected policy, current hold/veto,
@@ -17,8 +17,16 @@ def verify_native_reviews(authority, scope, load_bundle, now):
     """
     check(isinstance(authority, ReviewAuthority) and callable(load_bundle),
           "trusted UA review host required")
+    check(callable(now_ns), "live host clock required")
     scope = _json_clone(scope)
+    authorize_at = now_ns()
+    check(type(authorize_at) is int and authorize_at < scope["expires_ns"],
+          "native review scope expired before dispatch")
     bundle = _json_clone(load_bundle(scope))
+    # Real independent reviewers sign after dispatch starts. Never verify
+    # those decisions against the pre-dispatch clock observation.
+    now = now_ns()
+    check(type(now) is int and now >= authorize_at, "host review clock moved backwards")
     check(isinstance(bundle,dict) and set(bundle)=={"policy","trust","approvals","receipts"},
           "exact current protected native review bundle required")
     policy, trust, approvals = bundle["policy"], bundle["trust"], bundle["approvals"]
@@ -50,7 +58,15 @@ def verify_native_reviews(authority, scope, load_bundle, now):
                          {"scope":scope,"policy":policy,"role":role,"approval":approval,"receipt":receipt})
     check(len({r["receipt_sha256"] for r in receipts.values()})==2,
           "distinct independent audit receipts required")
-    return {"scope_sha256":content_digest(scope),"signatures":signatures}
+    # Receipt verification and live policy/veto lookup can also take time.
+    # Check the context again and revalidate the same signatures, no new dispatch.
+    require_verified(authority,"ua_native_review_context",{"scope":scope,"policy":policy,"trust":trust})
+    verified_at = now_ns()
+    check(type(verified_at) is int and verified_at >= now, "host review clock moved backwards")
+    authorize_scope(policy,scope,verified_at)
+    verify_approvals(scope,approvals,trust,verified_at,protocol=NATIVE_PROTOCOL)
+    return {"scope_sha256":content_digest(scope),"signatures":signatures,
+            "receipts":receipts,"verified_at_ns":verified_at}
 
 
 def read_signed_native_review(payload, audit_root, now, *, protect=protected):

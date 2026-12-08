@@ -84,7 +84,7 @@ class NativeExecutionBridge:
     def _verify_ua_reviews(self, scope):
         if self.ua_review_bundle is not None:
             from .ua_native_review import verify_native_reviews
-            return verify_native_reviews(self.authority,scope,self.ua_review_bundle,self.now_ns())
+            return verify_native_reviews(self.authority,scope,self.ua_review_bundle,self.now_ns)
 
     def reserve(self,scope,*,native_run_id,capability_receipt):
         if self._row is not None: raise ValueError("bridge already bound to original operation")
@@ -105,13 +105,17 @@ class NativeExecutionBridge:
                 capability_receipt["ua_contract"] != "UA-20261208" or self.ua_review_bundle is None):
             raise PermissionError("UA native operation requires strict independent review host")
         ua_scope = None
+        ua_review = None
         if self.ua_review_bundle is not None:
             if self.observe_baseline is not None:
                 raise PermissionError("UA native operation cannot use baseline")
             ua_scope = dict(scope,native_run_id=native_run_id,
                             capability_sha256=content_digest(capability_receipt),
                             native_peer=gate["binding"]["peer"])
-            self._verify_ua_reviews(ua_scope)
+            ua_review = self._verify_ua_reviews(ua_scope)
+            fresh = self._write_gate(scope)
+            if fresh["binding_sha256"] != gate["binding_sha256"]:
+                raise PermissionError("original peer changed during independent review")
         c=shared_guard.coordinator(self.runtime,required=True,enroll=True)
         if any(self.clock.path.is_relative_to(root) for root in c.roots()):
             raise PermissionError('native clock must be outside writable output roots')
@@ -125,6 +129,9 @@ class NativeExecutionBridge:
             raise ValueError("clock belongs to another ledger or legacy wall-clock case")
         request={"scope":scope,"output_root":scope["output_root"],"case_id":scope["case_id"],
                  "native_run_id":native_run_id,"clock_path":str(self.clock.path),"grant_sha256":gate["binding_sha256"]}
+        if ua_review is not None:
+            request["ua_contract"]="UA-20261208"
+            request["initial_native_review"]=ua_review
         def admit(roots,jobs):
             receipts=shared_guard.history_receipts(self.runtime,c,roots)
             legacy=shared_guard.legacy_receipts(self.runtime,c,roots)
@@ -163,6 +170,9 @@ class NativeExecutionBridge:
         if gate["binding_sha256"]!=self._gate["binding_sha256"]: raise PermissionError("original peer changed")
         if self._ua_scope is not None:
             self._verify_ua_reviews(self._ua_scope)
+            fresh=self._write_gate(self._scope)
+            if fresh["binding_sha256"]!=self._gate["binding_sha256"]:
+                raise PermissionError("original peer changed during independent review")
         self.c.transition(self._row["job_id"],self._row["owner"],"launching")
 
     def _stop(self):
@@ -185,6 +195,9 @@ class NativeExecutionBridge:
         if gate["binding_sha256"]!=self._gate["binding_sha256"]: raise PermissionError("original peer changed")
         if self._ua_scope is not None:
             self._verify_ua_reviews(self._ua_scope)
+            fresh=self._write_gate(self._scope)
+            if fresh["binding_sha256"]!=self._gate["binding_sha256"]:
+                raise PermissionError("original peer changed during independent review")
         view=self.clock.status()
         remaining=view["remaining_settled_ns"]
         if remaining is None or remaining<=0: raise ValueError("native solve budget unavailable")
@@ -291,9 +304,12 @@ def execute_enrolled(bridge,scope,*,native_run_id,capability_receipt,adapter):
     if not all(callable(getattr(adapter,k,None)) for k in ("prepare_held","solve_once","save_and_close")):
         raise ValueError("enrolled adapter protocol incomplete")
     require_verified(bridge.authority,"native_solve_adapter_instance",{"scope":scope,"capability":capability_receipt})
+    # Failures before reservation do not own an operation. Once reserved,
+    # an exception in preparation or review must stop only the original owned
+    # run and retain its claim for independent reconciliation.
     bridge.reserve(scope,native_run_id=native_run_id,capability_receipt=capability_receipt)
-    bridge.begin_preparation()
     try:
+        bridge.begin_preparation()
         adapter.prepare_held()
         bridge.before_native_solve()
         adapter.solve_once()
