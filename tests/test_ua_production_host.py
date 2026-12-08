@@ -61,6 +61,7 @@ class ProductionComposition(TestCase):
                        process_created_ns=self.identity["birth_ns"])
         self.started_calls=[]; self.waits=[]; self.workers=[]; self.authority_checks=[]
         self.deny_project=False;self.deny_role=None;self.missing_signer=None;self.force_stop=False
+        self.preparation_ns=20*NS
         self.authority=ReviewAuthority(H,H,self.verify)
         model=self.root/"original.mph";model.write_bytes(b"controlled original model")
         self.python=Path(sys.executable).resolve(strict=True)
@@ -117,7 +118,7 @@ class ProductionComposition(TestCase):
             worker_python_sha256=sha_file(self.python),fixture_digests=[H,H],vendor_build="controlled-build",
             production_solver_tag="sol1",reviewer="controlled-reviewer",
             phase_observations=[dict(path=str(raw_phase),sha256=sha_file(raw_phase))]))
-        self.gateways={};bindings={}
+        self.gateways={};bindings={};renewal={}
         for role in KINDS:
             work=self.root/("work-"+role);work.mkdir()
             enrollment=dict(host_id="host-"+role,provider_id="codex-app-server",provider_instance="p-"+role,
@@ -128,9 +129,14 @@ class ProductionComposition(TestCase):
             b["idempotency_key"]=content_digest({k:b[k] for k in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
             prompt=role+" Review exact scope and submit through a04_submit_independent_review: "+canonical(self.review_scope).decode()
             bindings[role]=b
-            client=self.provider(role,prompt)
+            b2=dict(b,dispatch_id="renewal-"+role)
+            b2["idempotency_key"]=content_digest({k:b2[k] for k in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+            renewal[role]=b2
+            prompt2=prompt+" independently re-review before release"
+            client=self.provider(role,prompt,prompt2)
             self.gateways[role]=HostGateway(self.root/("gateway-"+role+".db"),enrollment=enrollment,
-                roster={b["idempotency_key"]:dict(binding=b,prompt=prompt)},authority=self.authority,
+                roster={b["idempotency_key"]:dict(binding=b,prompt=prompt),
+                        b2["idempotency_key"]:dict(binding=b2,prompt=prompt2)},authority=self.authority,
                 client=client,cwd=work,receipt_key=role.encode()*16)
         prep=dict(model_path=str(model),mph_sha256=self.scope["model_sha256"],study_tag="std1",
             output_root=str(self.out),result_path=str(self.out/"result.mph"),version="6.4",cores=1,
@@ -154,7 +160,7 @@ class ProductionComposition(TestCase):
             operations={"op":dict(preparation=prep,parameter_bindings={"T":{"name":"T0","unit":"K"}},
                 phase_review=dict(path=str(phase),sha256=sha_file(phase)),review_policy=str(policy_path),
                 review_trust=str(trust_path),review_audits={k:str(v) for k,v in self.reviews.items()},
-                review_bindings=bindings,audit_root=str(self.audit),clock_evidence_root=str(self.clock_audit))})
+                review_bindings=[bindings,renewal],audit_root=str(self.audit),clock_evidence_root=str(self.clock_audit))})
         self.config_path=self.write("host.json",self.config)
 
     def write(self,name,data):
@@ -183,38 +189,44 @@ class ProductionComposition(TestCase):
         # actual deployment/isolation and phase approvals, NOT production.
         return True
 
-    def provider(self,role,prompt):
+    def provider(self,role,prompt,prompt2):
         outer=self
         class ControlledProvider:
-            done=False
+            def __init__(self):
+                self.count=0
+                self.inputs={}
+                self.decisions={}
             def close(self): pass
             def start_thread(self,cwd):
+                self.count+=1
                 outer.started_calls.append(role)
-                return "thread-"+role
+                return "thread-"+role+"-"+str(self.count)
             def start_turn(self,thread,input_text):
-                if input_text!=prompt: raise AssertionError("immutable input changed")
-                return "turn-"+role
+                if input_text not in (prompt,prompt2): raise AssertionError("immutable input changed")
+                self.inputs[thread]=input_text
+                return "turn-"+thread
             def wait_terminal(self,thread,turn):
                 outer.waits.append(role)
                 outer.now+=NS
-                self.decision=dict(decision="DENY" if outer.deny_role==role else "ALLOW",
-                    scope_sha256=content_digest(outer.review_scope),reason="controlled role decision",
-                    evidence_sha256=[H])
+                decision=dict(decision="DENY" if outer.deny_role==role else "ALLOW",
+                    scope_sha256=content_digest(outer.review_scope),
+                    reason="controlled role decision "+thread,evidence_sha256=[H])
                 if outer.missing_signer!=role:
                     peer=dict(role=role,worker_id="reviewer-"+role,session_id="session-"+role,
                         endpoint_id="endpoint",sid=outer.policy["reviewer_sids"][role],pid=50 if role=="A05" else 70,
                         birth_ns=outer.now-NS)
-                    response=review_and_sign(policy=outer.policy,scope=outer.review_scope,review=self.decision,
+                    response=review_and_sign(policy=outer.policy,scope=outer.review_scope,review=decision,
                         role=role,observe_reviewer=lambda:peer,private_key=outer.keys[role],now_ns=lambda:outer.now)
                     audit_event(outer.reviews[role],dict(at_ns=outer.now,
                         service_identity=dict(sid=outer.policy["service_sids"][role],pid=80 if role=="A05" else 90,
-                            birth_ns=outer.now-NS),request=dict(scope=outer.review_scope,review=self.decision),
+                            birth_ns=outer.now-NS),request=dict(scope=outer.review_scope,review=decision),
                         response=response))
-                self.done=True
+                self.decisions[thread]=decision
             def read_turn(self,thread,turn):
-                return dict(thread_id=thread,turn_id=turn,status="completed" if self.done else "inProgress",
-                            input_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
-                            outputs=[{"text":json.dumps(self.decision)}] if self.done else [])
+                done=thread in self.decisions
+                return dict(thread_id=thread,turn_id=turn,status="completed" if done else "inProgress",
+                            input_sha256=hashlib.sha256(self.inputs[thread].encode()).hexdigest(),
+                            outputs=[{"text":json.dumps(self.decisions[thread])}] if done else [])
         return ControlledProvider()
 
     def execute(self,*,launch=False):
@@ -240,7 +252,7 @@ class ProductionComposition(TestCase):
                 return dict(source_sha256=outer.source,python=str(outer.python))
             def prepare_held(self,record):
                 Path(self.prep["progress_path"]).write_text("controlled progress",encoding="utf-8")
-                outer.now+=20*NS
+                outer.now+=outer.preparation_ns
                 return dict(held=True,parameter_readback=self.prep["parameter_updates"],
                             vendor_build="controlled-build",solver_tag="sol1",comsol_version="6.4")
             def solve_once(self,*,arm,started,returned,record):
@@ -308,6 +320,17 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.execute(),result)
         self.assertEqual(len(self.workers),1)
         self.assertEqual(self.started_calls,["A05","A07"])
+
+    def test_production_expired_review_renews_same_operation(self):
+        self.preparation_ns=360*NS
+        result=self.execute()
+        self.assertEqual(result["status"],"APPROVED_CASES_COMPLETED")
+        self.assertEqual(self.started_calls,["A05","A07","A05","A07"])
+        self.assertEqual(len(self.workers),1)
+        self.assertEqual(len(self.c.inspect()),1)
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
+        self.assertEqual(self.execute(),result)
+        self.assertEqual(len(self.started_calls),4)
 
     def test_production_current_resource_denial_keeps_original_history(self):
         self.resource_observation["services"][0]["StartMode"]="Auto"

@@ -262,7 +262,9 @@ class GatewaySignerDispatch:
     Each role's isolated provider must already be enrolled with its own
     signer MCP proxy. A04 never calls the signing pipe, holds reviewer keys,
     or forwards a decision under a different OS principal. Missing audit,
-    expired signature, veto or unresolved turn blocks; no synthetic renewal.
+    expired signature may trigger the next separately pre-approved original
+    review round; missing audit, veto or unresolved turn blocks. No synthetic
+    renewal, no replacement native operation, no automatic grant issuance.
     """
     def __init__(self,*,authority,gateways,bindings_for_scope,policy_path,
                  administrator_sid,audit_roots,now_ns,protect=protected):
@@ -279,11 +281,38 @@ class GatewaySignerDispatch:
         self.roots=dict(audit_roots)
         self.now_ns=now_ns
         self.protect=protect
+        self._active=None
+
+    def active_bindings(self,scope):
+        check(self._active is not None and self._active[0]==content_digest(scope),
+              "no current selected actual review round")
+        return _json_clone(self._active[1])
 
     def __call__(self,scope):
+        self._active=None
         policy=json.loads(self.protect(self.policy_path,self.sid).read_bytes())
         authorize_scope(policy,scope,self.now_ns())
-        bindings=_json_clone(self.bindings(scope))
+        rounds=_json_clone(self.bindings(scope))
+        if isinstance(rounds,dict):
+            rounds=[rounds]
+        check(isinstance(rounds,list) and 0<len(rounds)<=32 and
+              all(isinstance(b,dict) and set(b)==set(KINDS) for b in rounds),
+              "finite preapproved independent review rounds required")
+        for role in KINDS:
+            ids=[b[role]["idempotency_key"] for b in rounds]
+            check(len(set(ids))==len(ids),"review renewal cannot replay an original dispatch")
+        if len(rounds)>1:
+            require_verified(self.authority,"ua_native_review_rounds",
+                             {"scope":scope,"rounds":rounds,"policy":policy})
+        for bindings in rounds:
+            authorize_scope(policy,scope,self.now_ns())
+            results=self._round(scope,policy,bindings)
+            if all(v["approval"]["expires_ns"]>self.now_ns() for v in results.values()):
+                self._active=(content_digest(scope),bindings)
+                return results
+        raise PermissionError("actual independent signature expired; approved review rounds exhausted")
+
+    def _round(self,scope,policy,bindings):
         require_verified(self.authority,"ua_native_role_signer_enrollment",
                          {"scope":scope,"policy":policy,"bindings":bindings,
                           "enrollments":{k:g.enrollment for k,g in self.gateways.items()}})
@@ -311,7 +340,11 @@ class GatewaySignerDispatch:
                 payload=dict(scope=scope,policy=policy,role=role,
                              approval=response["approval"],receipt=ref)
                 read_signed_native_review(payload,root,self.now_ns(),protect=self.protect)
-                if response["approval"]["expires_ns"]>self.now_ns():
+                # Signer must correspond to this original round, not a
+                # retained identical decision from an earlier AI turn.
+                attempted=receipts[role]["lifecycle"]["start_intent"]["attempted_at"]
+                check(type(attempted) in (int,float),"actual provider start intent required")
+                if response["approval"]["issued_ns"]>=int(attempted*1_000_000_000):
                     matches.append((response["approval"]["issued_ns"],dict(response,**ref)))
             check(bool(matches),"actual current signer audit absent; no automatic re-sign")
             matches.sort(key=lambda x:x[0])

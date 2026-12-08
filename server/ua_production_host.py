@@ -386,7 +386,7 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
         dispatch=GatewaySignerDispatch(authority=base,gateways=gateways,bindings_for_scope=bindings,
                     policy_path=op["review_policy"],administrator_sid=administrator_sid,
                     audit_roots=op["review_audits"],now_ns=_now_ns,protect=protected)
-        review_host=ProtectedNativeReviewHost(base_authority=gateway_native_review_authority(base,gateways,bindings),
+        review_host=ProtectedNativeReviewHost(base_authority=gateway_native_review_authority(base,gateways,dispatch.active_bindings),
                     administrator_sid=administrator_sid,policy_path=op["review_policy"],trust_path=op["review_trust"],
                     audit_roots=op["review_audits"],dispatch_reviews=dispatch,now_ns=_now_ns,protect=protected)
         adapter=_OwnedWorkerAdapter(case=case,trial=trial,op=op,clock=clock,python=python,
