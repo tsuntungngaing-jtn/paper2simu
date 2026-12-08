@@ -8,6 +8,7 @@ runAll or process exit. Strict/mandatory-review tasks are not downgraded.
 """
 import argparse
 import json
+import socket
 from pathlib import Path
 from types import SimpleNamespace
 from threading import Event, Lock, Thread, Timer
@@ -610,11 +611,18 @@ def run_queue(path):
     return {"status":"QUEUE_COMPLETE","cases":reports}
 
 
-def request_registered_run(policy_sha256):
-    """Request an existing fixed action. Task Scheduler enforces the caller ACL."""
+def request_registered_run(policy_sha256, *, expected_execution_host=None):
+    """Request an existing fixed LOCAL action, also callable inside an already
+    authenticated remote session on that host. No remote transport or credentials.
+    Task Scheduler enforces the caller ACL. A host match is not authentication."""
     import re
     require(isinstance(policy_sha256, str) and re.fullmatch("[0-9a-f]{64}", policy_sha256),
             "exact registered policy SHA-256 required")
+    actual_host=socket.gethostname()
+    if expected_execution_host is not None:
+        require(isinstance(expected_execution_host,str) and expected_execution_host.strip()
+                and expected_execution_host.casefold()==actual_host.casefold(),
+                "EXECUTION_HOST_MISMATCH: fixed action is local to responding host")
     import win32com.client
     import pywintypes
     try:
@@ -632,7 +640,8 @@ def request_registered_run(policy_sha256):
         raise RuntimeError(f"fixed action request unconfirmed (HRESULT 0x{code:08X}); "
                            "inspect the original task and operation before retrying") from exc
     return {"status": "REGISTERED_ACTION_REQUESTED", "instance": str(instance.InstanceGuid),
-            "policy_sha256": policy_sha256, "native_execution": "UNVERIFIED"}
+            "policy_sha256": policy_sha256, "execution_host":actual_host,
+            "request_scope":"LOCAL_FIXED_ACTION", "native_execution": "UNVERIFIED"}
 
 
 def recover_native_operation(request_path, trust_path, trust_sha256):
@@ -765,6 +774,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue", "request-run", "run-registered", "recover-native"])
     parser.add_argument("--policy-sha256", help="digest bound to the registered fixed action")
+    parser.add_argument("--expected-execution-host", help="exact host guard for local entry, including authenticated remote sessions; never connects remotely")
     parser.add_argument("--recovery-trust",type=Path,help="original protected reconciliation trust")
     parser.add_argument("--recovery-trust-sha256",help="exact originally enrolled trust digest")
     parser.add_argument("--policy", type=Path)
@@ -779,6 +789,10 @@ def main():
     parser.add_argument("--approve", action="store_true", help="explicit local administrator approval of exact request")
     args = parser.parse_args()
     try:
+        if args.expected_execution_host is not None:
+            require(args.expected_execution_host.strip() and
+                    args.expected_execution_host.casefold()==socket.gethostname().casefold(),
+                    "EXECUTION_HOST_MISMATCH: execute only on expected resource host")
         if args.command == "identity":
             from .pc10_native_policy import deployment_identity, windows_identity
             result = dict(host=windows_identity(), **deployment_identity(), native_execution_authorized=False)
@@ -800,7 +814,7 @@ def main():
                 parser.error("recover-native requires --request --recovery-trust --recovery-trust-sha256 --approve")
             result=recover_native_operation(args.request,args.recovery_trust,args.recovery_trust_sha256)
         elif args.command == "request-run":
-            result = request_registered_run(args.policy_sha256)
+            result = request_registered_run(args.policy_sha256, expected_execution_host=args.expected_execution_host)
         elif args.command == "run-registered":
             if args.policy is None or args.policy_sha256 is None:
                 parser.error("run-registered requires --policy and --policy-sha256")
@@ -868,6 +882,9 @@ def main():
                 result = run(policy)
                 from .pc10_progress import progress
                 result["production_progress"]=progress(policy)
+        # Attribute the CLI response to the actual executing host, not the
+        # machine from which an authenticated session was opened.
+        result["execution_host"]=socket.gethostname()
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
         if args.command=="prepare-registration" and result["status"]=="REGISTRATION_DRAFT_BLOCKED":
             parser.exit(2)

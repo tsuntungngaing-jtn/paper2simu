@@ -25,3 +25,7 @@ read_model、build_model、verify_effective_settings、solve、poll_metadata、n
 ## 部署验收
 升级后核对 live runtime 指纹，而非只看磁盘 SKILL 版本；按已有授权滚动切换并保留回滚。共享运行中的会话不可为升级直接中断。
 COMSOL 与 Fluent 保留独立 provider/环境；统一的是科学流程与能力描述，不强迫它们共用相同 API 或停止策略。
+
+## 调度主机与资源执行主机（DT-020 MH01/MH03）
+PC9 可以作为控制端，PC10 保持实际原生执行和原始账本所有者。`comsol_queue_status` 与 `comsol_execution_capabilities` 返回 `responding_host`, `responding_pid`, `identity_scope=CONNECTOR_PROCESS_ONLY`；可传 `expected_execution_host` 拒绝错误响应端。此值仅是响应进程自报身份，不能证明远端 A04、资源、许可证或授权。旧 MCP 缺少这些字段必须标记 UNVERIFIED，不从控制端推断。
+`pc10_native_entry --expected-execution-host` 是现有本地入口的目标保护，可在已获准且认证的远程会话内使用。`request-run` 仍只连接实际执行该命令的本机 Task Scheduler，固定任务 ACL、策略与原生准入不变；不会自动连接远端。不传目标的旧调用仍保持本地语义。返回 execution_host 与原始操作结果。远程连接、认证和委托须另有实际既有获准通道；不同主机 SID 不应比较为相同账户。不得复制或新建原始账本。

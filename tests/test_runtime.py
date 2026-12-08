@@ -386,6 +386,19 @@ class RuntimeTests(unittest.TestCase):
                     from server import __version__
                     self.assertEqual(report["paper2simu_version"], __version__)
                     self.assertEqual(report["transport"], "stdio")
+                    import socket
+                    self.assertEqual(report["responding_host"],socket.gethostname())
+                    self.assertGreater(report["responding_pid"],0)
+                    self.assertEqual(report["identity_scope"],"CONNECTOR_PROCESS_ONLY")
+                    for name in ("comsol_execution_capabilities","comsol_queue_status"):
+                        wrong=await session.call_tool(name,{"expected_execution_host":socket.gethostname()+"-different"})
+                        rejected=wrong.structuredContent
+                        self.assertEqual(rejected["error"],"RESPONDING_HOST_MISMATCH")
+                        self.assertEqual(rejected["responding_host"],socket.gethostname())
+                        self.assertFalse(rejected["native_execution_authorized"])
+                        self.assertNotIn("active_jobs",rejected)
+                        matched=await session.call_tool(name,{"expected_execution_host":socket.gethostname().upper()})
+                        self.assertEqual(matched.structuredContent["responding_host"],socket.gethostname())
                     self.assertRegex(report["runtime_source_sha256"], "^[a-f0-9]{64}$")
                     self.assertEqual(report["capabilities"]["deadline_enforcement"]["state"], "unsupported")
                     for tool, payload in (("comsol_run_case", {"case_id": "heat_sink_3d"}),

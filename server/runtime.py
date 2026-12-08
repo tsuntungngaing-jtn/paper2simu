@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -164,6 +165,11 @@ class Runtime:
 
     def runtime_info(self):
         return {'runtime_id': self.runtime_id, 'paper2simu_version': __version__,
+                # This is the connector's responding process, not the calling
+                # controller, vendor solver, or authenticated native A04 peer.
+                'responding_host': socket.gethostname(),
+                'responding_pid': os.getpid(),
+                'identity_scope': 'CONNECTOR_PROCESS_ONLY',
                 'runtime_root': str(self.root), 'python_executable': sys.executable,
                 'output_root': str(self.output_root), 'runtime_started_at_unix': self.started_at_unix,
                 'runtime_module_path': str(Path(__file__).resolve()),
@@ -176,6 +182,20 @@ class Runtime:
                 'transport': self.transport, 'provider': 'paper2simu-comsol-mcp',
                 'python_version': platform.python_version(),
                 'os': platform.system(), 'os_release': platform.release()}
+
+    def expected_host_check(self, expected_execution_host=None):
+        """Metadata target check, never a resource or write authorization."""
+        actual=socket.gethostname()
+        if expected_execution_host is not None and (
+                not isinstance(expected_execution_host,str)
+                or not expected_execution_host.strip()
+                or expected_execution_host.casefold()!=actual.casefold()):
+            return dict(success=False,status="BLOCKED",error="RESPONDING_HOST_MISMATCH",
+                        expected_execution_host=expected_execution_host,
+                        responding_host=actual,responding_pid=os.getpid(),
+                        runtime_id=self.runtime_id,identity_scope="CONNECTOR_PROCESS_ONLY",
+                        native_execution_authorized=False)
+        return None
 
     def execution_capabilities(self):
         # This probe describes the running connector and never enters the JVM.
