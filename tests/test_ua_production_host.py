@@ -1,0 +1,310 @@
+"""Production composition entry with real ledgers/crypto, controlled OS/provider/vendor."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import time
+from unittest import TestCase
+from unittest.mock import patch
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+from server import ua_production_host as host
+from server.a04_pipe_host import audit_event
+from server.autonomous_a04_review import KINDS, NATIVE_SCHEMA, review_and_sign
+from server.coordination import Coordinator, initialize
+from server.historical_evidence import canonical
+from server.host_gateway import HostGateway
+from server.native_owned_controller import NativeOwnedController
+from server.native_solve_accounting import NS
+from server.orchestrator import ClosedLoopController
+from server.pc10_host_primitives import sha_file, source_digest
+from server.persistent_native_clock import PersistentNativeClock
+from server.review_authority import ReviewAuthority, content_digest
+from server.runtime import Runtime
+from server.ua_case_cycle import SCHEMA
+
+H="a"*64
+
+
+class ProductionComposition(TestCase):
+    def setUp(self):
+        temp=TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name).resolve()
+        self.out=self.root/"out";self.out.mkdir()
+        self.audit=self.root/"audit";self.audit.mkdir()
+        self.clock_audit=self.root/"clock-evidence";self.clock_audit.mkdir()
+        self.cases=self.root/"cases";self.cases.mkdir()
+        self.reviews={r:self.root/r for r in KINDS}
+        for p in self.reviews.values(): p.mkdir()
+        self.c=Coordinator(self.root/"coord.sqlite3","resource")
+        initialize(self.c.path,self.c.resource_id,[self.out])
+        env=patch.dict(os.environ,{"PAPER2SIMU_COORDINATION_DB":str(self.c.path),
+            "PAPER2SIMU_RESOURCE_ID":"resource","COMSOL_TOOL_ROLE":"operator",
+            "PAPER2SIMU_REQUIRE_A04_GATE":"1","PAPER2SIMU_LEGACY_ISOLATED_MIGRATION":"0",
+            "COMSOL_MAX_SUBMISSIONS":"unlimited"},clear=False)
+        env.start();self.addCleanup(env.stop)
+        self.runtime=Runtime(output_root=self.out)
+        self.addCleanup(self.runtime.executor.shutdown)
+        self.now=time.time_ns()
+        self.admin="S-1-5-21-500"
+        self.identity=dict(sid="S-1-5-21-1004",pid=os.getpid(),birth_ns=self.now-NS)
+        self.peer=dict(role="A04",actor_id="writer",session_id="session",endpoint_id="endpoint",
+                       os_identity=self.identity["sid"],process_id=self.identity["pid"],
+                       process_created_ns=self.identity["birth_ns"])
+        self.started_calls=[]; self.waits=[]; self.workers=[]; self.authority_checks=[]
+        self.deny_project=False;self.deny_role=None;self.missing_signer=None;self.force_stop=False
+        self.authority=ReviewAuthority(H,H,self.verify)
+        model=self.root/"original.mph";model.write_bytes(b"controlled original model")
+        self.python=Path(sys.executable).resolve(strict=True)
+        self.source=source_digest()
+        self.scope=dict(resource_id="resource",case_id="case",operation_id="op",solver="comsol",
+                        route="comsol_java_mph",operation="solve",model_sha256=sha_file(model),
+                        output_root=str(self.out),actor_id="writer",session_id="session",plan_sha256=H,
+                        expires_ns=self.now+1000*NS,endpoint_id="endpoint")
+        self.cap=dict(route=self.scope["route"],phase_barrier="VERIFIED",owned_stop="VERIFIED",
+                      independent_watchdog="VERIFIED",budget_mode="NATIVE_SOLVE_TIME",
+                      evidence_sha256=H,ua_contract="UA-20261208",phase_protocol="OBSERVED_HELD_CALL")
+        self.review_scope=dict(self.scope,native_run_id="run",capability_sha256=content_digest(self.cap),
+                               native_peer=self.peer)
+        self.policy=dict(schema=NATIVE_SCHEMA,execution_mode="UNATTENDED",human_hold=False,
+            resource_id="resource",endpoint_id="endpoint",case_id="case",plan_sha256=H,
+            output_root=str(self.out),a04_peer=dict(role="A04",worker_id="writer",session_id="session",
+                endpoint_id="endpoint",**self.identity),
+            reviewer_sids={"A05":"S-1-5-21-1005","A07":"S-1-5-21-1007"},
+            service_sids={"A05":"S-1-5-21-2005","A07":"S-1-5-21-2007"},
+            principals={"A05":"review5","A07":"review7"},expires_ns=self.scope["expires_ns"],
+            max_grant_ns=300*NS,scopes=[content_digest(self.review_scope)])
+        self.keys={r:Ed25519PrivateKey.generate() for r in KINDS}
+        trust=dict(resource_id="resource",endpoint_id="endpoint",
+            reviewers={self.policy["principals"][r]:dict(kind=KINDS[r],public_key=base64.b64encode(
+                self.keys[r].public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode()) for r in KINDS})
+        policy_path=self.write("policy.json",self.policy);trust_path=self.write("trust.json",trust)
+        registry=self.write("a04.json",[dict(self.policy["a04_peer"],expires_ns=self.scope["expires_ns"])])
+        self.ids=("condensation_rate","total_heat","sensible_heat","latent_ratio","remaining_potential","latent_heat")
+        spec=dict(ua_contract="UA-20261208",execution_profile="STRICT_MULTI_AGENT",
+            review_requirement="INDEPENDENT_REQUIRED",interaction_mode="AI_ONLY",current_task="solve",
+            exploration_policy=dict(mode="UNATTENDED_CONDITIONAL",authorization_ref="controlled",max_candidates=1),
+            missing_information=[dict(quantity_id="T",description="unknown boundary",kind="paper_boundary",
+                unit="K",affects=["solve","claim_validation"])],
+            acceptance_spec=dict(criteria=[dict(id=q,metric="relative_error",reference=100,tolerance=.15,unit="1")
+                                           for q in self.ids]))
+        assignment=dict(quantity_id="T",value=100,unit="K",origin="assumption",range=[80,100],
+            basis="controlled hypothesis",constraints=["positive"],evidence_refs=["controlled"],
+            falsifier="temperature mismatch",calibration_refs=[],validation_refs=[])
+        self.summary=self.root/"summary.json"
+        trial=dict(scope=self.scope,capability=self.cap,native_run_id="run",assignments=[assignment],
+                   summary_path=str(self.summary))
+        self.clock=PersistentNativeClock(self.root/"clock.sqlite3",self.authority,now_ns=lambda:self.now)
+        st=self.c.path.stat()
+        self.contract=dict(case_id="case",resource_id="resource",budget_seconds=14400,
+            contract_sha256=H,history=[],coordinator_identity=content_digest(dict(path=str(self.c.path),
+                  device=st.st_dev,inode=st.st_ino,resource_id="resource")))
+        self.clock.initialize(self.contract)
+        self.project=dict(schema=SCHEMA,project_id="controlled",plan_sha256=H,resource_id="resource",
+            controller_root=str(self.cases),expires_ns=self.scope["expires_ns"],cases=[dict(case_id="case",
+            spec=spec,clock_path=str(self.clock.path),clock_contract_sha256=H,trials=[trial])])
+        raw_phase=self.write("phase-observation.json",{"controlled":True})
+        phase=self.write("phase.json",dict(method="COMSOL_RUNALL_CALL",decision="ORIGINAL_CONTRACT_PHASE_VERIFIED",
+            production_mph_sha256=self.scope["model_sha256"],contract_sha256=H,source_sha256=self.source,
+            worker_python_sha256=sha_file(self.python),fixture_digests=[H,H],vendor_build="controlled-build",
+            production_solver_tag="sol1",reviewer="controlled-reviewer",
+            phase_observations=[dict(path=str(raw_phase),sha256=sha_file(raw_phase))]))
+        self.gateways={};bindings={}
+        for role in KINDS:
+            work=self.root/("work-"+role);work.mkdir()
+            enrollment=dict(host_id="host-"+role,provider_id="codex-app-server",provider_instance="p-"+role,
+                roles=[role],native_writes=False,provider_acl="READ_ONLY_ENFORCED",expires_at=time.time()+1000)
+            b=dict(task_id="task",plan_sha256=H,dispatch_id="dispatch-"+role,operation_id="op",
+                   host_id=enrollment["host_id"],host_enrollment_sha256=content_digest(enrollment),
+                   role=role,scope="independent_review")
+            b["idempotency_key"]=content_digest({k:b[k] for k in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+            prompt=role+" Review exact scope and submit through a04_submit_independent_review: "+canonical(self.review_scope).decode()
+            bindings[role]=b
+            client=self.provider(role,prompt)
+            self.gateways[role]=HostGateway(self.root/("gateway-"+role+".db"),enrollment=enrollment,
+                roster={b["idempotency_key"]:dict(binding=b,prompt=prompt)},authority=self.authority,
+                client=client,cwd=work,receipt_key=role.encode()*16)
+        prep=dict(model_path=str(model),mph_sha256=self.scope["model_sha256"],study_tag="std1",
+            output_root=str(self.out),result_path=str(self.out/"result.mph"),version="6.4",cores=1,
+            progress_path=str(self.out/"progress.log"),parameter_updates={"T0":"100[K]"},
+            qoi_readbacks={q:dict(expression=q,unit="1",dataset_tag="dset1",solution_tag="sol1",inner=1,outer=1)
+                           for q in self.ids})
+        self.config=dict(schema=host.SCHEMA,project=self.project,worker_python=str(self.python),
+            worker_python_sha256=sha_file(self.python),source_sha256=self.source,a04_registry=str(registry),
+            operations={"op":dict(preparation=prep,parameter_bindings={"T":{"name":"T0","unit":"K"}},
+                phase_review=dict(path=str(phase),sha256=sha_file(phase)),review_policy=str(policy_path),
+                review_trust=str(trust_path),review_audits={k:str(v) for k,v in self.reviews.items()},
+                review_bindings=bindings,audit_root=str(self.audit),clock_evidence_root=str(self.clock_audit))})
+        self.config_path=self.write("host.json",self.config)
+
+    def write(self,name,data):
+        path=self.root/name
+        path.write_bytes(canonical(data))
+        return path
+
+    def verify(self,kind,payload):
+        self.authority_checks.append(kind)
+        if kind=="ua_project_cycle" and self.deny_project:
+            return False
+        if kind=="native_clock_initialize":
+            return payload==self.contract
+        if kind=="native_clock_event":
+            path=self.clock_audit/("clock-"+content_digest(payload)+".json")
+            if not path.is_file(): return False
+            raw=json.loads(path.read_bytes())
+            return (raw["payload"]==payload and raw["host"]["sid"]==self.identity["sid"]
+                    and content_digest(raw["observation"])==payload["event"]["evidence_sha256"])
+        if kind=="ua_native_independent_review_record":
+            return (payload["provider_receipt"]["host_binding"]["role"]==payload["role"]
+                    and len(payload["independent_provider_identities"])==2
+                    and payload["audit"]["response"]["review_record"]["reviewer_peer"]["sid"]==
+                        self.policy["reviewer_sids"][payload["role"]])
+        # Controlled independent authority for all other fixture enrollment,
+        # actual deployment/isolation and phase approvals, NOT production.
+        return True
+
+    def provider(self,role,prompt):
+        outer=self
+        class ControlledProvider:
+            done=False
+            def start_thread(self,cwd):
+                outer.started_calls.append(role)
+                return "thread-"+role
+            def start_turn(self,thread,input_text):
+                if input_text!=prompt: raise AssertionError("immutable input changed")
+                return "turn-"+role
+            def wait_terminal(self,thread,turn):
+                outer.waits.append(role)
+                outer.now+=NS
+                self.decision=dict(decision="DENY" if outer.deny_role==role else "ALLOW",
+                    scope_sha256=content_digest(outer.review_scope),reason="controlled role decision",
+                    evidence_sha256=[H])
+                if outer.missing_signer!=role:
+                    peer=dict(role=role,worker_id="reviewer-"+role,session_id="session-"+role,
+                        endpoint_id="endpoint",sid=outer.policy["reviewer_sids"][role],pid=50 if role=="A05" else 70,
+                        birth_ns=outer.now-NS)
+                    response=review_and_sign(policy=outer.policy,scope=outer.review_scope,review=self.decision,
+                        role=role,observe_reviewer=lambda:peer,private_key=outer.keys[role],now_ns=lambda:outer.now)
+                    audit_event(outer.reviews[role],dict(at_ns=outer.now,
+                        service_identity=dict(sid=outer.policy["service_sids"][role],pid=80 if role=="A05" else 90,
+                            birth_ns=outer.now-NS),request=dict(scope=outer.review_scope,review=self.decision),
+                        response=response))
+                self.done=True
+            def read_turn(self,thread,turn):
+                return dict(thread_id=thread,turn_id=turn,status="completed" if self.done else "inProgress",
+                            input_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
+                            outputs=[{"text":json.dumps(self.decision)}] if self.done else [])
+        return ControlledProvider()
+
+    def execute(self):
+        outer=self
+        class Job:
+            pid=101;created_at=1
+            count=1;code=0
+            def active(self): return self.count
+            def terminate(self): self.count=0;self.code=124
+            def exit_code(self): return self.code
+        class Worker:
+            route="comsol_java_mph"
+            def __init__(self,*,python,scope,row,run_id,preparation,recheck):
+                self.row=row;self.scope=scope;self.prep=preparation;self.recheck=recheck
+                self.identity=dict(sid=outer.identity["sid"],pid=101,birth_ns=outer.now)
+                self.job=Job()
+                self.controller=NativeOwnedController(self.job,job_id=row["job_id"],
+                      operation_id=scope["operation_id"],native_run_id=run_id)
+                outer.workers.append(self)
+            def launch(self):
+                self.recheck();return self.identity
+            def hello(self,record):
+                return dict(source_sha256=outer.source,python=str(outer.python))
+            def prepare_held(self,record):
+                Path(self.prep["progress_path"]).write_text("controlled progress",encoding="utf-8")
+                outer.now+=20*NS
+                return dict(held=True,parameter_readback=self.prep["parameter_updates"],
+                            vendor_build="controlled-build",solver_tag="sol1",comsol_version="6.4")
+            def solve_once(self,*,arm,started,returned,record):
+                arm(dict(phase="ready",nonce="nonce",at_ns=outer.now))
+                contract,events=outer.clock.attempt("op")
+                outer.assertEqual(set(events),{"reserve"}) # no fabricated pre-release start
+                self.recheck()
+                outer.now+=2*NS
+                start=outer.now
+                started(dict(phase="call_started",nonce="nonce",at_ns=start))
+                if outer.force_stop:
+                    self.recheck.__self__.bridge._timer.function()
+                    raise EOFError("controlled deadline, no native end")
+                outer.now+=40*NS
+                returned(dict(phase="call_return",nonce="nonce",call_start_ns=start,
+                              call_end_ns=outer.now,at_ns=outer.now))
+            def save_and_close(self,record):
+                path=Path(self.prep["result_path"])
+                path.write_bytes(b"controlled reopened solution")
+                self.job.count=0
+                outer.now+=20*NS
+                return dict(result_path=str(path),result_sha256=sha_file(path),
+                            reopened_nonempty=True,parameter_readback=self.prep["parameter_updates"],
+                            qoi_observations={q:dict(value=100,unit="1") for q in outer.ids})
+            def close(self): pass
+        # Test boundaries only: real production API has no injectable worker,
+        # clock, OS observer or ACL bypass supplied from configuration.
+        with patch.object(host,"protected",lambda p,sid:Path(p)),              patch.object(host,"local_process_identity",lambda pid:self.identity),              patch.object(host,"_now_ns",lambda:self.now),              patch.object(host,"OwnedComsolWorker",Worker),              patch("server.native_owned_controller.time.time_ns",lambda:self.now):
+            return host.run_ua_project(self.config_path,runtime=self.runtime,
+                authority=self.authority,administrator_sid=self.admin,gateways=self.gateways)
+
+    def test_production_composition_wait_sign_solve_reopen_resume(self):
+        result=self.execute()
+        self.assertEqual(result["status"],"APPROVED_CASES_COMPLETED")
+        self.assertEqual(self.started_calls,["A05","A07"])
+        self.assertEqual(self.waits,["A05","A07"])
+        self.assertEqual(len(self.workers),1)
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
+        self.assertEqual(self.clock.status()["remaining_settled_ns"],14360*NS)
+        self.assertTrue(self.c.get(operation_id="op")["released"])
+        self.assertEqual(len(list(self.clock_audit.glob("clock-*.json"))),4)
+        state=ClosedLoopController(self.cases).state("case")
+        self.assertEqual(state["budgets"]["solve_count"],1)
+        self.assertEqual(state["native_candidate_archive"]["op"]["comparison"]["numeric_comparison_status"],"PASS")
+        self.assertEqual(state["ua_cycle_final"]["scientific_status"],"CONDITIONAL")
+        self.assertGreater(self.authority_checks.count("ua_native_independent_review_record"),2)
+        self.assertEqual(self.execute(),result)
+        self.assertEqual(len(self.workers),1)
+        self.assertEqual(self.started_calls,["A05","A07"])
+
+    def test_production_missing_signer_fails_before_claim(self):
+        self.missing_signer="A07"
+        with self.assertRaisesRegex(PermissionError,"signer audit absent"):
+            self.execute()
+        self.assertEqual(self.c.inspect(),[])
+        self.assertEqual(self.workers,[])
+        self.assertEqual(self.started_calls,["A05","A07"])
+
+    def test_production_denied_project_and_independent_veto(self):
+        self.deny_project=True
+        with self.assertRaisesRegex(ValueError,"verification rejected"):
+            self.execute()
+        self.assertEqual(self.started_calls,[])
+        self.deny_project=False
+        self.deny_role="A07"
+        with self.assertRaisesRegex(PermissionError,"did not allow"):
+            self.execute()
+        self.assertEqual(self.c.inspect(),[])
+        self.assertEqual(self.workers,[])
+
+    def test_production_owned_stop_retains_unsettled_original(self):
+        self.force_stop=True
+        with self.assertRaisesRegex(EOFError,"controlled deadline"):
+            self.execute()
+        self.assertEqual(self.workers[0].job.exit_code(),124)
+        self.assertFalse(self.c.get(operation_id="op")["released"])
+        self.assertEqual(set(self.clock.attempt("op")[1]),{"reserve","start"})
+        self.assertIsNone(self.clock.status()["remaining_settled_ns"])
+        self.assertFalse(self.summary.exists())
+        self.assertEqual(self.execute()["status"],"HOLD_ORIGINAL_NATIVE_OPERATION")
+        self.assertEqual(len(self.workers),1)
+        self.assertEqual(self.started_calls,["A05","A07"])
