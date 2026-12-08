@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from server import ua_production_host as host
 from server.a04_pipe_host import audit_event
 from server.autonomous_a04_review import KINDS, NATIVE_SCHEMA, review_and_sign
-from server.coordination import Coordinator, initialize
+from server.coordination import Coordinator, CoordinationError, initialize
 from server.historical_evidence import canonical
 from server.host_gateway import HostGateway
 from server.native_owned_controller import NativeOwnedController
@@ -334,7 +334,7 @@ class ProductionComposition(TestCase):
 
     def test_production_current_resource_denial_keeps_original_history(self):
         self.resource_observation["services"][0]["StartMode"]="Auto"
-        with self.assertRaisesRegex(PermissionError,"not stopped and disabled"):
+        with self.assertRaisesRegex(CoordinationError,"CURRENT_RESOURCE_ADMISSION_DENIED: .*not stopped and disabled"):
             self.execute()
         self.assertEqual(self.c.inspect(),[])
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],0)

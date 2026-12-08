@@ -14,6 +14,7 @@ from .execution_continuity import BASELINE, plan_continuity
 from .native_first import digest
 from .review_authority import ReviewAuthority, require_verified, content_digest
 from . import shared_guard
+from .coordination import CoordinationError
 from .native_solve_accounting import NS
 
 class NativeExecutionBridge:
@@ -146,7 +147,12 @@ class NativeExecutionBridge:
             request["initial_native_review"]=ua_review
         def admit(roots,jobs):
             if self.resource_recheck is not None:
-                self.resource_recheck(scope,roots,True)
+                try:
+                    self.resource_recheck(scope,roots,True)
+                except PermissionError as exc:
+                    # Coordinator wraps OS errors as database errors. Preserve
+                    # actual scoped denial without changing its transaction.
+                    raise CoordinationError("CURRENT_RESOURCE_ADMISSION_DENIED: "+str(exc)) from exc
             receipts=shared_guard.history_receipts(self.runtime,c,roots)
             legacy=shared_guard.legacy_receipts(self.runtime,c,roots)
             shared_guard.check_history(roots,jobs,scope["operation_id"],receipts,legacy)
