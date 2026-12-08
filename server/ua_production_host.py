@@ -138,6 +138,30 @@ def _peer(scope, registry, sid):
                 process_id=me["pid"],process_created_ns=me["birth_ns"])
 
 
+def _pending_trials(project,coordinator):
+    """Only claim-free original operations may need fresh launch admission.
+
+    An existing claim is never retried, even if its old lease or reviewer
+    scope expired. The case-cycle consumer still independently verifies the
+    exact original binding and recovered or completed result.
+    """
+    pending=[]
+    for case in project["cases"]:
+        for trial in case["trials"]:
+            scope=trial["scope"]
+            row=coordinator.get(operation_id=scope["operation_id"])
+            if row is None:
+                pending.append((case,trial))
+                continue
+            request=row["request"]
+            require(row["kind"]=="native_solve" and request.get("scope")==scope
+                    and request.get("native_run_id")==trial["native_run_id"]
+                    and request.get("clock_path")==case["clock_path"]
+                    and request.get("ua_contract")=="UA-20261208",
+                    "original existing native claim binding differs")
+    return pending
+
+
 def _private(path,sid,roots,*,directory=False):
     p=protected(path,sid)
     require((p.is_dir() if directory else p.is_file())
@@ -444,14 +468,23 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
                 observer=observe_local,project_sha256=grant_sha)
         require_verified(authority,"ua_current_resource_observation",{"scope":scope,"observation":observation})
         return observation
-    initial_peer=_peer(trials[0][1]["scope"],registry,administrator_sid)
+    # Current launch admission applies to claim-free operations only.
+    # A prior operation's reviewer/peer expiry must not block readback.
+    pending=_pending_trials(project,c)
+    initial_peer=_peer((pending or trials)[0][1]["scope"],registry,administrator_sid)
     state_sid=initial_peer["os_identity"]
+    _validate(project,authority,c,_now_ns(),protected,state_sid)
+    pending_ids={t["scope"]["operation_id"] for _,t in pending}
     _private(c.path,state_sid,roots)
     _private(c.path.parent,state_sid,roots,directory=True)
     phases={}
     for case,trial in trials:
         scope=trial["scope"]; oid=scope["operation_id"]; op=ops[oid]
         require(isinstance(op,dict) and set(op)==OP_FIELDS,"exact operation composition required")
+        if oid not in pending_ids:
+            # Original evidence and binding are checked by execute_case_cycle,
+            # never reauthorize or reopen the old native write lane.
+            continue
         require(_peer(scope,registry,administrator_sid)==initial_peer,"one enrolled original A04 peer required")
         _validate_preparation(case,trial,op)
         for k in ("review_policy","review_trust"):
@@ -485,7 +518,6 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
         require_verified(authority,"ua_native_phase_enrollment",{"case":case,"trial":trial,
                          "preparation":op["preparation"],"review":review,"reference":op["phase_review"]})
         phases[oid]=review
-    _validate(project,authority,c,_now_ns(),protected,state_sid)
     # Composition config must remain byte-identical for new writes. Readback
     # and terminal cleanup are not dependent on a current submission grant.
     def verify(kind,payload):

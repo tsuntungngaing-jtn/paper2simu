@@ -368,9 +368,13 @@ class ProductionComposition(TestCase):
     def test_signed_appendable_project_grant_before_gateway_start(self):
         from server.ua_case_cycle import APPEND_SCHEMA, project_grant, project_sha256
         self.project["schema"]=APPEND_SCHEMA
+        # A single project can outlive a trial's short submission window.
+        self.project["expires_ns"]=self.scope["expires_ns"]+500*NS
+        registry=Path(self.config["a04_registry"])
+        registry.write_bytes(canonical([dict(self.policy["a04_peer"],expires_ns=self.project["expires_ns"])]))
         case=self.project["cases"][0]
         trial=case["trials"][0]
-        case["sealed"]=True
+        case["sealed"]=False
         case["candidate_scope"]=dict(native_scope={k:v for k,v in self.scope.items()
                 if k not in {"operation_id","expires_ns"}},
             capability_sha256=content_digest(self.cap),parameters={"T":{"unit":"K","range":[80,100]}})
@@ -421,12 +425,25 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.gateway_opened,[])
         case["candidate_scope"]["parameters"]["T"]["range"]=[80,100]
         install()
-        self.assertEqual(self.execute(launch=True)["status"],"APPROVED_CASES_COMPLETED")
+        self.assertEqual(self.execute(launch=True)["status"],"AWAITING_APPROVED_CANDIDATES")
         self.assertEqual(self.gateway_opened,["A05","A07"])
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
         self.assertIn("ua_project_grant_trust_enrollment",self.authority_checks)
         self.assertIn("ua_project_grant_live",self.authority_checks)
         self.assertGreater(self.authority_checks.count("ua_project_resource_scope"),1)
+        self.assertEqual(len(self.workers),1)
+        # The protected original result and original independent reviewer
+        # records remain valid historical evidence after the trial expires.
+        old_state=ClosedLoopController(self.cases).state("case")
+        self.now=self.scope["expires_ns"]+NS
+        case["sealed"]=True
+        install()
+        self.assertEqual(self.execute()["status"],"APPROVED_CASES_COMPLETED")
+        resumed=ClosedLoopController(self.cases).state("case")
+        self.assertEqual(resumed["native_candidate_bindings"],old_state["native_candidate_bindings"])
+        self.assertEqual(resumed["native_candidate_archive"],old_state["native_candidate_archive"])
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
+        self.assertEqual(self.started_calls,["A05","A07"])
         self.assertEqual(len(self.workers),1)
 
     def test_production_expired_review_renews_same_operation(self):
