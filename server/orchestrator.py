@@ -373,13 +373,23 @@ class ClosedLoopController:
                    'terminal':copy.deepcopy(result.get('terminal'))}
         if run_id in case['runs']:
             old = case['runs'][run_id]
-            if old.get('details') != details or old.get('exploration_candidate') != entry['candidate_id']:
+            expected_status = ('NOT_RUN' if result.get('status') == 'NEVER_STARTED_RECONCILED' else
+                               'COMPLETED' if result.get('status') == 'OBSERVATION_COMPLETE' else 'FAIL')
+            if (old.get('details') != details or old.get('exploration_candidate') != entry['candidate_id']
+                    or old.get('status') != expected_status):
                 raise ValueError('Conflicting original native summary')
             return old
         if (case['model_revision'],case['spec_revision'],case.get('active_exploration_candidate')) != (
                 entry['model_revision'],entry['spec_revision'],entry['candidate_id']):
             raise ValueError('Reconcile native result before selecting another revision')
-        status = ('COMPLETED' if result.get('status') == 'OBSERVATION_COMPLETE' else 'FAIL')
+        never_started = result.get('status') == 'NEVER_STARTED_RECONCILED'
+        if never_started and (summary_ref is not None or result.get('artifacts') != []
+                or result.get('saved') is not None
+                or result.get('case_clock', {}).get('verified_elapsed_ns') != 0
+                or result.get('terminal', {}).get('never_started') is not True):
+            raise ValueError('Never-started recovery cannot contain native results')
+        status = ('NOT_RUN' if never_started else
+                  'COMPLETED' if result.get('status') == 'OBSERVATION_COMPLETE' else 'FAIL')
         # One atomic store update includes the result and its counter. A
         # subsequent restart can evaluate/record the same retained run.
         rec = dict(status=status, verified=False, native_receipt_consumed=True, run_id=run_id,
@@ -388,7 +398,8 @@ class ClosedLoopController:
         case.pop('acceptance_result',None)
         case['runs'][run_id] = rec
         case['current_run_id'] = run_id
-        case['budgets']['solve_count'] += 1
+        if not never_started:
+            case['budgets']['solve_count'] += 1
         case['workflow_state'] = 'VALIDATION' if status == 'COMPLETED' else 'FAIL'
         self.store.save(case)
         return rec

@@ -88,6 +88,40 @@ def _validate(project, authority, coordinator, now, protect, sid):
     return root
 
 
+def _read_never_started(c,clock,trial,row,authority):
+    """Rejoin a settled original reserved-only recovery, not a solve result."""
+    s=trial["scope"]; oid=s["operation_id"]; run=trial["native_run_id"]
+    req=row["request"]; contract,phases=clock.attempt(oid)
+    release=row["proof"]
+    require(row["kind"]=="native_solve" and row["released"] and row["state"]=="reserved"
+            and req.get("scope")==s and req.get("native_run_id")==run
+            and req.get("clock_path")==str(clock.path) and req.get("ua_contract")==UA_CONTRACT
+            and isinstance(req.get("initial_native_review"),dict)
+            and set(phases or {})=={"reserve","never_started"}
+            and isinstance(release,dict) and set(release)=={"never_started","evidence"}
+            and release["never_started"] is True,"original never-started recovery binding required")
+    proof=release["evidence"]; reserve=phases["reserve"]; event=phases["never_started"]
+    require(reserve["claim_id"]==row["job_id"] and reserve["owner"]==row["owner"]
+            and reserve["grant_sha256"]==req["grant_sha256"]
+            and reserve["case_id"]==s["case_id"] and reserve["resource_id"]==c.resource_id
+            and reserve["provider"]==s["route"] and reserve["evidence_sha256"]==req["grant_sha256"]
+            and all(p["native_run_id"]==run for p in phases.values())
+            and isinstance(proof,dict) and proof.get("job_id")==row["job_id"]
+            and proof.get("native_run_id")==run and proof.get("never_started") is True
+            and proof.get("original_launcher_fenced") is True
+            and type(proof.get("active_processes")) is int and proof["active_processes"]==0
+            and digest(proof.get("evidence_sha256")) and event["evidence_sha256"]==proof["evidence_sha256"]
+            and not Path(trial["summary_path"]).exists(),"original recovery proof or output conflicts")
+    require_verified(authority,"native_solve_reserved_reconciliation",
+                     {"original_request":req,"job_id":row["job_id"],"proof":proof,
+                      "reserve":reserve,"never_started":event})
+    result=dict(operation=s,operation_id=oid,native_run_id=run,resource_id=c.resource_id,
+                job_id=row["job_id"],status="NEVER_STARTED_RECONCILED",artifacts=[],saved=None,
+                terminal=proof,case_clock=dict(contract_sha256=contract["contract_sha256"],
+                    verified_elapsed_ns=0,never_started_evidence_sha256=event["evidence_sha256"]))
+    return result
+
+
 def _read_result(c,clock,trial,candidate_id,authority,sid,protect):
     """Use only a released original claim, authenticated phase history and
     protected result bytes bound to terminal evidence. No callback result labels."""
@@ -262,19 +296,34 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
                         "original strict native execution bridge required")
                 bridge.authority=_live_project_authority(bridge.authority,authority,project,case,trial,now_ns)
                 execute_ua_enrolled(bridge,s,native_run_id=run,capability_receipt=trial["capability"],adapter=adapter)
-            result,ref,observations=_read_result(c,clock,trial,candidate_id,authority,state_sid,protect)
-            record=ctrl.consume_native_candidate(cid,oid,result,ref)
-            if archived is None:
-                comparison=ctrl.evaluate_acceptance(cid,run,record["model_revision"],record["spec_revision"],observations)
+            row=c.get(operation_id=oid)
+            if row["proof"].get("never_started") is True:
+                result=_read_never_started(c,clock,trial,row,authority)
+                record=ctrl.consume_native_candidate(cid,oid,result,None)
+                comparison=dict(status="NOT_RUN",criteria=[],run_id=run,
+                    model_revision=record["model_revision"],spec_revision=record["spec_revision"],
+                    numeric_comparison_status="NOT_RUN",final_scientific_pass=False,
+                    reason="ORIGINAL_NEVER_STARTED_RECONCILED")
                 ctrl.archive_native_candidate(cid,oid,comparison)
             else:
-                require(archived["run"]==record,"archived original run changed")
+                result,ref,observations=_read_result(c,clock,trial,candidate_id,authority,state_sid,protect)
+                record=ctrl.consume_native_candidate(cid,oid,result,ref)
+                if archived is None:
+                    comparison=ctrl.evaluate_acceptance(cid,run,record["model_revision"],record["spec_revision"],observations)
+                    ctrl.archive_native_candidate(cid,oid,comparison)
+                else:
+                    require(archived["binding"]==state["native_candidate_bindings"][oid]
+                            and archived["run"]==record,"archived original run changed")
         state=ctrl.state(cid)
+        archive=state.get("native_candidate_archive",{})
+        recovered=any(x["run"]["status"]=="NOT_RUN" for x in archive.values())
+        completed_native=any(x["run"]["status"]=="COMPLETED" for x in archive.values())
         final=dict(case_id=cid,project_sha256=content_digest(project),
-                   clock=clock.status(),candidate_archive=state.get("native_candidate_archive",{}),
+                   clock=clock.status(),candidate_archive=archive,
                    unrun_operations=unrun,
-                   status="BUDGET_EXHAUSTED" if unrun else "CANDIDATES_COMPLETED",
-                   scientific_status="CONDITIONAL" if state.get("native_candidate_archive") else "NOT_PASS",
+                   status="BUDGET_EXHAUSTED" if unrun else
+                          "CANDIDATES_SETTLED_WITH_RECOVERY" if recovered else "CANDIDATES_COMPLETED",
+                   scientific_status="CONDITIONAL" if completed_native else "NOT_PASS",
                    handoff=True)
         require(not final["clock"]["pending_operations"] and final["clock"]["overrun_ns"]==0
                 and not any(not job["released"] for job in c.inspect()),"original resource/clock not settled")
