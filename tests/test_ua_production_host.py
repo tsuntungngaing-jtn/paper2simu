@@ -65,6 +65,7 @@ class ProductionComposition(TestCase):
         self.deny_project=False;self.deny_role=None;self.missing_signer=None;self.force_stop=False
         self.deny_index=False
         self.commissioning_ref=None
+        self.live_exchange=None
         self.deny_live_project=False
         self.preparation_ns=20*NS
         self.live_resource_change=False
@@ -339,12 +340,19 @@ class ProductionComposition(TestCase):
                         append_project_sha256=kw.get("append_project_sha256"))
                     self.gateways[role]=g
                 return g
-            with patch("server.pc10_host_primitives.protected",lambda p,sid:Path(p)), \
-                 patch.object(integration,"open_isolated_gateway",side_effect=open_controlled) as opening:
+            from contextlib import ExitStack
+            with ExitStack() as stack:
+                stack.enter_context(patch("server.pc10_host_primitives.protected",lambda p,sid:Path(p)))
+                opening=stack.enter_context(patch.object(integration,"open_isolated_gateway",side_effect=open_controlled))
+                if self.live_exchange is not None:
+                    stack.enter_context(patch("server.a04_pipe_host.call_pipe",side_effect=self.live_exchange))
+                    stack.enter_context(patch("server.ua_live_authority.local_process_identity",
+                        return_value=self.identity))
                 result=integration.run_enrolled_ua_project(self.config_path,runtime=self.runtime,
-                    authority=self.authority,administrator_sid=self.admin,
+                    authority=None if self.live_exchange is not None else self.authority,
+                    administrator_sid=self.admin,
                     role_launches=None if without_launchers else launches,
-                    commissioning_ref=self.commissioning_ref)
+                    commissioning_ref=self.commissioning_ref,current_index_sha256=self.authority.index_sha256)
                 self.assertEqual(opening.call_count,expected_launches)
                 return result
 
@@ -570,6 +578,42 @@ class ProductionComposition(TestCase):
             source_sha256=self.config["source_sha256"],worker_python_sha256=self.config["worker_python_sha256"],
             expires_ns=self.project["expires_ns"],**{k:self.config[k] for k in
                 ("project_grant_trust","project_grant_receipt","resource_receipt","recovery_trust")})
+        # The same original commissioning authorizes the exact independently
+        # enrolled live decision service. No callback is passed to the host.
+        from server.ua_live_authority import PROTOCOL
+        import re
+        live_kinds=set()
+        root=Path(host.__file__).parent
+        # Enumerate only existing verification kinds in this controlled test
+        # fixture. Production enrollment is explicitly approved by the site.
+        for source in root.glob("*.py"):
+            live_kinds.update(re.findall(r'"((?:ua_|native_|round1[0123]_|index_delta_)[a-z0-9_]+)"',
+                                        source.read_text(encoding="utf-8")))
+        # Bound the fixture roster to actual used kinds below, including
+        # historical index approval. No wildcard in real enrollment.
+        live_kinds={k for k in live_kinds if len(k)<=128}
+        # The complete current source has more metadata labels than verifier
+        # kinds; enumerate fixture verification calls from the known contracts.
+        live_kinds={
+            "ua_production_host_configuration","ua_project_grant_live","ua_case_trial",
+            "ua_trial_inventory_append","ua_project_index_lineage","index_delta_approval",
+            "ua_production_role_launch","native_clock_initialize","native_clock_event",
+            "native_a04_endpoint_isolation","native_a04_write_grant",
+            "native_solve_route_enrollment","native_solve_adapter_instance",
+            "ua_native_phase_enrollment","ua_current_resource_observation",
+            "ua_native_review_context","ua_native_review_rounds","ua_native_role_signer_enrollment",
+            "ua_native_gateway_dispatch_bindings","ua_native_role_signer_binding",
+            "ua_native_independent_review_record","round12_worker_receipt",
+            "ua_native_observed_phase","ua_original_native_result",
+            "ua_native_recovery_trust_binding","native_solve_phase_observation",
+            "native_solve_terminal_proof","native_solve_held_release",
+            "ua_native_reopened_result","ua_native_worker_instance",
+            "ua_native_parameter_binding","ua_native_preparation","ua_native_terminal_observation",
+            "ua_project_cycle","ua_project_grant","ua_gateway_roster_resume_append",
+        }|{k for k in live_kinds if k.startswith(("native_solve_","ua_native_","ua_current_"))}
+        commissioning["live_authority"]=dict(pipe=r"\\.\pipe\Paper2Simu-A04-controlled-live",
+            server_identity=dict(sid="S-1-5-21-100-200-300-1009",pid=999,birth_ns=1),
+            principal=roles[0],allowed_kinds=sorted(live_kinds),timeout_seconds=2)
         c_review=sign(roles[0],subject=commissioning)
         c_approval=sign(roles[1],c_review,subject=commissioning)
         c_packet=dict(statement=commissioning,review=c_review,approval=c_approval)
@@ -603,6 +647,22 @@ class ProductionComposition(TestCase):
         self.assertTrue(fixed.verify("ua_original_resource_receipt",original_payload))
         self.deny_live_project=True
         self.assertFalse(fixed.verify("ua_project_grant_live",{}))
+        signed_calls=[]
+        def exchange(pipe,identity,request):
+            self.assertEqual(pipe,commissioning["live_authority"]["pipe"])
+            self.assertEqual(identity,commissioning["live_authority"]["server_identity"])
+            self.assertEqual(request["scope"]["project_sha256"],project_sha256(self.project))
+            self.assertEqual(request["scope"]["index_sha256"],self.authority.index_sha256)
+            signed_calls.append(request)
+            # The actual independent decision is controlled only inside
+            # this test transport. Production never owns this private key.
+            decision=self.verify(request["kind"],request["payload"])
+            at=time.time_ns()
+            s=dict(protocol=PROTOCOL,request_sha256=content_digest(request),
+                principal=roles[0],decision="ALLOW" if decision is True else "DENY",
+                issued_ns=at,expires_ns=at+1_000_000_000)
+            return dict(statement=s,signature=base64.b64encode(keys[roles[0]].sign(canonical(s))).decode())
+        self.live_exchange=exchange
         with self.assertRaisesRegex((ValueError,PermissionError),"trusted UA project verification rejected"):
             self.execute(launch=True)
         self.assertEqual(self.gateway_opened,[])
@@ -694,6 +754,9 @@ class ProductionComposition(TestCase):
         self.assertEqual(c_path.read_bytes(),original_commissioning)
         self.assertEqual(self.execute(launch=True)["status"],"APPROVED_CASES_COMPLETED")
         self.assertEqual(c_path.read_bytes(),original_commissioning)
+        self.assertIn("native_clock_event",{c["kind"] for c in signed_calls})
+        self.assertIn("ua_native_independent_review_record",{c["kind"] for c in signed_calls})
+        self.assertEqual(len({c["nonce"] for c in signed_calls}),len(signed_calls))
         resumed=ClosedLoopController(self.cases).state("case")
         self.assertEqual(resumed["native_candidate_bindings"]["op"],old_state["native_candidate_bindings"]["op"])
         self.assertEqual(resumed["native_candidate_archive"]["op"],old_state["native_candidate_archive"]["op"])

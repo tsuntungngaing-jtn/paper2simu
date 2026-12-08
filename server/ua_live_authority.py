@@ -8,6 +8,7 @@ credentials, new ledger, automatic replay, or executable path from request JSON.
 import base64
 import json
 import math
+import os
 import queue
 import secrets
 import socket
@@ -17,6 +18,7 @@ import time
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from .historical_evidence import canonical
+from .a04_windows_peer import local_process_identity
 from .native_first import digest
 from .pc10_host_primitives import protected,read_ref
 from .review_authority import ReviewAuthority,content_digest,require_permission as require
@@ -146,6 +148,10 @@ def open_live_authority(config,resource,administrator_sid,commissioning_ref,*,in
         config,resource,administrator_sid,commissioning_ref,protect=protect)
     enrollment=packet["statement"].get("live_authority")
     require(enrollment is not None,"original commissioning lacks live verifier enrollment")
+    validate_enrollment(enrollment,trust,administrator_sid)
+    caller=local_process_identity(os.getpid())
+    require(caller["sid"]!=enrollment["server_identity"]["sid"],
+            "live verifier must not share the actual writer identity")
     require(digest(index_sha256),"actual current evidence index digest required")
     original=packet
     def recheck():
