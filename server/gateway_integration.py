@@ -1,6 +1,6 @@
 """Trusted operator integration entrypoint for the App Server gateway.
 
-No automatic deployment, login, or production solver. An independent verifier
+No automatic deployment or login; approved strict UA COMSOL host composition is supported. An independent verifier
 must approve the actual executable, generated protocol schema, isolated profile,
 account/network/tool inventory, and private gateway store before launch.
 """
@@ -86,3 +86,73 @@ def gateway_authority(independent,gateway):
             return gateway.verify_receipt(payload) and independent.verify(kind,payload) is True
         return independent.verify(kind,payload) is True
     return ReviewAuthority(independent.plan_sha256,independent.index_sha256,verify)
+
+
+def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,role_launches):
+    """Trusted integration entry: open the actual isolated role gateways and run
+    the existing UA production composition.
+
+    role_launches contains host-owned approved enrollment objects, launcher and
+    process observers, not caller JSON, arbitrary executable arguments, or
+    model-controlled callbacks. All existing isolation checks remain mandatory.
+    An absent real ReviewAuthority or external launcher is not a bootstrap grant.
+    """
+    from contextlib import ExitStack
+    from .pc10_host_primitives import protected
+    from .ua_production_host import run_ua_project, SCHEMA, CONFIG_FIELDS
+    from .review_authority import require_permission as require
+    from .autonomous_a04_review import KINDS
+    from . import shared_guard
+
+    require(isinstance(authority,ReviewAuthority) and runtime.require_a04_gate is True
+            and runtime.tool_role=="operator","existing strict enrolled host required")
+    path=protected(config_path,administrator_sid)
+    protected(path.parent,administrator_sid)
+    config=json.loads(path.read_bytes())
+    require(isinstance(config,dict) and set(config)==CONFIG_FIELDS and config["schema"]==SCHEMA,
+            "exact approved host composition configuration required")
+    require_verified(authority,"ua_production_host_configuration",config)
+    require_verified(authority,"ua_project_cycle",config["project"])
+    c=shared_guard.coordinator(runtime,required=True)
+    require(config["project"]["resource_id"]==c.resource_id
+            and not any(path.is_relative_to(root) for root in c.roots()),
+            "original resource/private host configuration required")
+    require(isinstance(role_launches,dict) and set(role_launches)==set(KINDS),
+            "two actual independently enrolled role launches required")
+    required={"config","enrollment","roster","authority","environment","receipt_key",
+              "isolated_launcher","observe_process"}
+    optional={"evidence_root","evidence_index","isolation_approval_id","independent_isolation_review"}
+    seen=set()
+    for role,launch in role_launches.items():
+        require(isinstance(launch,dict) and required<=set(launch)<=required|optional,
+                "exact existing gateway launch configuration required")
+        e=launch["enrollment"]
+        g=launch["config"]
+        a=launch["authority"]
+        require(isinstance(a,ReviewAuthority) and a.plan_sha256==authority.plan_sha256
+                and e.get("roles")==[role] and e.get("native_writes") is False
+                and e.get("provider_acl")=="READ_ONLY_ENFORCED"
+                and g.get("production_access") is False,
+                "independent role-specific non-native-write enrollment required")
+        for kind,value in (("host",e.get("host_id")),("provider",e.get("provider_instance")),
+                           ("profile",g.get("profile")),("workspace",g.get("workspace")),
+                           ("store",g.get("gateway_db"))):
+            require(isinstance(value,str) and value.strip(),"actual role identity/path required")
+            key=(kind,value)
+            require(key not in seen,"role gateways must not share enrollment or private state")
+            seen.add(key)
+        require_verified(authority,"ua_production_role_launch",
+                         {"role":role,"project_sha256":content_digest(config["project"]),
+                          "configuration":g,"enrollment":e,"roster":launch["roster"]})
+    with ExitStack() as stack:
+        gateways={}
+        for role in KINDS:
+            launch=dict(role_launches[role])
+            cfg=launch.pop("config")
+            gateway=open_isolated_gateway(cfg,**launch)
+            stack.callback(gateway.client.close)
+            gateways[role]=gateway
+        # Closing a provider connection is not a claim that its original
+        # turn is terminal; the durable original receipts remain authoritative.
+        return run_ua_project(path,runtime=runtime,authority=authority,
+                              administrator_sid=administrator_sid,gateways=gateways)

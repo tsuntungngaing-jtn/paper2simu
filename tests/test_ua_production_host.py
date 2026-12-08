@@ -173,6 +173,7 @@ class ProductionComposition(TestCase):
         outer=self
         class ControlledProvider:
             done=False
+            def close(self): pass
             def start_thread(self,cwd):
                 outer.started_calls.append(role)
                 return "thread-"+role
@@ -202,7 +203,7 @@ class ProductionComposition(TestCase):
                             outputs=[{"text":json.dumps(self.decision)}] if self.done else [])
         return ControlledProvider()
 
-    def execute(self):
+    def execute(self,*,launch=False):
         outer=self
         class Job:
             pid=101;created_at=1
@@ -254,11 +255,29 @@ class ProductionComposition(TestCase):
         # Test boundaries only: real production API has no injectable worker,
         # clock, OS observer or ACL bypass supplied from configuration.
         with patch.object(host,"protected",lambda p,sid:Path(p)),              patch.object(host,"local_process_identity",lambda pid:self.identity),              patch.object(host,"_now_ns",lambda:self.now),              patch.object(host,"OwnedComsolWorker",Worker),              patch("server.native_owned_controller.time.time_ns",lambda:self.now):
-            return host.run_ua_project(self.config_path,runtime=self.runtime,
-                authority=self.authority,administrator_sid=self.admin,gateways=self.gateways)
+            if not launch:
+                return host.run_ua_project(self.config_path,runtime=self.runtime,
+                    authority=self.authority,administrator_sid=self.admin,gateways=self.gateways)
+            from server import gateway_integration as integration
+            from contextlib import ExitStack
+            launches={}
+            for role,g in self.gateways.items():
+                launches[role]=dict(config=dict(profile=str(self.root/("profile-"+role)),
+                    workspace=str(g.cwd),gateway_db=str(g.db),production_access=False),
+                    enrollment=g.enrollment,roster=g.roster,authority=self.authority,
+                    environment={},receipt_key=g.key,isolated_launcher=lambda *args:None,
+                    observe_process=lambda *args:None)
+            # The external App Server launcher is controlled, not the
+            # production entry or any downstream native/review composition.
+            with patch.object(integration,"open_isolated_gateway",
+                              side_effect=lambda cfg,**kw:self.gateways[kw["enrollment"]["roles"][0]]) as opening:
+                result=integration.run_enrolled_ua_project(self.config_path,runtime=self.runtime,
+                    authority=self.authority,administrator_sid=self.admin,role_launches=launches)
+                self.assertEqual(opening.call_count,2)
+                return result
 
     def test_production_composition_wait_sign_solve_reopen_resume(self):
-        result=self.execute()
+        result=self.execute(launch=True)
         self.assertEqual(result["status"],"APPROVED_CASES_COMPLETED")
         self.assertEqual(self.started_calls,["A05","A07"])
         self.assertEqual(self.waits,["A05","A07"])
