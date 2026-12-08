@@ -209,6 +209,11 @@ def current_records(policy, roots, operation_id, *, observer=observe_local, idle
         eligible = {"failed", "queued", "running", "recovery_pending"} if standing else {"failed"}
         require(row.get("status") in eligible and row.get("job_id") == path.stem
                 and not row.get("coordination_job_id"), "only eligible uncoordinated history may be recovered")
+        if standing:
+            # No automatic resource decision may erase a historical
+            # submission from the immutable cumulative count.
+            require(row["job_id"] in policy.data["counted_job_ids"],
+                    "original historical submission not bound to cumulative budget")
         origin = read_ref(item["origin"], policy.sid)
         require(set(origin) == {"job_id", "operation_id", "model_name", "study_name",
                                 "submitted_at", "case_id", "host_id", "resource_id",
