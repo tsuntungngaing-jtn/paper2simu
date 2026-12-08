@@ -628,6 +628,10 @@ def _registered_task(policy_sha256,expected_execution_host):
 
 
 def _registered_task_error(exc):
+    # Do not collapse an ordinary local policy/ACL rejection into an
+    # unconfirmed remote scheduler request. Only a COM HRESULT is mapped.
+    if not isinstance(getattr(exc,"hresult",None),int):
+        raise exc
     code=exc.hresult & 0xffffffff
     if code==0x80070005:
         raise PermissionError("fixed action access denied by Task Scheduler") from exc
