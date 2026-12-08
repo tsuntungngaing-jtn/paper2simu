@@ -100,7 +100,7 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     from contextlib import ExitStack
     import time
     from .pc10_host_primitives import protected
-    from .ua_production_host import run_ua_project, SCHEMA, CONFIG_FIELDS, _peer
+    from .ua_production_host import run_ua_project, validate_host_configuration, signed_project_authority, _peer
     from .ua_case_cycle import _validate, project_authorized, project_sha256
     from .review_authority import require_permission as require
     from .autonomous_a04_review import KINDS
@@ -112,11 +112,12 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     protected(path.parent,administrator_sid)
     raw=path.read_bytes()
     config=json.loads(raw)
-    require(isinstance(config,dict) and set(config)==CONFIG_FIELDS and config["schema"]==SCHEMA,
-            "exact approved host composition configuration required")
+    validate_host_configuration(config)
     require_verified(authority,"ua_production_host_configuration",config)
-    require(project_authorized(authority,config["project"]),"trusted UA project verification rejected")
     c=shared_guard.coordinator(runtime,required=True)
+    # Verify the real signed v2 grant before opening provider services.
+    project_authority=signed_project_authority(config,authority,administrator_sid,c.roots(),protect=protected)
+    require(project_authorized(project_authority,config["project"]),"trusted UA project verification rejected")
     require(config["project"]["resource_id"]==c.resource_id
             and config["project"]["plan_sha256"]==authority.plan_sha256
             and type(config["project"]["expires_ns"]) is int
@@ -130,7 +131,7 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
             and isinstance(cases[0]["trials"][0].get("scope"),dict),
             "original project trial inventory required")
     peer=_peer(cases[0]["trials"][0]["scope"],config["a04_registry"],administrator_sid)
-    _validate(config["project"],authority,c,time.time_ns(),protected,peer["os_identity"])
+    _validate(config["project"],project_authority,c,time.time_ns(),protected,peer["os_identity"])
     require(isinstance(role_launches,dict) and set(role_launches)==set(KINDS),
             "two actual independently enrolled role launches required")
     required={"config","enrollment","roster","authority","environment","receipt_key",

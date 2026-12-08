@@ -356,6 +356,61 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.gateway_opened,[])
         self.assertEqual(self.c.inspect(),[])
 
+    def test_signed_appendable_project_grant_before_gateway_start(self):
+        from server.ua_case_cycle import APPEND_SCHEMA, project_grant, project_sha256
+        self.project["schema"]=APPEND_SCHEMA
+        case=self.project["cases"][0]
+        trial=case["trials"][0]
+        case["sealed"]=True
+        case["candidate_scope"]=dict(native_scope={k:v for k,v in self.scope.items()
+                if k not in {"operation_id","expires_ns"}},
+            capability_sha256=content_digest(self.cap),parameters={"T":{"unit":"K","range":[80,100]}})
+        self.config["schema"]=host.APPEND_HOST_SCHEMA
+        roles=("independent_reviewer","resource_admin")
+        keys={r:Ed25519PrivateKey.generate() for r in roles}
+        trust=self.write("project-trust.json",dict(host_id=socket.gethostname().casefold(),
+            resource_id="resource",principals={r:dict(role=r,public_key=base64.b64encode(
+                k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode()) for r,k in keys.items()}))
+        trust_ref=dict(path=str(trust),sha256=sha_file(trust))
+        statement=dict(purpose="UA_PROJECT_GRANT",host_id=socket.gethostname().casefold(),
+            resource_id="resource",administrator_sid=self.admin,plan_sha256=H,index_sha256=H,
+            project_sha256=project_sha256(self.project),project=project_grant(self.project),
+            trust_sha256=trust_ref["sha256"])
+        def sign(role,review=None):
+            at=time.time()-.1
+            body=dict(protocol="paper2simu-reconciliation-v1",role=role,statement=statement,
+                      principal=role,signed_at=at)
+            if review is not None: body["review"]=review
+            return dict(principal=role,signed_at=at,signature=base64.b64encode(keys[role].sign(canonical(body))).decode())
+        review=sign(roles[0]);approval=sign(roles[1],review)
+        packet=dict(statement=statement,review=review,approval=approval)
+        self.config["project_grant_trust"]=trust_ref
+        receipt=self.write("project-grant.json",dict(packet,approval=dict(approval,signature=review["signature"])))
+        def install():
+            self.config["project_grant_receipt"]=dict(path=str(receipt),sha256=sha_file(receipt))
+            self.config_path.write_bytes(canonical(self.config))
+        install()
+        with self.assertRaisesRegex(PermissionError,"signatures rejected"):
+            self.execute(launch=True)
+        self.assertEqual(self.gateway_opened,[])
+        self.assertEqual(self.c.inspect(),[])
+        receipt.write_bytes(canonical(packet));install()
+        # A grant cannot be enlarged even when the controlled generic host
+        # verifier would have accepted the altered JSON.
+        case["candidate_scope"]["parameters"]["T"]["range"]=[0,100]
+        install()
+        with self.assertRaisesRegex(PermissionError,"stable project grant differs"):
+            self.execute(launch=True)
+        self.assertEqual(self.gateway_opened,[])
+        case["candidate_scope"]["parameters"]["T"]["range"]=[80,100]
+        install()
+        self.assertEqual(self.execute(launch=True)["status"],"APPROVED_CASES_COMPLETED")
+        self.assertEqual(self.gateway_opened,["A05","A07"])
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
+        self.assertIn("ua_project_grant_trust_enrollment",self.authority_checks)
+        self.assertIn("ua_project_grant_live",self.authority_checks)
+        self.assertEqual(len(self.workers),1)
+
     def test_production_expired_review_renews_same_operation(self):
         self.preparation_ns=360*NS
         result=self.execute()

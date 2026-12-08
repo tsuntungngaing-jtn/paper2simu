@@ -25,14 +25,90 @@ from .pc10_host_primitives import canonical, protected, sha_file, source_digest,
 from .pc10_native_entry import RunAudit
 from .pc10_native_policy import durable
 from .review_authority import ReviewAuthority, content_digest, require_verified, require_permission as require
-from .ua_case_cycle import execute_case_cycle, _validate
+from .ua_case_cycle import execute_case_cycle, _validate, APPEND_SCHEMA, project_grant, project_sha256
 from .ua_native_review import GatewaySignerDispatch, ProtectedNativeReviewHost, gateway_native_review_authority
 
 SCHEMA="ua-production-host/1"
+APPEND_HOST_SCHEMA="ua-production-host/2"
 CONFIG_FIELDS={"schema","project","worker_python","worker_python_sha256","source_sha256",
                "a04_registry","operations","resource_receipt","recovery_trust"}
 OP_FIELDS={"preparation","parameter_bindings","phase_review","review_policy","review_trust",
            "review_audits","review_bindings","audit_root","clock_evidence_root"}
+
+
+def validate_host_configuration(config):
+    require(isinstance(config,dict) and isinstance(config.get("project"),dict),
+            "exact approved host composition configuration required")
+    append=config["project"].get("schema")==APPEND_SCHEMA
+    require(config.get("schema")== (APPEND_HOST_SCHEMA if append else SCHEMA)
+            and set(config)==(CONFIG_FIELDS|{"project_grant_receipt","project_grant_trust"} if append else CONFIG_FIELDS),
+            "exact versioned host composition configuration required")
+
+
+def signed_project_authority(config,authority,administrator_sid,roots,*,now_ns=None,protect=None):
+    """Verify actual signed stable project grant using separately enrolled trust.
+
+    Reuses existing independent reviewer/resource-admin signature protocol with
+    a distinct UA_PROJECT_GRANT purpose. No issuance and no use of recovery
+    trust without independently verified new-work enrollment. Other actual
+    native/role/resource/clock checks remain delegated unchanged.
+    """
+    from cryptography.exceptions import InvalidSignature
+    from .historical_evidence import _signer
+    validate_host_configuration(config)
+    if config["schema"]==SCHEMA:
+        return authority
+    now_ns=_now_ns if now_ns is None else now_ns
+    protect=protected if protect is None else protect
+    grant=project_grant(config["project"])
+    trust_ref=config["project_grant_trust"]; receipt_ref=config["project_grant_receipt"]
+    trust=read_ref(trust_ref,administrator_sid,protect=protect)
+    packet=read_ref(receipt_ref,administrator_sid,protect=protect)
+    for ref in (trust_ref,receipt_ref):
+        p=protect(ref["path"],administrator_sid)
+        protect(p.parent,administrator_sid)
+        require(not any(p.is_relative_to(root) for root in roots),
+                "project authorization must be outside native writable roots")
+    require(isinstance(trust,dict) and set(trust)=={"host_id","resource_id","principals"}
+            and trust["host_id"]==socket.gethostname().casefold()
+            and trust["resource_id"]==grant["resource_id"]
+            and isinstance(packet,dict) and set(packet)=={"statement","review","approval"},
+            "actual scoped project signature trust/packet required")
+    statement=packet["statement"]
+    expected=dict(purpose="UA_PROJECT_GRANT",host_id=trust["host_id"],
+                  resource_id=grant["resource_id"],administrator_sid=administrator_sid,
+                  plan_sha256=authority.plan_sha256,index_sha256=authority.index_sha256,
+                  project_sha256=project_sha256(config["project"]),project=grant,
+                  trust_sha256=trust_ref["sha256"])
+    require(statement==expected and grant["plan_sha256"]==authority.plan_sha256,
+            "signed stable project grant differs")
+    try:
+        reviewer=_signer(packet["review"],"independent_reviewer",trust,statement)
+        approver=_signer(packet["approval"],"resource_admin",trust,statement,packet["review"])
+    except (KeyError,TypeError,ValueError,InvalidSignature) as exc:
+        raise PermissionError("actual independent project grant signatures rejected") from exc
+    require(reviewer!=approver and packet["review"]["principal"]!=packet["approval"]["principal"]
+            and packet["review"]["signed_at"]<=packet["approval"]["signed_at"],
+            "independent project grant signers/chronology required")
+    enrollment=dict(project_sha256=expected["project_sha256"],reference=trust_ref,
+                    trust=trust,purpose="UA_PROJECT_GRANT",resource_receipt=config["resource_receipt"])
+    require_verified(authority,"ua_project_grant_trust_enrollment",enrollment)
+    def verify(kind,payload):
+        if kind!="ua_project_grant":
+            return authority.verify(kind,payload) is True
+        if payload!=grant or now_ns()>=grant["expires_ns"]:
+            return False
+        try:
+            if (read_ref(trust_ref,administrator_sid,protect=protect)!=trust
+                    or read_ref(receipt_ref,administrator_sid,protect=protect)!=packet):
+                return False
+            return (authority.verify("ua_project_grant_trust_enrollment",enrollment) is True
+                    and authority.verify("ua_project_grant_live",{
+                        "project_sha256":expected["project_sha256"],"receipt":receipt_ref,
+                        "trust":trust_ref}) is True)
+        except (OSError,ValueError,TypeError,KeyError):
+            return False
+    return ReviewAuthority(authority.plan_sha256,authority.index_sha256,verify)
 
 
 def _now_ns():
@@ -283,13 +359,13 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
     protected(config_path.parent,administrator_sid)
     raw=config_path.read_bytes()
     config=json.loads(raw)
-    require(isinstance(config,dict) and set(config)==CONFIG_FIELDS and config["schema"]==SCHEMA,
-            "exact approved host composition configuration required")
+    validate_host_configuration(config)
     require_verified(authority,"ua_production_host_configuration",config)
     project=config["project"]; ops=config["operations"]
     c=shared_guard.coordinator(runtime,required=True)
     roots=c.roots()
     require(not any(config_path.is_relative_to(p) for p in roots),"private host configuration required")
+    authority=signed_project_authority(config,authority,administrator_sid,roots)
     python=canonical(config["worker_python"])
     require(sha_file(python)==config["worker_python_sha256"]
             and source_digest()==config["source_sha256"],"approved Worker deployment differs")
