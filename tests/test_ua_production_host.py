@@ -404,6 +404,14 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.gateway_opened,[])
         self.assertEqual(self.c.inspect(),[])
         receipt.write_bytes(canonical(packet));install()
+        # /2 resource disposition is separately issued for the stable grant.
+        # It is not derived by editing an old /1 operation list at runtime.
+        resource=json.loads(self.resource.read_bytes())
+        controls=resource["current_admission"]
+        del controls["operation_ids"]
+        controls.update(schema="current-resource-admission/2",project_sha256=project_sha256(self.project))
+        self.resource.write_bytes(canonical(resource))
+        self.config["resource_receipt"]=dict(path=str(self.resource),sha256=sha_file(self.resource))
         # A grant cannot be enlarged even when the controlled generic host
         # verifier would have accepted the altered JSON.
         case["candidate_scope"]["parameters"]["T"]["range"]=[0,100]
@@ -418,6 +426,7 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
         self.assertIn("ua_project_grant_trust_enrollment",self.authority_checks)
         self.assertIn("ua_project_grant_live",self.authority_checks)
+        self.assertGreater(self.authority_checks.count("ua_project_resource_scope"),1)
         self.assertEqual(len(self.workers),1)
 
     def test_production_expired_review_renews_same_operation(self):

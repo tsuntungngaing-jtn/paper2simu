@@ -25,7 +25,7 @@ from .pc10_host_primitives import canonical, protected, sha_file, source_digest,
 from .pc10_native_entry import RunAudit
 from .pc10_native_policy import durable
 from .review_authority import ReviewAuthority, content_digest, require_verified, require_permission as require
-from .ua_case_cycle import execute_case_cycle, _validate, APPEND_SCHEMA, project_grant, project_sha256
+from .ua_case_cycle import execute_case_cycle, _validate, APPEND_SCHEMA, project_grant, project_sha256, project_authorized, trial_approval
 from .ua_native_review import GatewaySignerDispatch, ProtectedNativeReviewHost, gateway_native_review_authority
 
 SCHEMA="ua-production-host/1"
@@ -400,6 +400,17 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
             and isinstance(resource.get("current_admission"),dict),
             "actual original exclusive resource and current control receipt required")
     require_verified(authority,"ua_original_resource_receipt",{"reference":resource_ref,"receipt":resource})
+    project_scope=resource["current_admission"].get("schema")=="current-resource-admission/2"
+    grant_sha=project_sha256(project) if project_scope else None
+    trial_map={t["scope"]["operation_id"]:(case,t) for case,t in trials}
+    if project_scope:
+        require(project["schema"]==APPEND_SCHEMA and resource["current_admission"].get("project_sha256")==grant_sha
+                and resource["current_admission"].get("records")==[],
+                "actual resource disposition must bind signed stable project, not legacy exceptions")
+        require(project_authorized(authority,project),"original project authorization revoked")
+        require_verified(authority,"ua_project_resource_scope",{
+            "project_sha256":grant_sha,"project":project_grant(project),
+            "reference":resource_ref,"receipt":resource})
     recovery_ref=config["recovery_trust"]
     recovery_path=_private(recovery_ref["path"],administrator_sid,roots)
     recovery_trust=read_ref(recovery_ref,administrator_sid,protect=protected)
@@ -418,10 +429,19 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
             require(sha_file(_private(item["path"],administrator_sid,roots))==item["sha256"],
                     "original resource evidence changed")
         require_verified(authority,"ua_original_resource_receipt",{"reference":resource_ref,"receipt":resource})
+        if project_scope:
+            pair=trial_map.get(scope["operation_id"])
+            require(pair is not None and pair[1]["scope"]==scope
+                    and _now_ns()<scope["expires_ns"] and project_authorized(authority,project),
+                    "actual approved derived operation and live project required")
+            require_verified(authority,"ua_project_resource_scope",{
+                "project_sha256":grant_sha,"project":project_grant(project),
+                "reference":resource_ref,"receipt":resource})
+            require_verified(authority,"ua_case_trial",trial_approval(project,*pair))
         _scope,_boot,observation=observe_exclusive_scope(resource["current_admission"],
                 resource_id=c.resource_id,host=resource["host"],roots=resource["roots"],
                 operation_ids=ops,operation_id=scope["operation_id"],sid=administrator_sid,idle=idle,
-                observer=observe_local)
+                observer=observe_local,project_sha256=grant_sha)
         require_verified(authority,"ua_current_resource_observation",{"scope":scope,"observation":observation})
         return observation
     initial_peer=_peer(trials[0][1]["scope"],registry,administrator_sid)
