@@ -235,7 +235,7 @@ def validate_policy(p):
             and len({o["preparation"]["progress_path"] for o in ops}) == len(ops),
             "fresh distinct result and progress paths required")
     if "research" in p:
-        from .pc10_research import planned_trials
+        from .pc10_research_plan import planned_trials
         require(isinstance(p["research"],dict), "explicit research scope required")
         trials = planned_trials(p)
         generated = [x["operation"] for x in trials]
