@@ -137,7 +137,7 @@ class HostGateway:
             if cur.rowcount!=1:
                 raise ValueError("original identity already bound")
 
-    def invoke_readonly(self,binding):
+    def invoke_readonly(self,binding,*,wait=False):
         k,task=self._admit(binding)
         with self._db() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -168,7 +168,7 @@ class HostGateway:
             c.execute("UPDATE start_intents SET accepted=? WHERE k=?",(canonical(accepted),k))
         # No wait under the transport lock. Other independent threads may be
         # admitted while this one is running; poll the original only.
-        return self.lookup_original(binding)
+        return self.lookup_original(binding,wait=wait)
 
     def dispatch_or_lookup(self,binding):
         """Use the immutable roster and original durable call identity.
@@ -178,8 +178,13 @@ class HostGateway:
         """
         key,_=self._admit(binding,lookup=True)
         if self._row(key) is not None:
-            return self.lookup_original(binding)
-        return self.invoke_readonly(binding)
+            return self.lookup_original(binding,wait=True)
+        return self.invoke_readonly(binding,wait=True)
+
+    def approved_prompt(self,binding):
+        """Read original immutable roster input without starting a turn."""
+        _key,task=self._admit(binding,lookup=True)
+        return task["prompt"]
 
     def recover_thread_only(self,binding):
         """Only a separately verified unique readback can bind an unknown turn."""
@@ -219,7 +224,7 @@ class HostGateway:
         return {"status":"ORIGINAL_TURN_BOUND","thread_id":row[2],"turn_id":turn,"native_execution_authorized":False}
 
 
-    def lookup_original(self,binding):
+    def lookup_original(self,binding,*,wait=False):
         k,task=self._admit(binding,lookup=True)
         row=self._row(k)
         if not row or row[0]!=canonical(binding) or not row[2]:
@@ -230,6 +235,13 @@ class HostGateway:
         if row[4] is not None:
             return row[4]
         observed=self.client.read_turn(row[2],row[3])
+        if (wait and observed.get("thread_id")==row[2] and observed.get("turn_id")==row[3]
+                and observed.get("status")=="inProgress"):
+            waiter=getattr(self.client,"wait_terminal",None)
+            if not callable(waiter):
+                raise ValueError("original provider wait unavailable")
+            waiter(row[2],row[3])
+            observed=self.client.read_turn(row[2],row[3])
         if observed.get("thread_id")!=row[2] or observed.get("turn_id")!=row[3] or observed.get("status") not in TERMINAL:
             raise ValueError("original turn not terminal")
         if observed.get("input_sha256")!=hashlib.sha256(task["prompt"].encode()).hexdigest():

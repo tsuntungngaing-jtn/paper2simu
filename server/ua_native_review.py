@@ -219,6 +219,10 @@ def _gateway_decisions(independent, gateways, bindings, scope, *, dispatch=False
               and binding.get("plan_sha256")==scope["plan_sha256"]
               and binding.get("operation_id")==scope["operation_id"],
               "gateway dispatch does not bind original independent operation")
+        if dispatch:
+            prompt=gateway.approved_prompt(binding)
+            check(exact_scope in prompt and "a04_submit_independent_review" in prompt,
+                  "approved reviewer prompt must bind scope and actual role signer tool")
         raw=(gateway.dispatch_or_lookup(binding) if dispatch else gateway.lookup_original(binding))
         receipt=json.loads(raw)
         check(gateway.verify_receipt(receipt)
@@ -295,7 +299,8 @@ class GatewaySignerDispatch:
                 path=self.protect(path,policy["service_sids"][role])
                 raw=path.read_bytes()
                 audit=json.loads(raw)
-                if audit.get("request",{}).get("scope")!=scope:
+                request=audit.get("request")
+                if not isinstance(request,dict) or request.get("scope")!=scope:
                     continue
                 response=audit.get("response",{})
                 # Any retained non-ALLOW for this scope is conservative hold.

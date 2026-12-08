@@ -145,8 +145,10 @@ class _OwnedWorkerAdapter:
         require(sha_file(canonical(p["model_path"]))==self.scope["model_sha256"],"original input changed")
         require(all(not os.path.lexists(p[k]) for k in ("result_path","progress_path")),
                 "original fresh native outputs required")
+        me=self.peer()
+        host=dict(sid=me["os_identity"],pid=me["process_id"],birth_ns=me["process_created_ns"])
         self.audit=RunAudit(Path(self.op["audit_root"]),self.scope["operation_id"],
-                            self.peer(),content_digest(self.op))
+                            host,sha_file(self.op["review_policy"]))
         self.record("reservation",self.bridge._row)
         self.worker=OwnedComsolWorker(python=self.python,scope=self.scope,row=self.bridge._row,
                         run_id=self.run,preparation=p,recheck=self.recheck)
@@ -217,9 +219,14 @@ class _OwnedWorkerAdapter:
         contract,_=self.clock.attempt(self.scope["operation_id"])
         payload=dict(contract_sha256=contract["contract_sha256"],phase=phase,event=event)
         root=protected(self.op["clock_evidence_root"],self.state_sid)
+        if phase=="reserve":
+            peer=self.peer()
+            host=dict(sid=peer["os_identity"],pid=peer["process_id"],birth_ns=peer["process_created_ns"])
+        else:
+            host=self.audit.host
         durable(root/("clock-"+content_digest(payload)+".json"),
                 dict(kind="native_clock_event",payload=payload,observation=observation,
-                     host=self.peer() if phase=="reserve" else self.audit.host,recorded_ns=_now_ns()))
+                     host=host,recorded_ns=_now_ns()))
 
     def owned_stop(self,job_id,run):
         require(job_id==self.bridge._row["job_id"] and run==self.run,"owned original run required")
@@ -314,8 +321,19 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
         review=read_ref(op["phase_review"],administrator_sid,protect=protected)
         require(review.get("decision")=="ORIGINAL_CONTRACT_PHASE_VERIFIED"
                 and review.get("method")=="COMSOL_RUNALL_CALL"
-                and review.get("production_model_sha256")==scope["model_sha256"],
+                and review.get("production_mph_sha256")==scope["model_sha256"]
+                and review.get("contract_sha256")==case["clock_contract_sha256"]
+                and review.get("source_sha256")==config["source_sha256"]
+                and review.get("worker_python_sha256")==config["worker_python_sha256"]
+                and isinstance(review.get("fixture_digests"),list) and len(review["fixture_digests"])==2
+                and all(isinstance(x,str) and len(x)==64 for x in review["fixture_digests"])
+                and review.get("vendor_build") and review.get("production_solver_tag")
+                and review.get("reviewer") and isinstance(review.get("phase_observations"),list)
+                and review["phase_observations"],
                 "actual independently approved original phase classification required")
+        for item in review["phase_observations"]:
+            require(sha_file(_private(item["path"],administrator_sid,roots))==item["sha256"],
+                    "actual original phase evidence changed")
         require_verified(authority,"ua_native_phase_enrollment",{"case":case,"trial":trial,
                          "preparation":op["preparation"],"review":review,"reference":op["phase_review"]})
         phases[oid]=review
@@ -336,10 +354,10 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
         bindings=lambda s:op["review_bindings"]
         dispatch=GatewaySignerDispatch(authority=base,gateways=gateways,bindings_for_scope=bindings,
                     policy_path=op["review_policy"],administrator_sid=administrator_sid,
-                    audit_roots=op["review_audits"],now_ns=_now_ns)
+                    audit_roots=op["review_audits"],now_ns=_now_ns,protect=protected)
         review_host=ProtectedNativeReviewHost(base_authority=gateway_native_review_authority(base,gateways,bindings),
                     administrator_sid=administrator_sid,policy_path=op["review_policy"],trust_path=op["review_trust"],
-                    audit_roots=op["review_audits"],dispatch_reviews=dispatch,now_ns=_now_ns)
+                    audit_roots=op["review_audits"],dispatch_reviews=dispatch,now_ns=_now_ns,protect=protected)
         adapter=_OwnedWorkerAdapter(case=case,trial=trial,op=op,clock=clock,python=python,
                     source_sha=config["source_sha256"],authority=base,peer=observe,
                     state_sid=state_sid,phase_review=phases[oid])
@@ -350,4 +368,4 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
         adapter.bridge=bridge
         return bridge,adapter
     return execute_case_cycle(project,runtime=runtime,authority=base,administrator_sid=administrator_sid,
-                              state_sid=state_sid,bridge_factory=factory,now_ns=_now_ns)
+                              state_sid=state_sid,bridge_factory=factory,now_ns=_now_ns,protect=protected)
