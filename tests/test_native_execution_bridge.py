@@ -378,11 +378,15 @@ class NativeBridgeTests(unittest.TestCase):
         summaries=self.root/"ua-summaries"
         summaries.mkdir()
         cases=[]
-        for i,case_id in enumerate(("paper-a","paper-b")):
+        for i,case_id in enumerate(("paper-a","paper-exhausted","paper-b")):
             path=self.root/(case_id+".sqlite3")
             clock=PersistentNativeClock(path,self.authority,now_ns=lambda:self.now)
             contract=dict(self.contract,case_id=case_id,budget_seconds=14400,
                           contract_sha256=str(i+1)*64)
+            if case_id=="paper-exhausted":
+                contract["history"]=[dict(case_id=case_id,operation_id="historical-operation",
+                    native_run_id="historical-run",interval_id="1",start_ns=0,end_ns=14400*NS,
+                    start_evidence_sha256=H,end_evidence_sha256=H)]
             clock.initialize(contract)
             spec=dict(ua_contract="UA-20261208",interaction_mode="AI_ONLY",
                 execution_profile="STRICT_MULTI_AGENT",review_requirement="INDEPENDENT_REQUIRED",
@@ -496,21 +500,28 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertEqual(handoffs,[])
         self.assertEqual(ClosedLoopController(controller_root).state("paper-a")["budgets"]["solve_count"],1)
         result=execute()
-        self.assertEqual(result["completed"],["paper-a","paper-b"])
+        self.assertEqual(result["completed"],["paper-a","paper-exhausted","paper-b"])
         self.assertEqual(result["scientific_acceptance"],"NOT_ESTABLISHED")
         self.assertEqual(actual_calls,["paper-a-0","paper-a-1","paper-b-0"])
-        self.assertEqual(handoffs,["paper-a","paper-b"])
+        self.assertEqual(handoffs,["paper-a","paper-exhausted","paper-b"])
         self.assertEqual(len(self.c.inspect()),3)
         self.assertTrue(all(row["released"] for row in self.c.inspect()))
         controller=ClosedLoopController(controller_root)
-        for case,count in zip(cases,(2,1)):
+        for case,count in zip(cases,(2,0,1)):
             state=controller.state(case["case_id"])
             self.assertEqual(state["budgets"]["solve_count"],count)
             self.assertEqual(state["budgets"]["user_question_count"],0)
-            self.assertEqual(state["ua_cycle_final"]["scientific_status"],"CONDITIONAL")
             timing=PersistentNativeClock(case["clock_path"],authority,now_ns=lambda:self.now).status()
-            self.assertEqual(timing["verified_elapsed_ns"],count*40*NS)
-            self.assertEqual(timing["remaining_settled_ns"],(14400-count*40)*NS)
+            if count==0:
+                self.assertEqual(state["ua_cycle_final"]["status"],"BUDGET_EXHAUSTED")
+                self.assertEqual(state["ua_cycle_final"]["scientific_status"],"NOT_PASS")
+                self.assertEqual(state["ua_cycle_final"]["unrun_operations"],["paper-exhausted-0"])
+                self.assertEqual(timing["verified_elapsed_ns"],14400*NS)
+                self.assertEqual(timing["remaining_settled_ns"],0)
+            else:
+                self.assertEqual(state["ua_cycle_final"]["scientific_status"],"CONDITIONAL")
+                self.assertEqual(timing["verified_elapsed_ns"],count*40*NS)
+                self.assertEqual(timing["remaining_settled_ns"],(14400-count*40)*NS)
         archive=controller.state("paper-a")["native_candidate_archive"]
         self.assertEqual(archive["paper-a-0"]["comparison"]["numeric_comparison_status"],"FAIL")
         self.assertEqual(archive["paper-a-1"]["comparison"]["numeric_comparison_status"],"PASS")
