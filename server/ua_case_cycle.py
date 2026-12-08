@@ -21,6 +21,7 @@ from .persistent_native_clock import PersistentNativeClock
 from .pc10_host_primitives import protected, canonical, sha_file
 from .review_authority import ReviewAuthority, content_digest, require_verified, require_permission as require
 from . import shared_guard
+from .coordination import Coordinator
 
 SCHEMA="ua-case-cycle/1"
 APPEND_SCHEMA="ua-case-cycle/2"
@@ -107,19 +108,22 @@ def _verify_inventory(authority,project,case,state):
     return current
 
 
-def _validate(project, authority, coordinator, now, protect, sid):
+def _validate(project, authority, coordinator, now, protect, sid, *, history_only=False):
     require(isinstance(project,dict) and set(project)=={
         "schema","project_id","plan_sha256","resource_id","controller_root","expires_ns","cases"}
         and project["schema"] in {SCHEMA,APPEND_SCHEMA} and isinstance(authority,ReviewAuthority)
         and project["plan_sha256"]==authority.plan_sha256
         and project["resource_id"]==coordinator.resource_id
         and isinstance(project["project_id"],str) and project["project_id"].strip()
-        and type(project["expires_ns"]) is int and now<project["expires_ns"],
+        and type(project["expires_ns"]) is int and project["expires_ns"]>0
+        and (history_only or now<project["expires_ns"]),
         "exact current approved UA project required")
     # Verify shape before projecting the new stable grant.
     require(isinstance(project["cases"],list) and project["cases"] and all(isinstance(c,dict) for c in project["cases"]),
             "approved cases required")
-    if not project_authorized(authority,project):
+    if history_only:
+        require_verified(authority,"ua_project_history_readback",project)
+    elif not project_authorized(authority,project):
         raise ValueError("trusted UA project verification rejected")
     roots=set(coordinator.roots())
     root=protect(project["controller_root"],sid)
@@ -318,6 +322,99 @@ def _live_project_authority(base, authority, project, case, trial, now_ns):
     return ReviewAuthority(base.plan_sha256,base.index_sha256,verify)
 
 
+def _original_clocks(project,c,authority,now_ns,*,read_only=False):
+    clocks={}
+    for case in project["cases"]:
+        cid=case["case_id"]
+        clock=PersistentNativeClock(case["clock_path"],authority,now_ns=now_ns,read_only=read_only)
+        contract,_=clock.attempt(case["trials"][0]["scope"]["operation_id"])
+        require(contract["case_id"]==cid and contract["resource_id"]==c.resource_id
+                and contract["contract_sha256"]==case["clock_contract_sha256"]
+                and contract["budget_seconds"]==14400,"original four-hour native clock required")
+        require(all(row["end_ns"] is not None and row["end_ns"]<=now_ns() for row in contract["history"]),
+                "original historical solve time cannot be in the future")
+        st=c.path.stat()
+        require(contract["coordinator_identity"]==content_digest(dict(path=str(c.path),device=st.st_dev,
+                inode=st.st_ino,resource_id=c.resource_id)),"original coordinator identity differs")
+        clocks[cid]=(clock,contract)
+    return clocks
+
+
+def _original_binding(project,trial,c,clock,contract):
+    return dict(resource_id=c.resource_id,clock_path=str(clock.path),
+                contract_sha256=contract["contract_sha256"],operation_sha256=content_digest(trial["scope"]),
+                trial_sha256=content_digest(trial),project_sha256=project_sha256(project))
+
+
+def inspect_original_case_cycle(project,*,runtime,authority,administrator_sid,
+                                now_ns=time.time_ns,protect=protected,state_sid=None):
+    """Read only the exact original project, even after new-work expiry.
+
+    Separate independent history-read authorization; no new launch, case
+    creation, settlement, archive mutation, or handoff. Callers must present
+    the original retained inventory, not a new plan using an expired grant.
+    """
+    project=json.loads(json.dumps(project,allow_nan=False))
+    state_sid=administrator_sid if state_sid is None else state_sid
+    path=protect(runtime.coordination_path,state_sid)
+    protect(path.parent,state_sid)
+    c=Coordinator(path,runtime.resource_id,read_only=True)
+    root=_validate(project,authority,c,now_ns(),protect,state_sid,history_only=True)
+    for snapshot in root.glob("*.json"):
+        protect(snapshot,state_sid)
+    clocks=_original_clocks(project,c,authority,now_ns,read_only=True)
+    ctrl=ClosedLoopController(root)
+    results=[]
+    for case in project["cases"]:
+        cid=case["case_id"]
+        clock,contract=clocks[cid]
+        try:
+            state=ctrl.resume(cid,case["spec"])
+        except KeyError:
+            state=None
+        if _appendable(project) and state is not None:
+            require(state.get("ua_trial_inventory")==_inventory(project,case),
+                    "historical readback requires exact retained inventory")
+        bindings=(state or {}).get("native_candidate_bindings",{})
+        require(set(bindings)<={t["scope"]["operation_id"] for t in case["trials"]},
+                "historical case contains operations outside original inventory")
+        observations=[]
+        for trial in case["trials"]:
+            s=trial["scope"];oid=s["operation_id"];run=trial["native_run_id"]
+            candidate=validate_candidate(case["spec"],trial["assignments"])
+            row=c.get(operation_id=oid)
+            old=bindings.get(oid)
+            if old is not None:
+                require(old["binding"]==_original_binding(project,trial,c,clock,contract)
+                        and old["candidate_id"]==candidate["candidate_id"] and old["native_run_id"]==run,
+                        "historical original trial binding changed")
+            if row is None:
+                require(not Path(trial["summary_path"]).exists()
+                        and run not in (state or {}).get("runs",{}),
+                        "historical original claim missing for recorded result")
+                observations.append(dict(operation_id=oid,status="NO_RECORDED_CLAIM"))
+            else:
+                require(old is not None and row["kind"]=="native_solve"
+                        and row["request"].get("scope")==s
+                        and row["request"].get("native_run_id")==run
+                        and row["request"].get("clock_path")==str(clock.path),
+                        "historical original claim binding differs")
+                if not row["released"]:
+                    observations.append(dict(operation_id=oid,status="ORIGINAL_CLAIM_UNRESOLVED"))
+                elif row["proof"].get("never_started") is True:
+                    _read_never_started(c,clock,trial,row,authority)
+                    observations.append(dict(operation_id=oid,status="NEVER_STARTED_RECONCILED"))
+                else:
+                    result,reference,values=_read_result(c,clock,trial,candidate["candidate_id"],authority,state_sid,protect)
+                    checks,numeric=compare_observations(case["spec"]["acceptance_spec"],values,"COMPLETED")
+                    observations.append(dict(operation_id=oid,status="ORIGINAL_RESULT_READ_BACK",
+                        summary=reference,criteria=checks,numeric_comparison_status=numeric,
+                        final_scientific_pass=False))
+        results.append(dict(case_id=cid,clock=clock.status(),operations=observations))
+    return dict(status="ORIGINAL_HISTORY_READBACK",project_sha256=project_sha256(project),
+                cases=results,native_execution="NOT_RUN",new_submission_authorized=False)
+
+
 def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_factory,
                        now_ns=time.time_ns,protect=protected,state_sid=None):
     """Run finite approved AI_ONLY cases, reuse originals on restart, never retry
@@ -331,20 +428,7 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
     root=_validate(project,authority,c,now_ns(),protect,state_sid)
     for snapshot in root.glob("*.json"):
         protect(snapshot,state_sid)
-    clocks={}
-    for case in project["cases"]:
-        cid=case["case_id"]
-        clock=PersistentNativeClock(case["clock_path"],authority,now_ns=now_ns)
-        contract,_=clock.attempt(case["trials"][0]["scope"]["operation_id"])
-        require(contract["case_id"]==cid and contract["resource_id"]==c.resource_id
-                and contract["contract_sha256"]==case["clock_contract_sha256"]
-                and contract["budget_seconds"]==14400,"original four-hour native clock required")
-        require(all(row["end_ns"] is not None and row["end_ns"]<=now_ns() for row in contract["history"]),
-                "original historical solve time cannot be in the future")
-        st=c.path.stat()
-        require(contract["coordinator_identity"]==content_digest(dict(path=str(c.path),device=st.st_dev,
-                inode=st.st_ino,resource_id=c.resource_id)),"original coordinator identity differs")
-        clocks[cid]=(clock,contract)
+    clocks=_original_clocks(project,c,authority,now_ns)
     ctrl=ClosedLoopController(root)
     completed=[]
     # Validate already retained prefixes before *any* new work. Persist only
@@ -377,9 +461,7 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
             s=trial["scope"]; oid=s["operation_id"]; run=trial["native_run_id"]
             candidate=validate_candidate(spec,trial["assignments"])
             candidate_id=candidate["candidate_id"]
-            binding=dict(resource_id=c.resource_id,clock_path=str(clock.path),
-                         contract_sha256=contract["contract_sha256"],operation_sha256=content_digest(s),
-                         trial_sha256=content_digest(trial),project_sha256=project_sha256(project))
+            binding=_original_binding(project,trial,c,clock,contract)
             state=ctrl.state(cid)
             old=state.get("native_candidate_bindings",{}).get(oid)
             row=c.get(operation_id=oid)

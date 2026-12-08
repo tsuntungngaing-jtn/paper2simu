@@ -372,7 +372,7 @@ class NativeBridgeTests(unittest.TestCase):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
         from server.autonomous_a04_review import KINDS, NATIVE_SCHEMA, review_and_sign
-        from server.ua_case_cycle import execute_case_cycle, SCHEMA, APPEND_SCHEMA, project_sha256
+        from server.ua_case_cycle import execute_case_cycle, inspect_original_case_cycle, SCHEMA, APPEND_SCHEMA, project_sha256
         from server.autonomous_exploration import validate_candidate
         from server.pc10_host_primitives import sha_file
         from server.orchestrator import ClosedLoopController
@@ -591,6 +591,29 @@ class NativeBridgeTests(unittest.TestCase):
             execute()
         self.assertEqual(len(actual_calls),3)
         snapshot.write_bytes(raw)
+        self.now=expiry+NS
+        prior_state={p:p.read_bytes() for p in controller_root.glob("*.json")}
+        prior_ledgers={p:p.read_bytes() for p in [self.c.path,*[Path(x["clock_path"]) for x in cases]]}
+        history_auth=ReviewAuthority(H,H,lambda kind,payload:kind not in {
+            "ua_project_cycle","ua_project_grant","ua_case_trial","ua_trial_inventory_append","ua_case_cycle_handoff"})
+        with self.assertRaisesRegex(PermissionError,"current approved UA project"):
+            execute(history_auth)
+        def inspect(auth=history_auth):
+            return inspect_original_case_cycle(project,runtime=self.runtime,authority=auth,
+                administrator_sid="controlled",now_ns=lambda:self.now,protect=lambda p,sid:Path(p))
+        with self.assertRaisesRegex(ValueError,"verification rejected"):
+            inspect(ReviewAuthority(H,H,lambda kind,payload:kind!="ua_project_history_readback"))
+        historical=inspect()
+        self.assertEqual(historical["status"],"ORIGINAL_HISTORY_READBACK")
+        self.assertFalse(historical["new_submission_authorized"])
+        self.assertEqual(historical["cases"][0]["operations"][0]["numeric_comparison_status"],"FAIL")
+        self.assertEqual(historical["cases"][0]["operations"][1]["numeric_comparison_status"],"PASS")
+        self.assertEqual(historical["cases"][1]["operations"][0]["status"],"NO_RECORDED_CLAIM")
+        self.assertEqual(historical["cases"][0]["clock"]["remaining_settled_ns"],14320*NS)
+        self.assertEqual({p:p.read_bytes() for p in prior_state},prior_state)
+        self.assertEqual({p:p.read_bytes() for p in prior_ledgers},prior_ledgers)
+        self.assertEqual(len(actual_calls),3)
+        self.now=expiry-NS
         (self.out/"paper-a-0.json").write_text("{}",encoding="utf-8")
         with self.assertRaisesRegex(PermissionError,"artifact changed"):
             execute()
