@@ -7,7 +7,6 @@ events, and historical recovery remain with the existing independent authority.
 """
 import socket
 import time
-from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
 from .historical_evidence import _signer

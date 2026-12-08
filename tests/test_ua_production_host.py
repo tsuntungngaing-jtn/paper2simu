@@ -64,6 +64,7 @@ class ProductionComposition(TestCase):
         self.pending_rosters={}
         self.deny_project=False;self.deny_role=None;self.missing_signer=None;self.force_stop=False
         self.deny_index=False
+        self.commissioning_ref=None
         self.preparation_ns=20*NS
         self.live_resource_change=False
         self.authority=ReviewAuthority(H,H,self.verify)
@@ -179,6 +180,10 @@ class ProductionComposition(TestCase):
 
     def verify(self,kind,payload):
         self.authority_checks.append(kind)
+        if self.commissioning_ref is not None:
+            from server.ua_commissioning_authority import KINDS as FIXED
+            if kind in FIXED:
+                return False  # actual protected verifier must supply fixed decisions
         if kind=="ua_project_cycle" and self.deny_project:
             return False
         if kind=="index_delta_approval" and self.deny_index:
@@ -300,7 +305,8 @@ class ProductionComposition(TestCase):
         with patch.object(host,"protected",lambda p,sid:Path(p)),              patch.object(host,"local_process_identity",lambda pid:self.identity),              patch.object(host,"_now_ns",lambda:self.now),              patch.object(host,"OwnedComsolWorker",Worker),              patch("server.native_owned_controller.time.time_ns",lambda:self.now), patch("server.current_resource_admission.protected",lambda p,sid:Path(p)), patch("server.current_resource_admission.observe_local",lambda:self.resource_observation):
             if not launch:
                 return host.run_ua_project(self.config_path,runtime=self.runtime,
-                    authority=self.authority,administrator_sid=self.admin,gateways=self.gateways)
+                    authority=self.authority,administrator_sid=self.admin,gateways=self.gateways,
+                    commissioning_ref=self.commissioning_ref)
             from server import gateway_integration as integration
             launches={}
             for role,g in self.gateways.items():
@@ -331,7 +337,8 @@ class ProductionComposition(TestCase):
             with patch("server.pc10_host_primitives.protected",lambda p,sid:Path(p)), \
                  patch.object(integration,"open_isolated_gateway",side_effect=open_controlled) as opening:
                 result=integration.run_enrolled_ua_project(self.config_path,runtime=self.runtime,
-                    authority=self.authority,administrator_sid=self.admin,role_launches=launches)
+                    authority=self.authority,administrator_sid=self.admin,role_launches=launches,
+                    commissioning_ref=self.commissioning_ref)
                 self.assertEqual(opening.call_count,2)
                 return result
 
@@ -454,9 +461,9 @@ class ProductionComposition(TestCase):
             resource_id="resource",administrator_sid=self.admin,plan_sha256=H,index_sha256=anchor_sha,
             project_sha256=project_sha256(self.project),project=project_grant(self.project),
             trust_sha256=trust_ref["sha256"])
-        def sign(role,review=None):
+        def sign(role,review=None,subject=statement):
             at=time.time()-.1
-            body=dict(protocol="paper2simu-reconciliation-v1",role=role,statement=statement,
+            body=dict(protocol="paper2simu-reconciliation-v1",role=role,statement=subject,
                       principal=role,signed_at=at)
             if review is not None: body["review"]=review
             return dict(principal=role,signed_at=at,signature=base64.b64encode(keys[role].sign(canonical(body))).decode())
@@ -490,12 +497,33 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.gateway_opened,[])
         case["candidate_scope"]["parameters"]["T"]["range"]=[80,100]
         install()
+        # The original enrolled independent keys sign stable commissioning,
+        # not the mutable candidate inventory or the later evidence index.
+        commissioning=dict(purpose="UA_PROJECT_COMMISSIONING",
+            host_id=socket.gethostname().casefold(),administrator_sid=self.admin,
+            resource_id="resource",plan_sha256=H,project_sha256=project_sha256(self.project),
+            source_sha256=self.config["source_sha256"],worker_python_sha256=self.config["worker_python_sha256"],
+            expires_ns=self.project["expires_ns"],**{k:self.config[k] for k in
+                ("project_grant_trust","project_grant_receipt","resource_receipt","recovery_trust")})
+        c_review=sign(roles[0],subject=commissioning)
+        c_approval=sign(roles[1],c_review,subject=commissioning)
+        c_packet=dict(statement=commissioning,review=c_review,approval=c_approval)
+        c_path=self.write("commissioning.json",dict(c_packet,approval=dict(c_approval,signature=c_review["signature"])))
+        def pin_commissioning():
+            self.commissioning_ref=dict(path=str(c_path),sha256=sha_file(c_path))
+        pin_commissioning()
+        with self.assertRaisesRegex(PermissionError,"commissioning signatures rejected"):
+            self.execute(launch=True)
+        self.assertEqual(self.gateway_opened,[])
+        self.assertEqual(self.c.inspect(),[])
+        c_path.write_bytes(canonical(c_packet));pin_commissioning()
+        original_commissioning=c_path.read_bytes()
         self.assertEqual(self.execute(launch=True)["status"],"AWAITING_APPROVED_CANDIDATES")
         self.assertEqual(self.gateway_opened,["A05","A07"])
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
-        self.assertIn("ua_project_grant_trust_enrollment",self.authority_checks)
+        self.assertNotIn("ua_project_grant_trust_enrollment",self.authority_checks)
         self.assertIn("ua_project_grant_live",self.authority_checks)
-        self.assertGreater(self.authority_checks.count("ua_project_resource_scope"),1)
+        self.assertNotIn("ua_project_resource_scope",self.authority_checks)
         self.assertEqual(len(self.workers),1)
         # Controlled, independently approved second candidate using the
         # original reopened result. No additional human grant or resource
@@ -573,7 +601,9 @@ class ProductionComposition(TestCase):
         case["sealed"]=True
         self.assertEqual(project_sha256(self.project),stable_project)
         install()
+        self.assertEqual(c_path.read_bytes(),original_commissioning)
         self.assertEqual(self.execute(launch=True)["status"],"APPROVED_CASES_COMPLETED")
+        self.assertEqual(c_path.read_bytes(),original_commissioning)
         resumed=ClosedLoopController(self.cases).state("case")
         self.assertEqual(resumed["native_candidate_bindings"]["op"],old_state["native_candidate_bindings"]["op"])
         self.assertEqual(resumed["native_candidate_archive"]["op"],old_state["native_candidate_archive"]["op"])
