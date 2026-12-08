@@ -90,7 +90,8 @@ def gateway_authority(independent,gateway):
     return ReviewAuthority(independent.plan_sha256,independent.index_sha256,verify)
 
 
-def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,role_launches):
+def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,role_launches,
+                            commissioning_ref=None):
     """Trusted integration entry: open the actual isolated role gateways and run
     the existing UA production composition.
 
@@ -119,6 +120,10 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     validate_host_configuration(config)
     require_verified(authority,"ua_production_host_configuration",config)
     resource=read_local_resource_receipt(config,administrator_sid,runtime.resource_id,protect=protected)
+    if commissioning_ref is not None:
+        from .ua_commissioning_authority import open_commissioned_authority
+        authority=open_commissioned_authority(config,resource,authority,administrator_sid,
+                                               commissioning_ref,protect=protected)
     c=shared_guard.coordinator(runtime,required=True)
     verify_local_resource_receipt(config,resource,authority,administrator_sid,c.roots(),protect=protected)
     # Verify the real signed v2 grant before opening provider services.

@@ -517,7 +517,7 @@ class _OwnedWorkerAdapter:
             self.worker.close()
 
 
-def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
+def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways,commissioning_ref=None):
     """Production host API: existing live resource/approval/gateway objects.
 
     Intended for an already commissioned trusted A04 service, not a model tool
@@ -533,6 +533,10 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
     require_verified(authority,"ua_production_host_configuration",config)
     project=config["project"]; ops=config["operations"]
     resource=read_local_resource_receipt(config,administrator_sid,runtime.resource_id,protect=protected)
+    if commissioning_ref is not None:
+        from .ua_commissioning_authority import open_commissioned_authority
+        authority=open_commissioned_authority(config,resource,authority,administrator_sid,
+                                               commissioning_ref,protect=protected,now_ns=_now_ns)
     c=shared_guard.coordinator(runtime,required=True)
     roots=c.roots()
     require(not any(config_path.is_relative_to(p) for p in roots),"private host configuration required")
