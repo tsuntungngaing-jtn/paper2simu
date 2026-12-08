@@ -148,6 +148,46 @@ class Exploration(TestCase):
             with self.assertRaisesRegex(ValueError, "categorical alternatives"):
                 c.propose_exploration("p", [dict(candidate(), value="slow", range=["slow", "fast"])])
 
+    def test_ua_user_decision_requires_trusted_host_and_preserves_authority(self):
+        from server.review_authority import ReviewAuthority
+        for mode in ("AI_ONLY", "HUMAN_PARTICIPATES"):
+            with self.subTest(mode=mode), TemporaryDirectory() as d:
+                s = spec()
+                s.update(ua_contract="UA-20261208", interaction_mode=mode,
+                         execution_profile="STRICT_MULTI_AGENT", review_requirement="INDEPENDENT_REQUIRED")
+                s["missing_information"].append({"description":"actual resource permission","affects":["solve"]})
+                controller = ClosedLoopController(d)
+                controller.start("p", s)
+                decisions = controller.pending_decisions("p")
+                scientific, external = [x["decision_id"] for x in decisions]
+                payload = dict(value=1.0,unit="m/s",user_evidence_ref="synthetic-user-receipt")
+                with self.assertRaises(PermissionError):
+                    controller.resolve_decision("p",scientific,"supply_value",**payload)
+                self.assertEqual(controller.evidence("p"),[])
+                observed = []
+                def verify(kind, record):
+                    observed.append((kind,record))
+                    return (kind=="ua_user_scientific_decision" and record["case_id"]=="p"
+                            and record["decision_id"]==scientific
+                            and record["payload"].get("user_evidence_ref")=="synthetic-user-receipt")
+                # Controlled host callback; no real user authentication claim.
+                controller = ClosedLoopController(d,user_decision_authority=ReviewAuthority("a"*64,"b"*64,verify))
+                with self.assertRaises(PermissionError):
+                    controller.resolve_decision("p",external,"supply_value",**payload)
+                if mode=="AI_ONLY":
+                    with self.assertRaises(PermissionError):
+                        controller.resolve_decision("p",scientific,"supply_value",**payload)
+                    self.assertEqual(observed,[])
+                else:
+                    with self.assertRaisesRegex(ValueError,"verification rejected"):
+                        controller.resolve_decision("p",scientific,"supply_value",
+                                                    **dict(payload,user_evidence_ref="unknown-receipt"))
+                    record=controller.resolve_decision("p",scientific,"supply_value",**payload)
+                    self.assertEqual(record["source_document"],"synthetic-user-receipt")
+                    self.assertEqual(record["decision"],"user_approved")
+                    self.assertFalse(controller.admit("p","solve")["success"])
+                    self.assertEqual(controller.state("p")["initial_spec"],s)
+
     def test_original_profile_unchanged(self):
         with TemporaryDirectory() as d:
             s=spec()

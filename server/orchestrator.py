@@ -14,10 +14,12 @@ from .calibration import CalibrationLedger
 from .scientific_validity import evaluate_scientific_validity
 
 from .acceptance_contract import LAYER_ORDER, validate_acceptance
+from .review_authority import ReviewAuthority, content_digest, require_verified
 
 
 class ClosedLoopController:
-    def __init__(self, root, budgets: dict | None = None):
+    def __init__(self, root, budgets: dict | None = None, *, user_decision_authority=None):
+        self._user_decision_authority = user_decision_authority
         extra = {}
         if budgets:
             extra.update(budgets)
@@ -30,7 +32,7 @@ class ClosedLoopController:
 
     def _hydrate(self):
         for case_id, case in self.store._cases.items():
-            self._specs[case_id] = dict(case.get('spec') or {})
+            self._specs[case_id] = copy.deepcopy(case.get('spec') or {})
             self._evidence[case_id] = EvidenceLedger.from_records(case.get('evidence_records') or [])
 
     def _flush_evidence(self, case_id: str):
@@ -196,11 +198,34 @@ class ClosedLoopController:
         if payload.get('value') is None:
             raise ValueError('A supplied value is required to resolve missing information')
         origin = payload.get('origin') or ('library' if action == 'select_candidate' else 'user_supplied')
+        mode = exploration.interaction_mode(self._specs[case_id])
+        source_document = None
+        if mode is not None:
+            gaps = [m for m in self._specs[case_id].get('missing_information', [])
+                    if not m.get('resolved') and
+                    (m.get('quantity_id') or m['description']) == matched[0]['quantity_id']]
+            if (mode != 'HUMAN_PARTICIPATES' or len(gaps) != 1 or
+                    gaps[0].get('kind') not in exploration.UA_KINDS or
+                    not matched[0].get('requires_user')):
+                raise PermissionError('UA scientific user decision unavailable; use conditional planning or actual external authority')
+            if (not isinstance(self._user_decision_authority, ReviewAuthority)
+                    or not isinstance(payload.get('user_evidence_ref'), str)
+                    or not payload['user_evidence_ref'].strip()):
+                raise PermissionError('authenticated actual user decision evidence required')
+            if origin in {'reported', 'missing'} or (gaps[0].get('unit') is not None and
+                    payload.get('unit') != gaps[0]['unit']):
+                raise ValueError('user decision cannot invent reported evidence or change declared unit')
+            require_verified(self._user_decision_authority, 'ua_user_scientific_decision',
+                             dict(case_id=case_id, decision_id=decision_id, action=action,
+                                  spec_sha256=content_digest(case['initial_spec']),
+                                  spec_revision=case['spec_revision'], payload=copy.deepcopy(payload)))
+            source_document = payload['user_evidence_ref']
         rec = self._evidence[case_id].add(
             quantity_id=(matched[0].get('quantity_id') if matched else 'user'),
             value=payload.get('value'), unit=payload.get('unit'),
             origin=origin, certainty=payload.get('certainty') or 'user_confirmed',
-            source_type='user', affects=matched[0].get('affected_tasks') if matched else [])
+            source_type='user', source_document=source_document,
+            affects=matched[0].get('affected_tasks') if matched else [])
         if action in ('select_candidate', 'approve_assumption', 'supply_value'):
             rec = self._evidence[case_id].apply_user_decision(
                 rec['evidence_id'], action=action, decision='user_approved',

@@ -82,7 +82,7 @@ class WorkflowStore:
             if os.name == 'nt':
                 import msvcrt
                 if os.fstat(stream.fileno()).st_size == 0:
-                    stream.write(b'\\0')
+                    stream.write(bytes(1))
                     stream.flush()
                 stream.seek(0)
                 msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)

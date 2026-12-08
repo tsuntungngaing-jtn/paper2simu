@@ -240,6 +240,25 @@ class NativeBridgeTests(unittest.TestCase):
             execute_ua_enrolled(self.bridge,scope,native_run_id="ua-run",capability_receipt=cap,adapter=adapter)
         self.assertEqual(self.c.inspect(),[])
         self.bridge.ua_review_bundle=load
+        policy["human_hold"]=True
+        with self.assertRaises(PermissionError):
+            execute_ua_enrolled(self.bridge,scope,native_run_id="ua-run",capability_receipt=cap,adapter=adapter)
+        policy["human_hold"]=False
+        def duplicate(s):
+            bundle=load(s)
+            bundle["approvals"]=[bundle["approvals"][0]]*2
+            return bundle
+        self.bridge.ua_review_bundle=duplicate
+        with self.assertRaises(PermissionError):
+            execute_ua_enrolled(self.bridge,scope,native_run_id="ua-run",capability_receipt=cap,adapter=adapter)
+        self.assertEqual(self.c.inspect(),[])
+        self.bridge.ua_review_bundle=load
+        self.bridge.authority=ReviewAuthority(H,H,lambda kind,payload:kind!="ua_native_independent_review_record")
+        with self.assertRaisesRegex(ValueError,"verification rejected"):
+            execute_ua_enrolled(self.bridge,scope,native_run_id="ua-run",capability_receipt=cap,adapter=adapter)
+        self.assertEqual(self.c.inspect(),[])
+        self.bridge.authority=self.authority
+        calls.clear()
         result=execute_ua_enrolled(self.bridge,scope,native_run_id="ua-run",capability_receipt=cap,adapter=adapter)
         self.assertEqual(calls,["review","review","prepare","review","solve","save"])
         self.assertEqual(result["verified_elapsed_ns"],40*NS)
