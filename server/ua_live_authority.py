@@ -1,0 +1,158 @@
+"""Consume real, challenge-bound independent live decisions on the resource host.
+
+Reuse the existing local-only authenticated pipe transport and project trust.
+This module cannot issue an approval or launch a signer. The independently
+commissioned service must evaluate actual evidence, not echo a request. No
+credentials, new ledger, automatic replay, or executable path from request JSON.
+"""
+import base64
+import json
+import math
+import queue
+import secrets
+import socket
+import threading
+import time
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from .historical_evidence import canonical
+from .native_first import digest
+from .pc10_host_primitives import protected,read_ref
+from .review_authority import ReviewAuthority,content_digest,require_permission as require
+
+PROTOCOL="paper2simu-ua-live-authority/1"
+ENROLLMENT_FIELDS={"pipe","server_identity","principal","allowed_kinds","timeout_seconds"}
+MAX_DECISION_NS=30_000_000_000
+
+
+def validate_enrollment(enrollment,trust,administrator_sid):
+    from .a04_pipe_host import _pipe
+    from .a04_signed_build import SID
+    require(isinstance(enrollment,dict) and set(enrollment)==ENROLLMENT_FIELDS,
+            "exact independently approved live verifier enrollment required")
+    _pipe(enrollment["pipe"])
+    identity=enrollment["server_identity"]
+    require(isinstance(identity,dict) and set(identity)=={"sid","pid","birth_ns"}
+            and isinstance(identity["sid"],str) and SID.fullmatch(identity["sid"])
+            and identity["sid"]!=administrator_sid
+            and type(identity["pid"]) is int and identity["pid"]>0
+            and type(identity["birth_ns"]) is int and identity["birth_ns"]>0,
+            "independent live verifier OS identity required")
+    principal=enrollment["principal"]
+    entry=trust["principals"].get(principal)
+    require(isinstance(entry,dict) and set(entry)=={"role","public_key"}
+            and entry["role"]=="independent_reviewer",
+            "original independently enrolled verifier key required")
+    kinds=enrollment["allowed_kinds"]
+    require(isinstance(kinds,list) and kinds and len(kinds)<=256
+            and all(isinstance(k,str) and k and len(k)<=128 for k in kinds)
+            and len(set(kinds))==len(kinds)
+            and type(enrollment["timeout_seconds"]) in (int,float)
+            and math.isfinite(enrollment["timeout_seconds"])
+            and .1<=enrollment["timeout_seconds"]<=30,
+            "bounded exact live verifier scope required")
+    return Ed25519PublicKey.from_public_bytes(base64.b64decode(entry["public_key"],validate=True))
+
+
+class SignedLiveVerifier:
+    """One independent decision per exact request, no cached permission.
+
+    A lost/overdue pipe response fences this consumer. It must not repeatedly
+    dispatch calls to an unconfirmed service or infer a native outcome.
+    The OS pipe validates the actual server PID/birth/SID on each connection.
+    A signature proves the independent decision; the enrolled service remains
+    responsible for evaluating the actual underlying observation.
+    """
+    def __init__(self,*,enrollment,trust,administrator_sid,project_sha256,plan_sha256,
+                 index_sha256,resource_id,source_sha256,recheck,exchange=None,now_ns=time.time_ns):
+        self.key=validate_enrollment(enrollment,trust,administrator_sid)
+        require(all(digest(x) for x in (project_sha256,plan_sha256,index_sha256,source_sha256))
+                and isinstance(resource_id,str) and resource_id
+                and trust["host_id"]==socket.gethostname().casefold()
+                and trust["resource_id"]==resource_id and callable(recheck),
+                "original local project/plan/index scope required")
+        self.enrollment=json.loads(canonical(enrollment))
+        self.scope=dict(project_sha256=project_sha256,plan_sha256=plan_sha256,
+            index_sha256=index_sha256,resource_id=resource_id,
+            host_id=trust["host_id"],source_sha256=source_sha256)
+        self.recheck=recheck
+        self.now_ns=now_ns
+        self.lock=threading.Lock()
+        self.fenced=False
+        if exchange is None:
+            from .a04_pipe_host import call_pipe
+            exchange=call_pipe
+        self.exchange=exchange
+        self.authority=ReviewAuthority(plan_sha256,index_sha256,self.verify)
+
+    def verify(self,kind,payload):
+        with self.lock:
+            if self.fenced or kind not in self.enrollment["allowed_kinds"]:
+                return False
+            try:
+                if self.recheck() is not True:
+                    return False
+                start=self.now_ns()
+                request=dict(protocol=PROTOCOL,scope=self.scope,kind=kind,
+                    payload=json.loads(canonical(payload)),nonce=secrets.token_hex(32),requested_ns=start)
+                # The existing pipe transport has a bounded frame but a blocking
+                # read. Bound the verifier's wait, never automatically replay.
+                if len(canonical(request))>1024*1024:
+                    return False
+                outcome=queue.Queue(maxsize=1)
+                def call():
+                    try:
+                        result=self.exchange(self.enrollment["pipe"],
+                            self.enrollment["server_identity"],request)
+                        outcome.put((True,result))
+                    except Exception:
+                        outcome.put((False,None))
+                threading.Thread(target=call,daemon=True).start()
+                try:
+                    ok,response=outcome.get(timeout=self.enrollment["timeout_seconds"])
+                except queue.Empty:
+                    self.fenced=True
+                    return False
+                if not ok:
+                    self.fenced=True
+                    return False
+                if (not isinstance(response,dict) or set(response)!={"statement","signature"}
+                        or not isinstance(response["statement"],dict)):
+                    return False
+                statement=response["statement"]
+                expected=dict(protocol=PROTOCOL,request_sha256=content_digest(request),
+                    principal=self.enrollment["principal"],decision=statement.get("decision"),
+                    issued_ns=statement.get("issued_ns"),expires_ns=statement.get("expires_ns"))
+                issued,expires=expected["issued_ns"],expected["expires_ns"]
+                now=self.now_ns()
+                if (statement!=expected or expected["decision"] not in {"ALLOW","DENY","HOLD"}
+                        or type(issued) is not int or type(expires) is not int
+                        or not start<=issued<=now<expires<=issued+MAX_DECISION_NS):
+                    return False
+                self.key.verify(base64.b64decode(response["signature"],validate=True),canonical(statement))
+                return expected["decision"]=="ALLOW" and self.recheck() is True
+            except (OSError,ValueError,TypeError,KeyError,InvalidSignature):
+                return False
+
+
+def open_live_authority(config,resource,administrator_sid,commissioning_ref,*,index_sha256,
+                        protect=protected):
+    """Construct the production verifier from the original dual-signed
+    commissioning statement; no callback or key from an operation request.
+    """
+    from .ua_commissioning_authority import read_commissioning
+    packet,trust,_refs,_retained,read=read_commissioning(
+        config,resource,administrator_sid,commissioning_ref,protect=protect)
+    enrollment=packet["statement"].get("live_authority")
+    require(enrollment is not None,"original commissioning lacks live verifier enrollment")
+    require(digest(index_sha256),"actual current evidence index digest required")
+    original=packet
+    def recheck():
+        # Protected commissioning and the same public trust must remain exact.
+        return (read(commissioning_ref)==original and
+                read(config["project_grant_trust"])==trust)
+    return SignedLiveVerifier(enrollment=enrollment,trust=trust,administrator_sid=administrator_sid,
+        project_sha256=packet["statement"]["project_sha256"],plan_sha256=packet["statement"]["plan_sha256"],
+        index_sha256=index_sha256,resource_id=packet["statement"]["resource_id"],
+        source_sha256=packet["statement"]["source_sha256"],recheck=recheck).authority

@@ -91,7 +91,7 @@ def gateway_authority(independent,gateway):
 
 
 def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,role_launches,
-                            commissioning_ref=None):
+                            commissioning_ref=None,current_index_sha256=None):
     """Trusted integration entry: open the actual isolated role gateways and run
     the existing UA production composition.
 
@@ -111,15 +111,21 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     from .autonomous_a04_review import KINDS
     from . import shared_guard
 
-    require(isinstance(authority,ReviewAuthority) and runtime.require_a04_gate is True
-            and runtime.tool_role=="operator","existing strict enrolled host required")
+    require(runtime.require_a04_gate is True and runtime.tool_role=="operator",
+            "existing strict enrolled host required")
     path=protected(config_path,administrator_sid)
     protected(path.parent,administrator_sid)
     raw=path.read_bytes()
     config=json.loads(raw)
     validate_host_configuration(config)
-    require_verified(authority,"ua_production_host_configuration",config)
     resource=read_local_resource_receipt(config,administrator_sid,runtime.resource_id,protect=protected)
+    if authority is None:
+        require(commissioning_ref is not None,"actual signed live verifier commissioning required")
+        from .ua_live_authority import open_live_authority
+        authority=open_live_authority(config,resource,administrator_sid,commissioning_ref,
+            index_sha256=current_index_sha256,protect=protected)
+    require(isinstance(authority,ReviewAuthority),"existing independent authority required")
+    require_verified(authority,"ua_production_host_configuration",config)
     if commissioning_ref is not None:
         from .ua_commissioning_authority import open_commissioned_authority
         authority=open_commissioned_authority(config,resource,authority,administrator_sid,

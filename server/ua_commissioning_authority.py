@@ -20,8 +20,8 @@ KINDS=frozenset({"ua_project_grant_trust_enrollment","ua_original_resource_recei
                  "ua_original_recovery_trust","ua_project_resource_scope"})
 
 
-def open_commissioned_authority(config,resource,live_authority,administrator_sid,commissioning_ref,
-                                *,protect=protected,now_ns=time.time_ns):
+def read_commissioning(config,resource,administrator_sid,commissioning_ref,
+                       *,protect=protected,now_ns=time.time_ns):
     """Resource-side verifier for fixed approvals, not a general signature oracle.
 
     The packet references the exact original signed project grant, original
@@ -31,10 +31,7 @@ def open_commissioned_authority(config,resource,live_authority,administrator_sid
     No permission fallback for a rejected/missing fixed approval.
     """
     project=config["project"]
-    require(isinstance(live_authority,ReviewAuthority) and callable(live_authority.verify)
-            and digest(live_authority.plan_sha256) and digest(live_authority.index_sha256)
-            and project["schema"]==APPEND_SCHEMA
-            and project["plan_sha256"]==live_authority.plan_sha256
+    require(project["schema"]==APPEND_SCHEMA and digest(project["plan_sha256"])
             and resource.get("resource_id")==project["resource_id"]
             and resource.get("host","").casefold()==socket.gethostname().casefold()
             and resource.get("administrator_sid")==administrator_sid
@@ -74,9 +71,13 @@ def open_commissioned_authority(config,resource,live_authority,administrator_sid
             "original project commissioning trust or receipts differ")
     expected=dict(purpose="UA_PROJECT_COMMISSIONING",host_id=host,
         administrator_sid=administrator_sid,resource_id=project["resource_id"],
-        plan_sha256=live_authority.plan_sha256,project_sha256=stable_sha,
+        plan_sha256=project["plan_sha256"],project_sha256=stable_sha,
         source_sha256=config["source_sha256"],worker_python_sha256=config["worker_python_sha256"],
         expires_ns=project["expires_ns"],**refs)
+    # Optional live enrollment is signed within the SAME commissioning
+    # statement, not a second grant. Legacy packets remain exact.
+    if isinstance(packet,dict) and isinstance(packet.get("statement"),dict) and "live_authority" in packet["statement"]:
+        expected["live_authority"]=packet["statement"]["live_authority"]
     require(isinstance(packet,dict) and set(packet)=={"statement","review","approval"}
             and packet["statement"]==expected and now_ns()<expected["expires_ns"],
             "exact live project commissioning statement required")
@@ -88,6 +89,21 @@ def open_commissioned_authority(config,resource,live_authority,administrator_sid
     require(reviewer!=approver and packet["review"]["principal"]!=packet["approval"]["principal"]
             and packet["review"]["signed_at"]<=packet["approval"]["signed_at"],
             "distinct actual commissioning signers and chronology required")
+    retained={"project_grant_trust":trust,"project_grant_receipt":original_grant,
+              "resource_receipt":original_resource,"recovery_trust":recovery}
+    return packet,trust,refs,retained,read
+
+
+def open_commissioned_authority(config,resource,live_authority,administrator_sid,commissioning_ref,
+                                *,protect=protected,now_ns=time.time_ns):
+    require(isinstance(live_authority,ReviewAuthority) and callable(live_authority.verify)
+            and digest(live_authority.plan_sha256) and digest(live_authority.index_sha256)
+            and config["project"]["plan_sha256"]==live_authority.plan_sha256,
+            "actual independent authority required")
+    packet,trust,refs,retained,read=read_commissioning(config,resource,administrator_sid,
+        commissioning_ref,protect=protect,now_ns=now_ns)
+    project=config["project"];expected=packet["statement"];stable_sha=expected["project_sha256"]
+    recovery=retained["recovery_trust"]
     fixed={
         "ua_project_grant_trust_enrollment":dict(project_sha256=stable_sha,
             reference=refs["project_grant_trust"],trust=trust,purpose="UA_PROJECT_GRANT",
@@ -99,8 +115,6 @@ def open_commissioned_authority(config,resource,live_authority,administrator_sid
             reference=refs["resource_receipt"],receipt=resource),
     }
     pins={kind:content_digest(payload) for kind,payload in fixed.items()}
-    retained={"project_grant_trust":trust,"project_grant_receipt":original_grant,
-              "resource_receipt":original_resource,"recovery_trust":recovery}
     def verify(kind,payload):
         if kind not in KINDS:
             # In particular ua_project_grant_live, independent AI decisions,
