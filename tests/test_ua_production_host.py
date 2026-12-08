@@ -65,6 +65,7 @@ class ProductionComposition(TestCase):
         self.deny_project=False;self.deny_role=None;self.missing_signer=None;self.force_stop=False
         self.deny_index=False
         self.commissioning_ref=None
+        self.deny_live_project=False
         self.preparation_ns=20*NS
         self.live_resource_change=False
         self.authority=ReviewAuthority(H,H,self.verify)
@@ -184,6 +185,8 @@ class ProductionComposition(TestCase):
             from server.ua_commissioning_authority import KINDS as FIXED
             if kind in FIXED:
                 return False  # actual protected verifier must supply fixed decisions
+        if kind=="ua_project_grant_live" and self.deny_live_project:
+            return False
         if kind=="ua_project_cycle" and self.deny_project:
             return False
         if kind=="index_delta_approval" and self.deny_index:
@@ -518,6 +521,31 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.c.inspect(),[])
         c_path.write_bytes(canonical(c_packet));pin_commissioning()
         original_commissioning=c_path.read_bytes()
+        # The production adapter is also fail-closed after construction:
+        # it never delegates a mismatching fixed payload to a permissive
+        # callback, never replaces an explicit live veto, and rereads pins.
+        from server.ua_commissioning_authority import open_commissioned_authority
+        fixed=open_commissioned_authority(self.config,resource,self.authority,self.admin,
+            self.commissioning_ref,protect=lambda p,sid:Path(p),now_ns=lambda:self.now)
+        original_payload=dict(reference=self.config["resource_receipt"],receipt=resource)
+        self.assertTrue(fixed.verify("ua_original_resource_receipt",original_payload))
+        self.assertFalse(fixed.verify("ua_original_resource_receipt",dict(original_payload,
+            receipt=dict(resource,disposition="UNKNOWN"))))
+        c_path.write_bytes(b"revoked or changed commissioning")
+        self.assertFalse(fixed.verify("ua_original_resource_receipt",original_payload))
+        c_path.write_bytes(original_commissioning)
+        old_now=self.now
+        self.now=self.project["expires_ns"]
+        self.assertFalse(fixed.verify("ua_original_resource_receipt",original_payload))
+        self.now=old_now
+        self.assertTrue(fixed.verify("ua_original_resource_receipt",original_payload))
+        self.deny_live_project=True
+        self.assertFalse(fixed.verify("ua_project_grant_live",{}))
+        with self.assertRaisesRegex((ValueError,PermissionError),"trusted UA project verification rejected"):
+            self.execute(launch=True)
+        self.assertEqual(self.gateway_opened,[])
+        self.assertEqual(self.c.inspect(),[])
+        self.deny_live_project=False
         self.assertEqual(self.execute(launch=True)["status"],"AWAITING_APPROVED_CANDIDATES")
         self.assertEqual(self.gateway_opened,["A05","A07"])
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
