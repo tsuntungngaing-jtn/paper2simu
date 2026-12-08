@@ -63,6 +63,7 @@ class ProductionComposition(TestCase):
         self.gateway_opened=[]
         self.deny_project=False;self.deny_role=None;self.missing_signer=None;self.force_stop=False
         self.preparation_ns=20*NS
+        self.live_resource_change=False
         self.authority=ReviewAuthority(H,H,self.verify)
         model=self.root/"original.mph";model.write_bytes(b"controlled original model")
         self.python=Path(sys.executable).resolve(strict=True)
@@ -269,6 +270,9 @@ class ProductionComposition(TestCase):
                 outer.now+=2*NS
                 start=outer.now
                 started(dict(phase="call_started",nonce="nonce",at_ns=start))
+                if outer.live_resource_change:
+                    outer.resource_observation["services"][0]["StartMode"]="Auto"
+                    self.observe_live()
                 if outer.force_stop:
                     self.recheck.__self__.bridge._timer.function()
                     raise EOFError("controlled deadline, no native end")
@@ -452,6 +456,36 @@ class ProductionComposition(TestCase):
             self.execute()
         self.assertEqual(self.c.inspect(),[])
         self.assertEqual(self.workers,[])
+
+    def test_live_resource_change_stops_owned_worker_and_retains_clock(self):
+        self.live_resource_change=True
+        with self.assertRaisesRegex(PermissionError,"not stopped and disabled"):
+            self.execute()
+        self.assertEqual(len(self.workers),1)
+        self.assertEqual(self.workers[0].job.exit_code(),124)
+        self.assertFalse(self.c.get(operation_id="op")["released"])
+        self.assertEqual(set(self.clock.attempt("op")[1]),{"reserve","start"})
+        self.assertIsNone(self.clock.status()["remaining_settled_ns"])
+        self.assertFalse(self.summary.exists())
+
+    def test_owned_worker_wait_observes_resource_before_result(self):
+        from server.pc10_comsol_host import OwnedComsolWorker
+        from unittest.mock import Mock
+        worker=object.__new__(OwnedComsolWorker)
+        worker.connection=Mock()
+        worker.connection.poll.side_effect=[False,False,True]
+        worker.connection.recv_bytes.return_value=b'{"worker_pid":101,"action":"solve","at_ns":1,"monotonic_ns":1}'
+        worker.job=Mock()
+        worker.job.pid=101
+        worker.job.active.return_value=1
+        worker.events=[]
+        worker.observe_live=Mock()
+        with patch("server.pc10_comsol_host.time.monotonic",side_effect=[0,1,3,3]):
+            record=Mock()
+            response=worker._receive("solve",record)
+        worker.observe_live.assert_called_once_with()
+        record.assert_called_once_with("worker_solve",response)
+        self.assertEqual(worker.events,[response])
 
     def test_production_owned_stop_retains_unsettled_original(self):
         self.force_stop=True

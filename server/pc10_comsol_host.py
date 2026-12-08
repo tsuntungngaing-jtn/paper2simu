@@ -21,6 +21,9 @@ class OwnedComsolWorker:
         self.job = self.connection = self.controller = None
         self.events = []
         self.call_return = None
+        # Optional enrolled host resource observation. No new process or
+        # replacement for independent deadline protection.
+        self.observe_live = None
 
     def launch(self):
         import pywintypes
@@ -75,9 +78,13 @@ class OwnedComsolWorker:
         self.connection.send_bytes(json.dumps(data, allow_nan=False).encode())
 
     def _receive(self, action, record):
+        next_observation = time.monotonic() + 2.0
         while not self.connection.poll(.2):
             if self.job.active() == 0:
                 raise EOFError("owned worker exited before response")
+            if action != "exit" and self.observe_live is not None and time.monotonic() >= next_observation:
+                self.observe_live()
+                next_observation = time.monotonic() + 2.0
         response = json.loads(self.connection.recv_bytes(65536))
         if (not isinstance(response, dict) or response.get("worker_pid") != self.job.pid
                 or response.get("action") != action or type(response.get("at_ns")) is not int

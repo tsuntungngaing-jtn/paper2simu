@@ -216,6 +216,15 @@ class _OwnedWorkerAdapter:
         require(row and not row["released"] and row["owner"]==self.bridge._row["owner"]
                 and row["state"] in {"launching","running"},"original owned claim unavailable")
 
+    def observe_live(self):
+        # Use the original exact resource grant, not a fresh AI review or
+        # a new reservation. Independent outer/solve timers keep running.
+        self.recheck()
+        require(callable(self.bridge.resource_recheck),"original resource observer required")
+        observation=self.bridge.resource_recheck(self.scope,self.bridge.c.roots(),False)
+        self.record("current_resource_recheck",observation)
+        self.recheck()
+
     def prepare_held(self):
         self.recheck()
         p=self.op["preparation"]
@@ -229,6 +238,7 @@ class _OwnedWorkerAdapter:
         self.record("reservation",self.bridge._row)
         self.worker=OwnedComsolWorker(python=self.python,scope=self.scope,row=self.bridge._row,
                         run_id=self.run,preparation=p,recheck=self.recheck)
+        self.worker.observe_live=self.observe_live
         self.outer=Timer(max(0,self.scope["expires_ns"]-_now_ns())/NS,
                          lambda:self.owned_stop(self.bridge._row["job_id"],self.run))
         self.outer.daemon=True
