@@ -611,12 +611,10 @@ def run_queue(path):
     return {"status":"QUEUE_COMPLETE","cases":reports}
 
 
-def request_registered_run(policy_sha256, *, expected_execution_host=None):
-    """Request an existing fixed LOCAL action, also callable inside an already
-    authenticated remote session on that host. No remote transport or credentials.
-    Task Scheduler enforces the caller ACL. A host match is not authentication."""
+def _registered_task(policy_sha256,expected_execution_host):
+    """Resolve only the existing fixed action in the authenticated local OS."""
     import re
-    require(isinstance(policy_sha256, str) and re.fullmatch("[0-9a-f]{64}", policy_sha256),
+    require(isinstance(policy_sha256,str) and re.fullmatch("[0-9a-f]{64}",policy_sha256),
             "exact registered policy SHA-256 required")
     actual_host=socket.gethostname()
     if expected_execution_host is not None:
@@ -624,25 +622,77 @@ def request_registered_run(policy_sha256, *, expected_execution_host=None):
                 and expected_execution_host.casefold()==actual_host.casefold(),
                 "EXECUTION_HOST_MISMATCH: fixed action is local to responding host")
     import win32com.client
+    scheduler=win32com.client.Dispatch("Schedule.Service")
+    scheduler.Connect()
+    return scheduler.GetFolder(r"\Paper2Simu").GetTask("run-"+policy_sha256),actual_host
+
+
+def _registered_task_error(exc):
+    code=exc.hresult & 0xffffffff
+    if code==0x80070005:
+        raise PermissionError("fixed action access denied by Task Scheduler") from exc
+    if code in {0x80070002,0x80070003}:
+        raise FileNotFoundError("original fixed action is not enrolled or visible") from exc
+    raise RuntimeError(f"fixed action outcome unconfirmed (HRESULT 0x{code:08X}); "
+                       "inspect the original task and operation before retrying") from exc
+
+
+def _task_observation(task,host,policy_sha256,expected_task_sha256=None):
+    """A task snapshot is scheduler metadata, never native terminal evidence."""
+    from hashlib import sha256
+    from .native_first import digest
+    task_sha=sha256(str(task.Xml).encode("utf-8")).hexdigest()
+    if expected_task_sha256 is not None:
+        require(digest(expected_task_sha256) and task_sha==expected_task_sha256,
+                "REGISTERED_TASK_DEFINITION_MISMATCH")
+    instances=task.GetInstances(0)
+    rows=[dict(instance=str(inst.InstanceGuid),state=int(inst.State)) for inst in instances]
+    return dict(status="REGISTERED_ACTION_OBSERVED",execution_host=host,
+        policy_sha256=policy_sha256,task_definition_sha256=task_sha,
+        task_state=int(task.State),enabled=bool(task.Enabled),
+        multiple_instances_policy=int(task.Definition.Settings.MultipleInstances),
+        instances=rows,native_execution="UNVERIFIED",
+        native_execution_authorized=False,resubmission_authorized=False)
+
+
+def inspect_registered_run(policy_sha256,*,expected_execution_host=None,expected_task_sha256=None):
+    """Read the fixed task in the original authenticated OS session; never Run."""
     import pywintypes
     try:
-        scheduler = win32com.client.Dispatch("Schedule.Service")
-        scheduler.Connect()
-        task = scheduler.GetFolder(r"\Paper2Simu").GetTask("run-" + policy_sha256)
-        # The caller supplies no action arguments or principal.
-        instance = task.Run(None)
+        task,host=_registered_task(policy_sha256,expected_execution_host)
+        return _task_observation(task,host,policy_sha256,expected_task_sha256)
     except pywintypes.com_error as exc:
-        code = exc.hresult & 0xffffffff
-        if code == 0x80070005:
-            raise PermissionError("fixed action access denied by Task Scheduler") from exc
-        if code in {0x80070002, 0x80070003}:
-            raise FileNotFoundError("original fixed action is not enrolled or visible") from exc
-        raise RuntimeError(f"fixed action request unconfirmed (HRESULT 0x{code:08X}); "
-                           "inspect the original task and operation before retrying") from exc
-    return {"status": "REGISTERED_ACTION_REQUESTED", "instance": str(instance.InstanceGuid),
-            "policy_sha256": policy_sha256, "execution_host":actual_host,
-            "request_scope":"LOCAL_FIXED_ACTION", "native_execution": "UNVERIFIED"}
+        _registered_task_error(exc)
 
+
+def request_registered_run(policy_sha256, *, expected_execution_host=None,expected_task_sha256=None):
+    """Request only an OS-enrolled fixed LOCAL action. With a pinned task
+    definition, require Scheduler IgnoreNew and no observed active instance.
+    The original Coordinator/Clock remain the native authority. A missing or
+    failed response never authorizes automatic replay.
+    """
+    # Validate before importing Windows-only modules for invalid callers.
+    import re
+    require(isinstance(policy_sha256,str) and re.fullmatch("[0-9a-f]{64}",policy_sha256),
+            "exact registered policy SHA-256 required")
+    import pywintypes
+    try:
+        task,host=_registered_task(policy_sha256,expected_execution_host)
+        if expected_task_sha256 is not None:
+            observed=_task_observation(task,host,policy_sha256,expected_task_sha256)
+            # TASK_INSTANCES_IGNORE_NEW=2; task states QUEUED=2, RUNNING=4.
+            require(observed["enabled"] and observed["multiple_instances_policy"]==2,
+                    "REGISTERED_TASK_SINGLE_INSTANCE_REQUIRED")
+            if observed["instances"] or observed["task_state"] in (2,4):
+                return dict(observed,status="ORIGINAL_REGISTERED_ACTION_ACTIVE")
+            require(observed["task_state"]==3,"REGISTERED_TASK_READY_STATE_REQUIRED")
+        instance=task.Run(None)
+    except pywintypes.com_error as exc:
+        _registered_task_error(exc)
+    return dict(status="REGISTERED_ACTION_REQUESTED",instance=str(instance.InstanceGuid),
+                policy_sha256=policy_sha256,execution_host=host,
+                request_scope="LOCAL_FIXED_ACTION",native_execution="UNVERIFIED",
+                resubmission_authorized=False)
 
 def recover_native_operation(request_path, trust_path, trust_sha256):
     """Recovery-only entry using existing independently signed reconciliation
@@ -772,8 +822,9 @@ def recover_native_operation(request_path, trust_path, trust_sha256):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue", "request-run", "run-registered", "recover-native"])
+    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue", "request-run", "request-status", "run-registered", "recover-native"])
     parser.add_argument("--policy-sha256", help="digest bound to the registered fixed action")
+    parser.add_argument("--expected-task-sha256", help="independently retained exact registered task XML digest for fixed action observation/request")
     parser.add_argument("--expected-execution-host", help="exact host guard for local entry, including authenticated remote sessions; never connects remotely")
     parser.add_argument("--recovery-trust",type=Path,help="original protected reconciliation trust")
     parser.add_argument("--recovery-trust-sha256",help="exact originally enrolled trust digest")
@@ -813,8 +864,14 @@ def main():
             if args.request is None or args.recovery_trust is None or args.recovery_trust_sha256 is None or not args.approve:
                 parser.error("recover-native requires --request --recovery-trust --recovery-trust-sha256 --approve")
             result=recover_native_operation(args.request,args.recovery_trust,args.recovery_trust_sha256)
+        elif args.command == "request-status":
+            result=inspect_registered_run(args.policy_sha256,expected_execution_host=args.expected_execution_host,
+                                          expected_task_sha256=args.expected_task_sha256)
         elif args.command == "request-run":
-            result = request_registered_run(args.policy_sha256, expected_execution_host=args.expected_execution_host)
+            if args.expected_task_sha256 is not None:
+                require(args.expected_execution_host is not None,"exact expected execution host required for pinned task")
+            result = request_registered_run(args.policy_sha256, expected_execution_host=args.expected_execution_host,
+                                            expected_task_sha256=args.expected_task_sha256)
         elif args.command == "run-registered":
             if args.policy is None or args.policy_sha256 is None:
                 parser.error("run-registered requires --policy and --policy-sha256")
