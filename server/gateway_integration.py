@@ -98,6 +98,7 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     An absent real ReviewAuthority or external launcher is not a bootstrap grant.
     """
     from contextlib import ExitStack
+    import time
     from .pc10_host_primitives import protected
     from .ua_production_host import run_ua_project, SCHEMA, CONFIG_FIELDS
     from .review_authority import require_permission as require
@@ -108,13 +109,17 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
             and runtime.tool_role=="operator","existing strict enrolled host required")
     path=protected(config_path,administrator_sid)
     protected(path.parent,administrator_sid)
-    config=json.loads(path.read_bytes())
+    raw=path.read_bytes()
+    config=json.loads(raw)
     require(isinstance(config,dict) and set(config)==CONFIG_FIELDS and config["schema"]==SCHEMA,
             "exact approved host composition configuration required")
     require_verified(authority,"ua_production_host_configuration",config)
     require_verified(authority,"ua_project_cycle",config["project"])
     c=shared_guard.coordinator(runtime,required=True)
     require(config["project"]["resource_id"]==c.resource_id
+            and config["project"]["plan_sha256"]==authority.plan_sha256
+            and type(config["project"]["expires_ns"]) is int
+            and time.time_ns()<config["project"]["expires_ns"]
             and not any(path.is_relative_to(root) for root in c.roots()),
             "original resource/private host configuration required")
     require(isinstance(role_launches,dict) and set(role_launches)==set(KINDS),
@@ -123,6 +128,7 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
               "isolated_launcher","observe_process"}
     optional={"evidence_root","evidence_index","isolation_approval_id","independent_isolation_review"}
     seen=set()
+    role_paths=[]
     for role,launch in role_launches.items():
         require(isinstance(launch,dict) and required<=set(launch)<=required|optional,
                 "exact existing gateway launch configuration required")
@@ -134,13 +140,21 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
                 and e.get("provider_acl")=="READ_ONLY_ENFORCED"
                 and g.get("production_access") is False,
                 "independent role-specific non-native-write enrollment required")
-        for kind,value in (("host",e.get("host_id")),("provider",e.get("provider_instance")),
-                           ("profile",g.get("profile")),("workspace",g.get("workspace")),
-                           ("store",g.get("gateway_db"))):
-            require(isinstance(value,str) and value.strip(),"actual role identity/path required")
+        for kind,value in (("host",e.get("host_id")),("provider",e.get("provider_instance"))):
+            require(isinstance(value,str) and value.strip(),"actual role identity required")
             key=(kind,value)
-            require(key not in seen,"role gateways must not share enrollment or private state")
+            require(key not in seen,"role gateways must not share enrollment")
             seen.add(key)
+        current=[]
+        for kind in ("profile","workspace","gateway_db"):
+            value=g.get(kind)
+            require(isinstance(value,str) and Path(value).is_absolute(),"actual role path required")
+            p=Path(value).resolve()
+            require(not any(p==q or p.is_relative_to(q) or q.is_relative_to(p) for q in role_paths)
+                    and not any(p.is_relative_to(root) for root in c.roots()),
+                    "role gateways must not share or overlap private/native state")
+            current.append(p)
+        role_paths.extend(current)
         require_verified(authority,"ua_production_role_launch",
                          {"role":role,"project_sha256":content_digest(config["project"]),
                           "configuration":g,"enrollment":e,"roster":launch["roster"]})
@@ -154,5 +168,7 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
             gateways[role]=gateway
         # Closing a provider connection is not a claim that its original
         # turn is terminal; the durable original receipts remain authoritative.
+        require(protected(path,administrator_sid).read_bytes()==raw,
+                "approved host configuration changed during gateway launch")
         return run_ua_project(path,runtime=runtime,authority=authority,
                               administrator_sid=administrator_sid,gateways=gateways)

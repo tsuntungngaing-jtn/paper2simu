@@ -259,7 +259,6 @@ class ProductionComposition(TestCase):
                 return host.run_ua_project(self.config_path,runtime=self.runtime,
                     authority=self.authority,administrator_sid=self.admin,gateways=self.gateways)
             from server import gateway_integration as integration
-            from contextlib import ExitStack
             launches={}
             for role,g in self.gateways.items():
                 launches[role]=dict(config=dict(profile=str(self.root/("profile-"+role)),
@@ -269,7 +268,8 @@ class ProductionComposition(TestCase):
                     observe_process=lambda *args:None)
             # The external App Server launcher is controlled, not the
             # production entry or any downstream native/review composition.
-            with patch.object(integration,"open_isolated_gateway",
+            with patch("server.pc10_host_primitives.protected",lambda p,sid:Path(p)), \
+                 patch.object(integration,"open_isolated_gateway",
                               side_effect=lambda cfg,**kw:self.gateways[kw["enrollment"]["roles"][0]]) as opening:
                 result=integration.run_enrolled_ua_project(self.config_path,runtime=self.runtime,
                     authority=self.authority,administrator_sid=self.admin,role_launches=launches)
