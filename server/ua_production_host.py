@@ -1,0 +1,353 @@
+"""Trusted Windows host composition for UA-FIELD-01.
+
+Consumes existing independently enrolled authority, role gateways, protected
+project configuration and original resource/clock. No MCP entry, arbitrary
+callback from JSON, privilege bootstrap, signer key, or new executor.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import time
+from threading import Timer
+
+from . import shared_guard
+from .a04_windows_peer import local_process_identity
+from .autonomous_exploration import validate_candidate
+from .autonomous_a04_review import KINDS, authorize_scope
+from .historical_evidence import canonical as encoded
+from .native_execution_bridge import NativeExecutionBridge
+from .native_solve_accounting import NS
+from .pc10_comsol_host import OwnedComsolWorker
+from .pc10_comsol_worker import PREPARE
+from .pc10_host_primitives import canonical, protected, sha_file, source_digest, read_ref
+from .pc10_native_entry import RunAudit
+from .pc10_native_policy import durable
+from .review_authority import ReviewAuthority, content_digest, require_verified, require_permission as require
+from .ua_case_cycle import execute_case_cycle, _validate
+from .ua_native_review import GatewaySignerDispatch, ProtectedNativeReviewHost, gateway_native_review_authority
+
+SCHEMA="ua-production-host/1"
+CONFIG_FIELDS={"schema","project","worker_python","worker_python_sha256","source_sha256",
+               "a04_registry","operations"}
+OP_FIELDS={"preparation","parameter_bindings","phase_review","review_policy","review_trust",
+           "review_audits","review_bindings","audit_root","clock_evidence_root"}
+
+
+def _now_ns():
+    return time.time_ns()
+
+
+def _read_protected(path,sid):
+    p=protected(path,sid)
+    protected(p.parent,sid)
+    return json.loads(p.read_bytes())
+
+
+def _peer(scope, registry, sid):
+    me=local_process_identity(os.getpid())
+    rows=_read_protected(registry,sid)
+    require(isinstance(rows,list),"actual enrolled A04 registry required")
+    matches=[r for r in rows if r.get("role")=="A04" and r.get("sid")==me["sid"]
+             and r.get("pid")==me["pid"] and r.get("birth_ns")==me["birth_ns"]
+             and r.get("endpoint_id")==scope["endpoint_id"]]
+    require(len(matches)==1,"actual live A04 registration required")
+    row=matches[0]
+    require(type(row["expires_ns"]) is int and _now_ns()<row["expires_ns"]
+            and row["worker_id"]==scope["actor_id"] and row["session_id"]==scope["session_id"],
+            "actual A04 registration expired or differs")
+    return dict(role="A04",actor_id=row["worker_id"],session_id=row["session_id"],
+                endpoint_id=row["endpoint_id"],os_identity=me["sid"],
+                process_id=me["pid"],process_created_ns=me["birth_ns"])
+
+
+def _private(path,sid,roots,*,directory=False):
+    p=protected(path,sid)
+    require((p.is_dir() if directory else p.is_file())
+            and not any(p.is_relative_to(root) for root in roots),
+            "existing protected state outside native outputs required")
+    return p
+
+
+def _validate_preparation(case,trial,op):
+    scope=trial["scope"]; prep=op["preparation"]
+    require(scope["solver"]=="comsol" and scope["route"]==OwnedComsolWorker.route
+            and scope["operation"]=="solve"
+            and trial["capability"].get("phase_protocol")=="OBSERVED_HELD_CALL",
+            "actual COMSOL held-call capability required")
+    require(isinstance(prep,dict) and set(prep)==(PREPARE-{"action"})|{"parameter_updates","qoi_readbacks"}
+            and prep["mph_sha256"]==scope["model_sha256"]
+            and prep["output_root"]==scope["output_root"],"exact native preparation scope required")
+    require(sha_file(canonical(prep["model_path"]))==scope["model_sha256"],"original input model changed")
+    root=Path(scope["output_root"])
+    for name in ("result_path","progress_path"):
+        p=canonical(prep[name],False)
+        require(p.is_relative_to(root) and p!=Path(prep["model_path"]),
+                "output outside approved scope or aliases original")
+    require(prep["result_path"]!=prep["progress_path"],"distinct native output paths required")
+    assignments=validate_candidate(case["spec"],trial["assignments"])["assignments"]
+    bindings=op["parameter_bindings"]
+    require(isinstance(bindings,dict) and set(bindings)=={a["quantity_id"] for a in assignments},
+            "exact approved physical parameter bindings required")
+    expected={}
+    from .pc10_research_plan import NAME, UNIT, number
+    for a in assignments:
+        b=bindings[a["quantity_id"]]
+        require(isinstance(b,dict) and set(b)=={"name","unit"} and isinstance(b["name"],str)
+                and NAME.fullmatch(b["name"]) and isinstance(b["unit"],str) and UNIT.fullmatch(b["unit"])
+                and b["unit"]==a["unit"] and number(a["value"])
+                and b["name"] not in expected,"bounded actual numeric parameter required")
+        expected[b["name"]]=format(a["value"],".17g")+("["+a["unit"]+"]" if a["unit"]!="1" else "")
+    require(prep["parameter_updates"]==expected,"native parameter updates differ from approved candidate")
+    criteria=case["spec"]["acceptance_spec"]["criteria"]
+    qois=prep["qoi_readbacks"]
+    require(isinstance(qois,dict) and set(qois)=={c["id"] for c in criteria},
+            "all frozen QoI definitions required")
+    for c in criteria:
+        q=qois[c["id"]]
+        require(isinstance(q,dict) and set(q)=={"expression","unit","dataset_tag","solution_tag","inner","outer"}
+                and q["unit"]==c["unit"] and isinstance(q["expression"],str) and 0<len(q["expression"].strip())<=1024
+                and all(isinstance(q[k],str) and NAME.fullmatch(q[k]) for k in ("dataset_tag","solution_tag"))
+                and all(type(q[k]) is int and q[k]>=1 for k in ("inner","outer")),
+                "exact approved QoI expression/dataset/solution required")
+
+
+class _OwnedWorkerAdapter:
+    """Translate existing OwnedComsolWorker protocol into the strict bridge."""
+    route="comsol_java_mph"
+
+    def __init__(self,*,case,trial,op,clock,python,source_sha,authority,peer,state_sid,phase_review):
+        self.case=case; self.trial=trial; self.op=op; self.clock=clock
+        self.scope=trial["scope"]; self.run=trial["native_run_id"]
+        self.python=python; self.source_sha=source_sha; self.authority=authority
+        self.peer=peer; self.state_sid=state_sid; self.phase_review=phase_review
+        self.worker=None; self.bridge=None; self.audit=None; self.outer=None
+        self.refs=[]; self.observations={}; self.stop_requested=False
+        self.saved=None; self.terminal=None
+
+    def record(self,kind,payload):
+        ref=self.audit.record(kind,payload)
+        self.refs.append(ref)
+        return ref
+
+    def recheck(self):
+        gate=self.bridge._write_gate(self.scope)
+        require(gate["binding_sha256"]==self.bridge._gate["binding_sha256"]
+                and not self.stop_requested and not self.bridge._stop_attempted
+                and _now_ns()<self.scope["expires_ns"],"original A04 grant/owned operation unavailable")
+        row=self.bridge.c.get(job_id=self.bridge._row["job_id"])
+        require(row and not row["released"] and row["owner"]==self.bridge._row["owner"]
+                and row["state"] in {"launching","running"},"original owned claim unavailable")
+
+    def prepare_held(self):
+        self.recheck()
+        p=self.op["preparation"]
+        require(sha_file(canonical(p["model_path"]))==self.scope["model_sha256"],"original input changed")
+        require(all(not os.path.lexists(p[k]) for k in ("result_path","progress_path")),
+                "original fresh native outputs required")
+        self.audit=RunAudit(Path(self.op["audit_root"]),self.scope["operation_id"],
+                            self.peer(),content_digest(self.op))
+        self.record("reservation",self.bridge._row)
+        self.worker=OwnedComsolWorker(python=self.python,scope=self.scope,row=self.bridge._row,
+                        run_id=self.run,preparation=p,recheck=self.recheck)
+        self.outer=Timer(max(0,self.scope["expires_ns"]-_now_ns())/NS,
+                         lambda:self.owned_stop(self.bridge._row["job_id"],self.run))
+        self.outer.daemon=True
+        self.outer.start()
+        self.record("owned_worker",self.worker.launch())
+        hello=self.worker.hello(self.record)
+        require(hello["source_sha256"]==self.source_sha and Path(hello["python"])==self.python,
+                "actual enrolled Worker deployment differs")
+        prepared=self.worker.prepare_held(self.record)
+        require(prepared.get("held") is True and prepared.get("parameter_readback")==p["parameter_updates"]
+                and prepared.get("vendor_build")==self.phase_review["vendor_build"]
+                and prepared.get("solver_tag")==self.phase_review["production_solver_tag"]
+                and prepared.get("comsol_version")==p["version"],"actual prepared solver/phase review mismatch")
+        require_verified(self.authority,"ua_native_prepared_worker",{"scope":self.scope,
+                         "preparation":p,"prepared":prepared,"phase_review":self.phase_review,
+                         "worker_identity":self.worker.identity})
+        self.recheck()
+
+    def solve_once(self):
+        raise PermissionError("direct unobserved worker call prohibited")
+
+    def solve_held(self,*,arm,started,returned):
+        def ready(obs):
+            require(obs.get("phase")=="ready","actual worker held barrier required")
+            self.record("held_barrier",obs)
+            arm()
+        def start(obs):
+            self.observations["start"]=obs
+            started()
+        def end(obs):
+            require("start" in self.observations
+                    and self.observations["start"]["nonce"]==obs["nonce"]
+                    and type(obs.get("call_start_ns")) is int
+                    and self.observations["start"]["at_ns"]<=obs["call_start_ns"]<=obs["call_end_ns"],
+                    "actual original call start/end differs")
+            self.observations["end"]=obs
+            returned()
+        self.worker.solve_once(arm=ready,started=start,returned=end,record=self.record)
+
+    def save_and_close(self):
+        self.recheck()
+        self.saved=self.worker.save_and_close(self.record)
+        p=self.op["preparation"]
+        require(self.saved.get("reopened_nonempty") is True
+                and self.saved.get("result_path")==p["result_path"]
+                and self.saved.get("parameter_readback")==p["parameter_updates"]
+                and sha_file(canonical(p["result_path"]))==self.saved.get("result_sha256"),
+                "actual reopened model/parameter/digest mismatch")
+
+    def observe_phase(self,phase,scope,run):
+        require(scope==self.scope and run==self.run and phase in self.observations,
+                "actual phase observation unavailable")
+        obs=self.observations[phase]
+        at=(obs["at_ns"] if phase=="start" else obs["call_end_ns"] if phase=="end"
+            else self.terminal["exit_observed_ns"])
+        if phase!="terminal":
+            require_verified(self.authority,"ua_native_observed_phase",{"scope":scope,"phase":phase,
+                             "observation":obs,"phase_review":self.phase_review,"evidence":list(self.refs)})
+        return dict(operation_id=scope["operation_id"],native_run_id=run,at_ns=at,
+                    evidence_sha256=content_digest(obs))
+
+    def clock_record(self,phase,event,observation):
+        observation=self.observations[phase] if observation is None else observation
+        require(content_digest(observation)==event["evidence_sha256"],"clock observation digest differs")
+        contract,_=self.clock.attempt(self.scope["operation_id"])
+        payload=dict(contract_sha256=contract["contract_sha256"],phase=phase,event=event)
+        root=protected(self.op["clock_evidence_root"],self.state_sid)
+        durable(root/("clock-"+content_digest(payload)+".json"),
+                dict(kind="native_clock_event",payload=payload,observation=observation,
+                     host=self.peer() if phase=="reserve" else self.audit.host,recorded_ns=_now_ns()))
+
+    def owned_stop(self,job_id,run):
+        require(job_id==self.bridge._row["job_id"] and run==self.run,"owned original run required")
+        self.stop_requested=True
+        if self.worker is not None and self.worker.controller is not None:
+            self.worker.controller.owned_stop(job_id,run)
+
+    def verify_terminal(self,scope,row,run):
+        require(not self.stop_requested and self.saved is not None,"original normal return required")
+        until=time.monotonic()+10
+        while self.worker.job.active() and time.monotonic()<until:
+            time.sleep(.01)
+        proof=self.worker.controller.verify_terminal(scope,row,run)
+        require(proof["exit_code"]==0 and proof["active_processes"]==0,"actual owned terminal proof required")
+        self.record("owned_terminal",proof)
+        prep=self.op["preparation"]
+        artifacts=[]
+        for k in ("result_path","progress_path"):
+            p=canonical(prep[k])
+            artifacts.append(dict(path=str(p),sha256=sha_file(p)))
+        summary=dict(case_id=scope["case_id"],operation_id=scope["operation_id"],native_run_id=run,
+                     model_sha256=scope["model_sha256"],
+                     candidate_id=validate_candidate(self.case["spec"],self.trial["assignments"])["candidate_id"],
+                     artifacts=artifacts,saved=dict(self.saved,owned_terminal=proof,evidence=self.refs),
+                     observations=self.saved.get("qoi_observations",{}))
+        path=Path(self.trial["summary_path"])
+        protected(path.parent,self.state_sid)
+        raw=encoded(summary)
+        require(hashlib.sha256(raw).hexdigest()==content_digest(summary),"summary encoding mismatch")
+        with path.open("xb") as out:
+            out.write(raw);out.flush();os.fsync(out.fileno())
+        self.observations["terminal"]=summary
+        self.terminal=dict(proof,owned_evidence_sha256=proof["evidence_sha256"],
+                           evidence_sha256=hashlib.sha256(raw).hexdigest())
+        return dict(self.terminal)
+
+    def close(self):
+        if self.outer is not None:
+            self.outer.cancel();self.outer.join()
+        if self.worker is not None:
+            self.worker.close()
+
+
+def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
+    """Production host API: existing live resource/approval/gateway objects.
+
+    Intended for an already commissioned trusted A04 service, not a model tool
+    or administrator impersonation. Missing actual host integration fails closed.
+    """
+    require(isinstance(authority,ReviewAuthority) and runtime.require_a04_gate is True
+            and runtime.tool_role=="operator","existing strict enrolled host required")
+    config_path=protected(config_path,administrator_sid)
+    protected(config_path.parent,administrator_sid)
+    raw=config_path.read_bytes()
+    config=json.loads(raw)
+    require(isinstance(config,dict) and set(config)==CONFIG_FIELDS and config["schema"]==SCHEMA,
+            "exact approved host composition configuration required")
+    require_verified(authority,"ua_production_host_configuration",config)
+    project=config["project"]; ops=config["operations"]
+    c=shared_guard.coordinator(runtime,required=True)
+    roots=c.roots()
+    require(not any(config_path.is_relative_to(p) for p in roots),"private host configuration required")
+    python=canonical(config["worker_python"])
+    require(sha_file(python)==config["worker_python_sha256"]
+            and source_digest()==config["source_sha256"],"approved Worker deployment differs")
+    registry=_private(config["a04_registry"],administrator_sid,roots)
+    trials=[(case,trial) for case in project["cases"] for trial in case["trials"]]
+    require(bool(trials) and isinstance(ops,dict) and set(ops)=={t["scope"]["operation_id"] for _,t in trials},
+            "exact original operation host inventory required")
+    initial_peer=_peer(trials[0][1]["scope"],registry,administrator_sid)
+    state_sid=initial_peer["os_identity"]
+    _private(c.path,state_sid,roots)
+    _private(c.path.parent,state_sid,roots,directory=True)
+    phases={}
+    for case,trial in trials:
+        scope=trial["scope"]; oid=scope["operation_id"]; op=ops[oid]
+        require(isinstance(op,dict) and set(op)==OP_FIELDS,"exact operation composition required")
+        require(_peer(scope,registry,administrator_sid)==initial_peer,"one enrolled original A04 peer required")
+        _validate_preparation(case,trial,op)
+        for k in ("review_policy","review_trust"):
+            _private(op[k],administrator_sid,roots)
+        for k in ("audit_root","clock_evidence_root"):
+            _private(op[k],state_sid,roots,directory=True)
+        policy=_read_protected(op["review_policy"],administrator_sid)
+        review_scope=dict(scope,native_run_id=trial["native_run_id"],
+                          capability_sha256=content_digest(trial["capability"]),native_peer=initial_peer)
+        authorize_scope(policy,review_scope,_now_ns())
+        require(policy["execution_mode"]=="UNATTENDED","AI_ONLY requires actual unattended review policy")
+        require(set(op["review_audits"])==set(KINDS),"actual role audit roots required")
+        for role in KINDS:
+            _private(op["review_audits"][role],policy["service_sids"][role],roots,directory=True)
+        review=read_ref(op["phase_review"],administrator_sid,protect=protected)
+        require(review.get("decision")=="ORIGINAL_CONTRACT_PHASE_VERIFIED"
+                and review.get("method")=="COMSOL_RUNALL_CALL"
+                and review.get("production_model_sha256")==scope["model_sha256"],
+                "actual independently approved original phase classification required")
+        require_verified(authority,"ua_native_phase_enrollment",{"case":case,"trial":trial,
+                         "preparation":op["preparation"],"review":review,"reference":op["phase_review"]})
+        phases[oid]=review
+    _validate(project,authority,c,_now_ns(),protected,state_sid)
+    # Composition config must remain byte-identical for new writes. Readback
+    # and terminal cleanup are not dependent on a current submission grant.
+    def verify(kind,payload):
+        if kind in {"ua_project_cycle","ua_case_trial","native_a04_endpoint_isolation",
+                    "native_a04_write_grant","ua_native_review_context","ua_native_role_signer_enrollment",
+                    "ua_native_gateway_dispatch_bindings","ua_native_role_signer_binding"}:
+            if protected(config_path,administrator_sid).read_bytes()!=raw:
+                return False
+        return authority.verify(kind,payload) is True
+    base=ReviewAuthority(authority.plan_sha256,authority.index_sha256,verify)
+    def factory(case,trial,clock):
+        scope=trial["scope"]; oid=scope["operation_id"]; op=ops[oid]
+        observe=lambda:_peer(scope,registry,administrator_sid)
+        bindings=lambda s:op["review_bindings"]
+        dispatch=GatewaySignerDispatch(authority=base,gateways=gateways,bindings_for_scope=bindings,
+                    policy_path=op["review_policy"],administrator_sid=administrator_sid,
+                    audit_roots=op["review_audits"],now_ns=_now_ns)
+        review_host=ProtectedNativeReviewHost(base_authority=gateway_native_review_authority(base,gateways,bindings),
+                    administrator_sid=administrator_sid,policy_path=op["review_policy"],trust_path=op["review_trust"],
+                    audit_roots=op["review_audits"],dispatch_reviews=dispatch,now_ns=_now_ns)
+        adapter=_OwnedWorkerAdapter(case=case,trial=trial,op=op,clock=clock,python=python,
+                    source_sha=config["source_sha256"],authority=base,peer=observe,
+                    state_sid=state_sid,phase_review=phases[oid])
+        bridge=NativeExecutionBridge(runtime=runtime,clock=clock,authority=review_host.authority,
+                    observe_peer=observe,observe_phase=adapter.observe_phase,owned_stop=adapter.owned_stop,
+                    verify_terminal=adapter.verify_terminal,ua_review_bundle=review_host.load_bundle,
+                    record_clock_event=adapter.clock_record,now_ns=_now_ns)
+        adapter.bridge=bridge
+        return bridge,adapter
+    return execute_case_cycle(project,runtime=runtime,authority=base,administrator_sid=administrator_sid,
+                              state_sid=state_sid,bridge_factory=factory,now_ns=_now_ns)
