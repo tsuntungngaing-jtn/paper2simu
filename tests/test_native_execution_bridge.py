@@ -594,6 +594,80 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertEqual(self.clock.status()["pending_operations"],[])
         self.assertEqual(self.stopped,[])
 
+    def test_recovery_entry_uses_real_independent_signatures_not_new_grants(self):
+        import base64
+        import json
+        import socket
+        import time
+        import hashlib
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from server.historical_evidence import canonical
+        from server.pc10_native_entry import recover_native_operation
+        scope=self.scope()
+        # Use an independent original strict four-hour clock for this fixture.
+        self.clock=PersistentNativeClock(self.root/"strict-clock.sqlite",self.authority,now_ns=lambda:self.now)
+        self.contract=dict(self.contract,budget_seconds=14400)
+        self.clock.initialize(self.contract)
+        self.bridge=self.new_bridge()
+        # Controlled strict claim with original immutable request, independent
+        # approvals already retained. No commercial operation executed.
+        request=dict(scope=scope,output_root=str(self.out),case_id=scope["case_id"],
+            native_run_id="run1",clock_path=str(self.clock.path),grant_sha256=H,
+            ua_contract="UA-20261208",initial_native_review={"controlled":True})
+        row=self.c.reserve(scope["operation_id"],request,scope["actor_id"],"native_solve")
+        evidence=self.root/"fenced-proof.json"
+        evidence.write_bytes(canonical({"controlled":"original launcher fenced and no native start"}))
+        sha=hashlib.sha256(evidence.read_bytes()).hexdigest()
+        reserve=dict(operation_id=scope["operation_id"],native_run_id="run1",at_ns=self.now,
+            evidence_sha256=H,provider=scope["route"],claim_id=row["job_id"],owner=row["owner"],
+            resource_id="resource",case_id=scope["case_id"],grant_sha256=H)
+        event=dict(operation_id=scope["operation_id"],native_run_id="run1",at_ns=200*NS,evidence_sha256=sha)
+        proof=dict(job_id=row["job_id"],native_run_id="run1",never_started=True,
+            original_launcher_fenced=True,active_processes=0,evidence_sha256=sha)
+        statement=dict(purpose="UA_NATIVE_RECOVERY",host_id=socket.gethostname().casefold(),
+            administrator_sid="admin",resource_id="resource",coordination_db=str(self.c.path),
+            clock_path=str(self.clock.path),state_sid="writer",plan_sha256=H,index_sha256=H,
+            contract=self.contract,operation_id=scope["operation_id"],observed_at=time.time()-1,
+            events=[dict(contract_sha256=H,phase=p,event=e) for p,e in (("reserve",reserve),("never_started",event))],
+            recovery=dict(kind="native_solve_reserved_reconciliation",
+                payload=dict(original_request=request,job_id=row["job_id"],proof=proof,
+                    reserve=reserve,never_started=event)),
+            evidence=[dict(path=str(evidence),sha256=sha)])
+        roles=("independent_reviewer","resource_admin")
+        keys={r:Ed25519PrivateKey.generate() for r in roles}
+        trust=dict(host_id=statement["host_id"],resource_id="resource",
+            principals={r:dict(role=r,public_key=base64.b64encode(keys[r].public_key().public_bytes(
+                         Encoding.Raw,PublicFormat.Raw)).decode()) for r in roles})
+        def sign(role,review=None):
+            at=time.time()-.1
+            body=dict(protocol="paper2simu-reconciliation-v1",role=role,statement=statement,
+                      principal=role,signed_at=at)
+            if review is not None: body["review"]=review
+            return dict(principal=role,signed_at=at,signature=base64.b64encode(keys[role].sign(canonical(body))).decode())
+        review=sign(roles[0]);approval=sign(roles[1],review)
+        packet=dict(statement=statement,review=review,approval=approval)
+        packet_path=self.root/"recovery.json";trust_path=self.root/"trust.json"
+        packet_path.write_bytes(canonical(packet));trust_path.write_bytes(canonical(trust))
+        pin=hashlib.sha256(trust_path.read_bytes()).hexdigest()
+        with patch("server.pc10_native_entry.windows_admin",return_value={"sid":"admin"}), \
+             patch("server.pc10_native_entry.protected",side_effect=lambda p,sid:Path(p)):
+            # Tampered signature or changed proof bytes cannot release.
+            packet_path.write_bytes(canonical(dict(packet,approval=dict(approval,signature=review["signature"]))))
+            with self.assertRaisesRegex(PermissionError,"signatures rejected"):
+                recover_native_operation(packet_path,trust_path,pin)
+            packet_path.write_bytes(canonical(packet))
+            evidence.write_bytes(b"changed")
+            with self.assertRaisesRegex(PermissionError,"evidence changed"):
+                recover_native_operation(packet_path,trust_path,pin)
+            self.assertFalse(self.c.get(operation_id=scope["operation_id"])["released"])
+            evidence.write_bytes(canonical({"controlled":"original launcher fenced and no native start"}))
+            result=recover_native_operation(packet_path,trust_path,pin)
+            self.assertFalse(result["new_submission_authorized"])
+            self.assertEqual(result["clock"]["remaining_settled_ns"],14400*NS)
+            self.assertTrue(recover_native_operation(packet_path,trust_path,pin)["clock"]["existing"])
+        self.assertEqual(len(self.c.inspect()),1)
+
     def test_native_clock_route_is_separate(self):
         scope=self.scope()
         request=dict(solver="fluent",operation="solve",original_job_state="VERIFIED_IDLE",
