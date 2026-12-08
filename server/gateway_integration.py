@@ -101,7 +101,7 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     import time
     from .pc10_host_primitives import protected
     from .ua_production_host import run_ua_project, SCHEMA, CONFIG_FIELDS, _peer
-    from .ua_case_cycle import _validate
+    from .ua_case_cycle import _validate, project_authorized, project_sha256
     from .review_authority import require_permission as require
     from .autonomous_a04_review import KINDS
     from . import shared_guard
@@ -115,7 +115,7 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     require(isinstance(config,dict) and set(config)==CONFIG_FIELDS and config["schema"]==SCHEMA,
             "exact approved host composition configuration required")
     require_verified(authority,"ua_production_host_configuration",config)
-    require_verified(authority,"ua_project_cycle",config["project"])
+    require(project_authorized(authority,config["project"]),"trusted UA project verification rejected")
     c=shared_guard.coordinator(runtime,required=True)
     require(config["project"]["resource_id"]==c.resource_id
             and config["project"]["plan_sha256"]==authority.plan_sha256
@@ -165,7 +165,7 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
             current.append(p)
         role_paths.extend(current)
         require_verified(authority,"ua_production_role_launch",
-                         {"role":role,"project_sha256":content_digest(config["project"]),
+                         {"role":role,"project_sha256":project_sha256(config["project"]),
                           "configuration":g,"enrollment":e,"roster":launch["roster"]})
     with ExitStack() as stack:
         gateways={}

@@ -7,6 +7,7 @@ scientific results and never falls back to the historical executor.
 """
 import json
 import hashlib
+import math
 from pathlib import Path
 import time
 from .a04_resource_gate import FIELDS
@@ -22,20 +23,104 @@ from .review_authority import ReviewAuthority, content_digest, require_verified,
 from . import shared_guard
 
 SCHEMA="ua-case-cycle/1"
+APPEND_SCHEMA="ua-case-cycle/2"
 CASE_FIELDS={"case_id","spec","clock_path","clock_contract_sha256","trials"}
 TRIAL_FIELDS={"scope","capability","native_run_id","assignments","summary_path"}
+
+
+def _appendable(project):
+    return project.get("schema")==APPEND_SCHEMA
+
+
+def project_grant(project):
+    """Immutable authorization identity. v1 retains its exact original digest."""
+    if not _appendable(project):
+        return project
+    return {**project,"cases":[{k:v for k,v in case.items() if k not in {"trials","sealed"}}
+                                for case in project["cases"]]}
+
+
+def project_sha256(project):
+    return content_digest(project_grant(project))
+
+
+def project_authorized(authority,project):
+    kind="ua_project_grant" if _appendable(project) else "ua_project_cycle"
+    return authority.verify(kind,project_grant(project)) is True
+
+
+def trial_approval(project,case,trial):
+    immutable={k:v for k,v in case.items() if k not in {"trials","sealed"}} if _appendable(project) else case
+    return dict(project_sha256=project_sha256(project),case=immutable,trial=trial)
+
+
+def _bounded_trial(case,trial):
+    allowed=case["candidate_scope"]
+    require(isinstance(allowed,dict) and set(allowed)=={"native_scope","capability_sha256","parameters"}
+            and isinstance(allowed["native_scope"],dict)
+            and set(allowed["native_scope"])==FIELDS-{"operation_id","expires_ns"}
+            and digest(allowed["capability_sha256"])
+            and isinstance(allowed["parameters"],dict) and bool(allowed["parameters"]),
+            "exact immutable candidate scope required")
+    require({k:v for k,v in trial["scope"].items() if k not in {"operation_id","expires_ns"}}
+            ==allowed["native_scope"] and content_digest(trial["capability"])==allowed["capability_sha256"],
+            "derived operation outside immutable native/capability scope")
+    for a in trial["assignments"]:
+        limit=allowed["parameters"].get(a["quantity_id"])
+        require(isinstance(limit,dict) and set(limit)=={"unit","range"}
+                and a["unit"]==limit["unit"],"derived candidate outside authorized quantities/units")
+        bounds=limit["range"]
+        require(isinstance(bounds,list) and len(bounds)==2
+                and all(type(x) in (int,float) and math.isfinite(x) for x in bounds)
+                and bounds[0]<=bounds[1] and type(a["value"]) in (int,float)
+                and all(type(x) in (int,float) and math.isfinite(x) for x in a["range"])
+                and bounds[0]<=a["range"][0]<=a["value"]<=a["range"][1]<=bounds[1],
+                "derived candidate outside authorized physical range")
+
+
+def _inventory(project,case):
+    return dict(project_sha256=project_sha256(project),
+                trials=[content_digest(t) for t in case["trials"]],sealed=case["sealed"])
+
+
+def _verify_inventory(authority,project,case,state):
+    """Append-only prefix in the existing original case snapshot, no new ledger."""
+    current=_inventory(project,case)
+    old=state.get("ua_trial_inventory")
+    if old is None:
+        require(not state.get("native_candidate_bindings") and not state.get("ua_cycle_final"),
+                "legacy case cannot silently migrate to appendable grant")
+    else:
+        require(isinstance(old,dict) and set(old)==set(current)
+                and old["project_sha256"]==current["project_sha256"]
+                and isinstance(old["trials"],list) and type(old["sealed"]) is bool
+                and current["trials"][:len(old["trials"])]==old["trials"]
+                and (not old["sealed"] or current==old)
+                and (not state.get("ua_cycle_final") or current==old),
+                "original trial inventory changed, removed, reordered or sealed")
+    if old!=current:
+        require_verified(authority,"ua_trial_inventory_append",{
+            "project_sha256":current["project_sha256"],"case_id":case["case_id"],
+            "previous":old,"current":current,"trials":case["trials"]})
+        for t in case["trials"]:
+            require_verified(authority,"ua_case_trial",trial_approval(project,case,t))
+    return current
 
 
 def _validate(project, authority, coordinator, now, protect, sid):
     require(isinstance(project,dict) and set(project)=={
         "schema","project_id","plan_sha256","resource_id","controller_root","expires_ns","cases"}
-        and project["schema"]==SCHEMA and isinstance(authority,ReviewAuthority)
+        and project["schema"] in {SCHEMA,APPEND_SCHEMA} and isinstance(authority,ReviewAuthority)
         and project["plan_sha256"]==authority.plan_sha256
         and project["resource_id"]==coordinator.resource_id
         and isinstance(project["project_id"],str) and project["project_id"].strip()
         and type(project["expires_ns"]) is int and now<project["expires_ns"],
         "exact current approved UA project required")
-    require_verified(authority,"ua_project_cycle",project)
+    # Verify shape before projecting the new stable grant.
+    require(isinstance(project["cases"],list) and project["cases"] and all(isinstance(c,dict) for c in project["cases"]),
+            "approved cases required")
+    if not project_authorized(authority,project):
+        raise ValueError("trusted UA project verification rejected")
     roots=set(coordinator.roots())
     root=protect(project["controller_root"],sid)
     require(root.is_dir() and not any(root.is_relative_to(p) for p in roots),
@@ -43,7 +128,7 @@ def _validate(project, authority, coordinator, now, protect, sid):
     require(isinstance(project["cases"],list) and project["cases"],"approved cases required")
     seen_cases,seen_ops,seen_runs,seen_summaries,seen_clocks=set(),set(),set(),set(),set()
     for case in project["cases"]:
-        require(isinstance(case,dict) and set(case)==CASE_FIELDS
+        require(isinstance(case,dict) and set(case)==(CASE_FIELDS|{"candidate_scope","sealed"} if _appendable(project) else CASE_FIELDS)
                 and isinstance(case["case_id"],str) and case["case_id"]
                 and case["case_id"].casefold() not in seen_cases
                 and case["case_id"] not in {".",".."}
@@ -70,6 +155,8 @@ def _validate(project, authority, coordinator, now, protect, sid):
         trials=case["trials"]
         require(isinstance(trials,list) and 0<len(trials)<=case["spec"]["exploration_policy"]["max_candidates"],
                 "approved finite candidate inventory required")
+        if _appendable(project):
+            require(type(case["sealed"]) is bool,"explicit appendable case closure required")
         candidate_ids=set()
         for trial in trials:
             require(isinstance(trial,dict) and set(trial)==TRIAL_FIELDS,"exact trial inventory required")
@@ -95,6 +182,8 @@ def _validate(project, authority, coordinator, now, protect, sid):
                     and cap.get("budget_mode")=="NATIVE_SOLVE_TIME" and digest(cap.get("evidence_sha256")),
                     "trial lacks exact original phase/stop/accounting capability")
             cid=validate_candidate(case["spec"],trial["assignments"])["candidate_id"]
+            if _appendable(project):
+                _bounded_trial(case,trial)
             require(cid not in candidate_ids,"candidate duplicated in original case")
             candidate_ids.add(cid)
             summary=canonical(trial["summary_path"],False)
@@ -216,13 +305,13 @@ def _live_project_authority(base, authority, project, case, trial, now_ns):
                   "native_solve_route_enrollment","native_solve_adapter_instance",
                   "ua_native_review_context","ua_native_independent_review_record"}
     original=trial["scope"]
-    approval={"project_sha256":content_digest(project),"case":case,"trial":trial}
+    approval=trial_approval(project,case,trial)
     def verify(kind,payload):
         if kind in write_checks:
             scope=payload.get("scope")
             if (not isinstance(scope,dict) or any(scope.get(k)!=v for k,v in original.items())
                     or now_ns()>=min(project["expires_ns"],original["expires_ns"])
-                    or authority.verify("ua_project_cycle",project) is not True
+                    or not project_authorized(authority,project)
                     or authority.verify("ua_case_trial",approval) is not True):
                 return False
         return base.verify(kind,payload) is True
@@ -258,6 +347,15 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
         clocks[cid]=(clock,contract)
     ctrl=ClosedLoopController(root)
     completed=[]
+    # Validate already retained prefixes before *any* new work. Persist only
+    # on the selected case below, using existing snapshot compare-and-swap.
+    if _appendable(project):
+        for case in project["cases"]:
+            try:
+                state=ctrl.resume(case["case_id"],case["spec"])
+            except KeyError:
+                state={}
+            _verify_inventory(authority,project,case,state)
     for case in project["cases"]:
         cid=case["case_id"]; spec=case["spec"]
         clock,contract=clocks[cid]
@@ -266,6 +364,11 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
         except KeyError:
             ctrl.start(cid,spec)
         state=ctrl.state(cid)
+        if _appendable(project):
+            inventory=_verify_inventory(authority,project,case,state)
+            if state.get("ua_trial_inventory")!=inventory:
+                state["ua_trial_inventory"]=inventory
+                ctrl.store.save(state)
         approved_ops={t["scope"]["operation_id"] for t in case["trials"]}
         require(set(state.get("native_candidate_bindings",{}))<=approved_ops,
                 "existing case operations outside approved cycle; reconcile")
@@ -276,7 +379,7 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
             candidate_id=candidate["candidate_id"]
             binding=dict(resource_id=c.resource_id,clock_path=str(clock.path),
                          contract_sha256=contract["contract_sha256"],operation_sha256=content_digest(s),
-                         trial_sha256=content_digest(trial),project_sha256=content_digest(project))
+                         trial_sha256=content_digest(trial),project_sha256=project_sha256(project))
             state=ctrl.state(cid)
             old=state.get("native_candidate_bindings",{}).get(oid)
             row=c.get(operation_id=oid)
@@ -304,8 +407,8 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
                         break
                     return dict(status="HOLD_ORIGINAL_CLOCK",case_id=cid,clock=view,completed=completed)
                 require(now_ns()<min(project["expires_ns"],s["expires_ns"]),"approved submission window expired")
-                require_verified(authority,"ua_project_cycle",project)
-                require_verified(authority,"ua_case_trial",{"project_sha256":content_digest(project),"case":case,"trial":trial})
+                require(project_authorized(authority,project),"original project authorization revoked")
+                require_verified(authority,"ua_case_trial",trial_approval(project,case,trial))
                 if old is None:
                     ctrl.propose_exploration(cid,trial["assignments"])
                     selected=ctrl.select_exploration(cid,candidate_id)
@@ -362,10 +465,15 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
                                      "CALIBRATED_NOT_INDEPENDENTLY_VALIDATED"}),
                             "archived original numerical comparison changed")
         state=ctrl.state(cid)
+        if _appendable(project) and not case["sealed"]:
+            # A budget-exhausted or open inventory is not a final handoff.
+            # A trusted host must explicitly close the original inventory.
+            return dict(status="AWAITING_APPROVED_CANDIDATES",case_id=cid,completed=completed,
+                        clock=clock.status(),scientific_acceptance="NOT_ESTABLISHED")
         archive=state.get("native_candidate_archive",{})
         recovered=any(x["run"]["status"]=="NOT_RUN" for x in archive.values())
         completed_native=any(x["run"]["status"]=="COMPLETED" for x in archive.values())
-        final=dict(case_id=cid,project_sha256=content_digest(project),
+        final=dict(case_id=cid,project_sha256=project_sha256(project),
                    clock=clock.status(),candidate_archive=archive,
                    unrun_operations=unrun,
                    status="BUDGET_EXHAUSTED" if unrun else

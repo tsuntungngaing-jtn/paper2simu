@@ -360,13 +360,19 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertFalse(self.clock.status()["can_reserve"])
 
     def test_ua_two_cases_original_clock_resume_and_handoff(self):
+        self._exercise_case_cycle(append=False)
+
+    def test_ua_appendable_grant_keeps_original_trial_identity(self):
+        self._exercise_case_cycle(append=True)
+
+    def _exercise_case_cycle(self,*,append):
         """Real SQLite claims, case snapshots, file readback; synthetic provider."""
         import base64
         import json
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
         from server.autonomous_a04_review import KINDS, NATIVE_SCHEMA, review_and_sign
-        from server.ua_case_cycle import execute_case_cycle, SCHEMA
+        from server.ua_case_cycle import execute_case_cycle, SCHEMA, APPEND_SCHEMA, project_sha256
         from server.autonomous_exploration import validate_candidate
         from server.pc10_host_primitives import sha_file
         from server.orchestrator import ClosedLoopController
@@ -411,8 +417,18 @@ class NativeBridgeTests(unittest.TestCase):
                     assignments=[assignment],summary_path=str(summaries/(oid+".json"))))
             cases.append(dict(case_id=case_id,spec=spec,clock_path=str(path),
                 clock_contract_sha256=contract["contract_sha256"],trials=trials))
-        project=dict(schema=SCHEMA,project_id="controlled-batch",plan_sha256=H,
+        project=dict(schema=APPEND_SCHEMA if append else SCHEMA,project_id="controlled-batch",plan_sha256=H,
             resource_id="resource",controller_root=str(controller_root),expires_ns=expiry,cases=cases)
+        if append:
+            for case in cases:
+                t=case["trials"][0]
+                case["candidate_scope"]=dict(native_scope={k:v for k,v in t["scope"].items()
+                    if k not in {"operation_id","expires_ns"}},capability_sha256=content_digest(t["capability"]),
+                    parameters={"T":{"unit":"K","range":[80,100]}})
+                case["sealed"]=True
+            second=cases[0]["trials"].pop()
+            cases[0]["sealed"]=False
+            stable=project_sha256(project)
         actual_calls=[]
         fail_once=[True]
         handoffs=[]
@@ -495,10 +511,33 @@ class NativeBridgeTests(unittest.TestCase):
             return execute_case_cycle(project,runtime=self.runtime,authority=auth,
                 administrator_sid="controlled-admin",bridge_factory=factory,
                 now_ns=lambda:self.now,protect=lambda p,sid:Path(p))
-        deny=ReviewAuthority(H,H,lambda kind,payload:kind!="ua_project_cycle")
+        deny=ReviewAuthority(H,H,lambda kind,payload:kind!=("ua_project_grant" if append else "ua_project_cycle"))
         with self.assertRaisesRegex(ValueError,"verification rejected"):
             execute(deny)
         self.assertEqual(self.c.inspect(),[])
+        if append:
+            self.assertEqual(execute()["status"],"AWAITING_APPROVED_CANDIDATES")
+            prior=ClosedLoopController(controller_root).state("paper-a")
+            original=prior["native_candidate_bindings"]["paper-a-0"]
+            self.assertNotIn("ua_cycle_final",prior)
+            self.assertEqual(handoffs,[])
+            import copy
+            invalid=copy.deepcopy(second)
+            invalid["assignments"][0].update(value=110,range=[80,110])
+            cases[0]["trials"].append(invalid)
+            with self.assertRaisesRegex(PermissionError,"physical range"):
+                execute()
+            cases[0]["trials"][-1]=second
+            self.assertEqual(project_sha256(project),stable)
+            cases[0]["trials"].reverse()
+            with self.assertRaisesRegex(PermissionError,"inventory changed"):
+                execute()
+            cases[0]["trials"].reverse()
+            deny_append=ReviewAuthority(H,H,lambda kind,payload:kind!="ua_trial_inventory_append")
+            with self.assertRaisesRegex(ValueError,"verification rejected"):
+                execute(deny_append)
+            self.assertEqual(actual_calls,["paper-a-0"])
+            cases[0]["sealed"]=True
         with self.assertRaisesRegex(RuntimeError,"pre-reservation interruption"):
             execute()
         self.assertEqual(actual_calls,["paper-a-0"])
@@ -529,6 +568,13 @@ class NativeBridgeTests(unittest.TestCase):
                 self.assertEqual(timing["verified_elapsed_ns"],count*40*NS)
                 self.assertEqual(timing["remaining_settled_ns"],(14400-count*40)*NS)
         archive=controller.state("paper-a")["native_candidate_archive"]
+        if append:
+            self.assertEqual(controller.state("paper-a")["native_candidate_bindings"]["paper-a-0"],original)
+            self.assertEqual(project_sha256(project),stable)
+            cases[0]["sealed"]=False
+            with self.assertRaisesRegex(PermissionError,"inventory changed"):
+                execute()
+            cases[0]["sealed"]=True
         self.assertEqual(archive["paper-a-0"]["comparison"]["numeric_comparison_status"],"FAIL")
         self.assertEqual(archive["paper-a-1"]["comparison"]["numeric_comparison_status"],"PASS")
         self.assertEqual(archive["paper-a-1"]["comparison"]["status"],"CONDITIONAL")

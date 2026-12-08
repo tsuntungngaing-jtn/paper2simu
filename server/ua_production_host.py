@@ -383,7 +383,7 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
     # Composition config must remain byte-identical for new writes. Readback
     # and terminal cleanup are not dependent on a current submission grant.
     def verify(kind,payload):
-        if kind in {"ua_project_cycle","ua_case_trial","native_a04_endpoint_isolation",
+        if kind in {"ua_project_cycle","ua_project_grant","ua_trial_inventory_append","ua_case_trial","native_a04_endpoint_isolation",
                     "native_a04_write_grant","ua_native_review_context","ua_native_role_signer_enrollment",
                     "ua_native_gateway_dispatch_bindings","ua_native_role_signer_binding"}:
             if protected(config_path,administrator_sid).read_bytes()!=raw:
