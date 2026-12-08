@@ -56,11 +56,11 @@ def _controls(policy, operation_id, *, idle, observer):
     from .pc10_research import operation_ids
     return observe_exclusive_scope(scope, resource_id=p["resource_id"], host=p["host"],
                 roots=p["roots"], operation_ids=operation_ids(p), operation_id=operation_id,
-                sid=policy.sid, idle=idle, observer=observer)
+                sid=policy.sid, idle=idle, observer=observer, allow_standing=True)
 
 
 def observe_exclusive_scope(scope, *, resource_id, host, roots, operation_ids, operation_id,
-                            sid, idle, observer=observe_local, project_sha256=None):
+                            sid, idle, observer=observe_local, project_sha256=None, allow_standing=False):
     """Common current physical-resource observation, not a grant or historical release.
 
     The caller must already authenticate its original resource disposition.
@@ -75,6 +75,7 @@ def observe_exclusive_scope(scope, *, resource_id, host, roots, operation_ids, o
     fields = {"schema", "epoch_id", "resource_id", "host", "roots", selector,
               "license_type", "license_evidence", "coverage_evidence", "excluded_entries", "records"}
     if standing:
+        require(allow_standing, "standing local recovery requires the protected baseline host")
         fields.add("origin_directory")
     require(isinstance(scope, dict) and set(scope) == fields
         and scope["schema"] in {"current-resource-admission/1","current-resource-admission/2",
@@ -159,6 +160,7 @@ def _standing_records(scope, roots, sid):
     inputs. An unrecorded job is not silently cleared.
     """
     directory = protected(scope["origin_directory"], sid)
+    protected(directory.parent, sid)
     require(directory.is_dir() and not any(directory.is_relative_to(root) for root in roots),
             "standing origin directory must be private and outside enrolled output roots")
     records = list(scope["records"])
