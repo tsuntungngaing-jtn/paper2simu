@@ -312,6 +312,66 @@ def reconcile_terminal(*, runtime, clock, authority, operation_id, end_event, te
     return dict(result,resource_retained=False,existing=False)
 
 
+def reconcile_reserved(*, runtime, clock, authority, operation_id, reserve_event, never_started_event, proof):
+    """Recover the original *reserved* claim, including a crash before the
+    first clock append. No launch/retry, new grant, or inferred zero time.
+
+    A trusted independent recovery observer must establish actual absence of
+    a native start and owned process. A launching/running claim is ineligible.
+    Both append operations precede release; a crash between them is replayed
+    with the same immutable evidence, not with a new operation.
+    """
+    c=shared_guard.coordinator(runtime,required=True)
+    row=c.get(operation_id=operation_id)
+    if not row or row["kind"]!="native_solve" or row["state"]!="reserved":
+        raise ValueError("original reserved-only claim required")
+    request=row["request"]
+    contract,attempt=clock.attempt(operation_id)
+    st=c.path.stat()
+    expected=content_digest(dict(path=str(c.path),device=st.st_dev,inode=st.st_ino,resource_id=c.resource_id))
+    run=request["native_run_id"]
+    scope=request["scope"]
+    if (request["clock_path"]!=str(clock.path) or contract["coordinator_identity"]!=expected
+            or contract["resource_id"]!=c.resource_id or contract["case_id"]!=scope["case_id"]
+            or scope["operation_id"]!=operation_id or scope["resource_id"]!=c.resource_id
+            or not isinstance(reserve_event,dict) or not isinstance(never_started_event,dict)
+            or not isinstance(proof,dict)
+            or set(attempt or {})-{"reserve","never_started"}):
+        raise ValueError("original reserved clock/claim binding unresolved")
+    required=dict(operation_id=operation_id,native_run_id=run,claim_id=row["job_id"],
+                  owner=row["owner"],case_id=scope["case_id"],resource_id=c.resource_id,
+                  grant_sha256=request["grant_sha256"],provider=scope["route"],
+                  evidence_sha256=request["grant_sha256"])
+    if (any(reserve_event.get(k)!=v for k,v in required.items())
+            or never_started_event.get("operation_id")!=operation_id
+            or never_started_event.get("native_run_id")!=run
+            or proof.get("job_id")!=row["job_id"] or proof.get("native_run_id")!=run
+            or proof.get("never_started") is not True or proof.get("original_launcher_fenced") is not True
+            or type(proof.get("active_processes")) is not int or proof["active_processes"]!=0
+            or not digest(proof.get("evidence_sha256"))
+            or never_started_event.get("evidence_sha256")!=proof["evidence_sha256"]):
+        raise ValueError("actual original never-started proof required")
+    require_verified(authority,"native_solve_reserved_reconciliation",
+                     {"original_request":request,"job_id":row["job_id"],"proof":proof,
+                      "reserve":reserve_event,"never_started":never_started_event})
+    if row["released"]:
+        if ((attempt or {}).get("reserve")!=reserve_event
+                or (attempt or {}).get("never_started")!=never_started_event
+                or row["proof"]!={"never_started":True,"evidence":proof}):
+            raise ValueError("released reserved operation evidence conflict")
+        return dict(clock.status(),resource_retained=False,existing=True)
+    # Reserved rows cannot be launched concurrently by a recovery-only
+    # service: the independent verifier must establish that the original
+    # launcher has lost execution authority and cannot resume this claim.
+    # Coordinator release itself atomically checks reserved state. The
+    # independent authority must establish the original launcher is fenced;
+    # this function does not create a fence or infer it from the claim state.
+    clock.append("reserve",reserve_event)
+    result=clock.append("never_started",never_started_event)
+    c.release(row["job_id"],row["owner"],{"never_started":True,"evidence":proof})
+    return dict(result,resource_retained=False,existing=False)
+
+
 def execute_enrolled(bridge,scope,*,native_run_id,capability_receipt,adapter):
     """Host-side adapter protocol: preparation -> held solve -> save -> terminal.
 

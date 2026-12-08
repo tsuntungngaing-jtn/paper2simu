@@ -559,6 +559,41 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertFalse(gate.verify("native_a04_write_grant",{"scope":scope}))
         self.assertTrue(gate.verify("native_solve_terminal",{"scope":scope}))
 
+    def test_reserved_crash_reconciliation_after_expiry(self):
+        from server.native_execution_bridge import reconcile_reserved
+        scope=self.scope()
+        # Simulate failure between canonical reserve and clock append.
+        def fail(phase,event,observation):
+            raise OSError("controlled crash before clock append")
+        self.bridge.record_clock_event=fail
+        with self.assertRaisesRegex(OSError,"before clock append"):
+            self.bridge.reserve(scope,native_run_id="run1",capability_receipt=self.capability(scope))
+        row=self.c.get(operation_id=scope["operation_id"])
+        self.assertFalse(row["released"])
+        self.assertFalse(self.clock.attempt(scope["operation_id"])[1])
+        self.now=scope["expires_ns"]+NS
+        reserve=dict(operation_id=scope["operation_id"],native_run_id="run1",at_ns=100*NS,
+                     evidence_sha256=row["request"]["grant_sha256"],provider=scope["route"],
+                     claim_id=row["job_id"],owner=row["owner"],resource_id="resource",
+                     case_id=scope["case_id"],grant_sha256=row["request"]["grant_sha256"])
+        event=dict(operation_id=scope["operation_id"],native_run_id="run1",at_ns=self.now,evidence_sha256=H)
+        proof=dict(job_id=row["job_id"],native_run_id="run1",never_started=True,
+                   original_launcher_fenced=True,active_processes=0,evidence_sha256=H)
+        def run(auth=self.authority, p=proof):
+            return reconcile_reserved(runtime=self.runtime,clock=self.clock,authority=auth,
+                        operation_id=scope["operation_id"],reserve_event=reserve,
+                        never_started_event=event,proof=p)
+        with self.assertRaisesRegex(ValueError,"never-started proof"):
+            run(p=dict(proof,original_launcher_fenced=False))
+        with self.assertRaisesRegex(ValueError,"verification rejected"):
+            run(ReviewAuthority(H,H,lambda k,v:False))
+        self.assertFalse(self.c.get(operation_id=scope["operation_id"])["released"])
+        self.assertEqual(run()["remaining_settled_ns"],240*NS)
+        self.assertTrue(run()["existing"])
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],0)
+        self.assertEqual(self.clock.status()["pending_operations"],[])
+        self.assertEqual(self.stopped,[])
+
     def test_native_clock_route_is_separate(self):
         scope=self.scope()
         request=dict(solver="fluent",operation="solve",original_job_state="VERIFIED_IDLE",
