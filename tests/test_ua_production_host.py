@@ -354,6 +354,21 @@ class ProductionComposition(TestCase):
         self.assertEqual(len(self.workers),1)
         self.assertEqual(self.started_calls,["A05","A07"])
 
+    def test_other_host_resource_receipt_stops_before_local_coordinator_or_gateway(self):
+        receipt=json.loads(self.resource.read_bytes())
+        receipt["host"]=socket.gethostname()+"-different-resource-host"
+        self.resource.write_bytes(canonical(receipt))
+        self.config["resource_receipt"]=dict(path=str(self.resource),sha256=sha_file(self.resource))
+        self.config_path.write_bytes(canonical(self.config))
+        for launch in (False,True):
+            with self.subTest(launch=launch), patch("server.shared_guard.coordinator") as open_domain:
+                with self.assertRaisesRegex(PermissionError,"RESOURCE_EXECUTION_HOST_MISMATCH"):
+                    self.execute(launch=launch)
+                open_domain.assert_not_called()
+        self.assertEqual(self.gateway_opened,[])
+        self.assertEqual(self.workers,[])
+        self.assertEqual(self.c.inspect(),[])
+
     def test_project_inventory_rejects_path_collisions_before_gateway_launch(self):
         trial=self.config["project"]["cases"][0]["trials"][0]
         original=trial["summary_path"]

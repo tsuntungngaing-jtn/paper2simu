@@ -213,6 +213,44 @@ def _peer(scope, registry, sid):
                 process_id=me["pid"],process_created_ns=me["birth_ns"])
 
 
+def read_local_resource_receipt(config,administrator_sid,resource_id,*,protect):
+    """Read the actual resource host's protected receipt before opening local
+    ledgers or launching role processes. Controller identity is not the
+    resource host identity; this entry must execute on the resource host.
+    """
+    ref=config["resource_receipt"]
+    path=protect(ref["path"],administrator_sid)
+    protect(path.parent,administrator_sid)
+    resource=read_ref(ref,administrator_sid,protect=protect)
+    require(isinstance(resource,dict)
+            and resource.get("resource_id")==resource_id
+            and isinstance(resource.get("host"),str)
+            and resource["host"].casefold()==socket.gethostname().casefold()
+            and resource.get("administrator_sid")==administrator_sid,
+            "RESOURCE_EXECUTION_HOST_MISMATCH: original resource host/administrator required")
+    require(resource.get("disposition")=="EXCLUSIVE_ADMITTED"
+            and isinstance(resource.get("roots"),list)
+            and isinstance(resource.get("observations"),list) and resource["observations"]
+            and isinstance(resource.get("current_admission"),dict),
+            "actual original exclusive resource and current control receipt required")
+    return resource
+
+
+def verify_local_resource_receipt(config,resource,authority,administrator_sid,roots,*,protect):
+    """Same verification at the enrolled gateway and native composition entry."""
+    ref=config["resource_receipt"]
+    path=protect(ref["path"],administrator_sid)
+    require(not any(path.is_relative_to(root) for root in roots)
+            and {canonical(x) for x in resource["roots"]}==set(roots),
+            "original resource roots or protected receipt differ")
+    for item in resource["observations"]:
+        p=protect(item["path"],administrator_sid)
+        require(not any(p.is_relative_to(root) for root in roots)
+                and p.is_file() and sha_file(p)==item["sha256"],
+                "original resource evidence changed")
+    require_verified(authority,"ua_original_resource_receipt",{"reference":ref,"receipt":resource})
+
+
 def _pending_trials(project,coordinator):
     """Only claim-free original operations may need fresh launch admission.
 
@@ -471,6 +509,7 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
     validate_host_configuration(config)
     require_verified(authority,"ua_production_host_configuration",config)
     project=config["project"]; ops=config["operations"]
+    resource=read_local_resource_receipt(config,administrator_sid,runtime.resource_id,protect=protected)
     c=shared_guard.coordinator(runtime,required=True)
     roots=c.roots()
     require(not any(config_path.is_relative_to(p) for p in roots),"private host configuration required")
@@ -487,18 +526,7 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways):
     # baseline-only local history exceptions into the strict lane.
     from .current_resource_admission import observe_exclusive_scope, observe_local
     resource_ref=config["resource_receipt"]
-    _private(resource_ref["path"],administrator_sid,roots)
-    resource=read_ref(resource_ref,administrator_sid,protect=protected)
-    require(resource.get("resource_id")==c.resource_id
-            and resource.get("host","").casefold()==socket.gethostname().casefold()
-            and resource.get("administrator_sid")==administrator_sid
-            and resource.get("disposition")=="EXCLUSIVE_ADMITTED"
-            and isinstance(resource.get("roots"),list)
-            and {canonical(x) for x in resource["roots"]}==set(roots)
-            and isinstance(resource.get("observations"),list) and resource["observations"]
-            and isinstance(resource.get("current_admission"),dict),
-            "actual original exclusive resource and current control receipt required")
-    require_verified(authority,"ua_original_resource_receipt",{"reference":resource_ref,"receipt":resource})
+    verify_local_resource_receipt(config,resource,authority,administrator_sid,roots,protect=protected)
     project_scope=resource["current_admission"].get("schema")=="current-resource-admission/2"
     grant_sha=project_sha256(project) if project_scope else None
     trial_map={t["scope"]["operation_id"]:(case,t) for case,t in trials}

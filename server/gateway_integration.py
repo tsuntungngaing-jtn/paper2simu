@@ -102,7 +102,8 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     from contextlib import ExitStack
     import time
     from .pc10_host_primitives import protected
-    from .ua_production_host import run_ua_project, validate_host_configuration, signed_project_authority, _peer, _pending_trials
+    from .ua_production_host import (run_ua_project, validate_host_configuration, signed_project_authority,
+        _peer, _pending_trials, read_local_resource_receipt, verify_local_resource_receipt)
     from .ua_case_cycle import _validate, project_authorized, project_sha256, APPEND_SCHEMA
     from .review_authority import require_permission as require
     from .autonomous_a04_review import KINDS
@@ -116,7 +117,9 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     config=json.loads(raw)
     validate_host_configuration(config)
     require_verified(authority,"ua_production_host_configuration",config)
+    resource=read_local_resource_receipt(config,administrator_sid,runtime.resource_id,protect=protected)
     c=shared_guard.coordinator(runtime,required=True)
+    verify_local_resource_receipt(config,resource,authority,administrator_sid,c.roots(),protect=protected)
     # Verify the real signed v2 grant before opening provider services.
     project_authority=signed_project_authority(config,authority,administrator_sid,c.roots(),protect=protected)
     require(project_authorized(project_authority,config["project"]),"trusted UA project verification rejected")
