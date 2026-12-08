@@ -1,0 +1,231 @@
+"""Host-only bounded UA case-cycle consumer; no issuer, ledger or clock creation.
+
+A trusted host supplies the original project authorization, enrolled strict
+bridge/adapter and independently observed terminal evidence. This module
+schedules only exact approved conditional trials, never invents authority or
+scientific results and never falls back to the historical executor.
+"""
+import json
+import hashlib
+from pathlib import Path
+import time
+from .a04_resource_gate import FIELDS
+from .autonomous_exploration import interaction_mode, validate_candidate
+from .native_first import UA_CONTRACT, digest
+from .native_execution_bridge import NativeExecutionBridge, execute_ua_enrolled
+from .native_solve_accounting import NS
+from .orchestrator import ClosedLoopController
+from .persistent_native_clock import PersistentNativeClock
+from .pc10_host_primitives import protected, canonical, sha_file
+from .review_authority import ReviewAuthority, content_digest, require_verified, require_permission as require
+from . import shared_guard
+
+SCHEMA="ua-case-cycle/1"
+CASE_FIELDS={"case_id","spec","clock_path","clock_contract_sha256","trials"}
+TRIAL_FIELDS={"scope","capability","native_run_id","assignments","summary_path"}
+
+
+def _validate(project, authority, coordinator, now, protect, sid):
+    require(isinstance(project,dict) and set(project)=={
+        "schema","project_id","plan_sha256","resource_id","controller_root","expires_ns","cases"}
+        and project["schema"]==SCHEMA and isinstance(authority,ReviewAuthority)
+        and project["plan_sha256"]==authority.plan_sha256
+        and project["resource_id"]==coordinator.resource_id
+        and isinstance(project["project_id"],str) and project["project_id"].strip()
+        and type(project["expires_ns"]) is int and now<project["expires_ns"],
+        "exact current approved UA project required")
+    require_verified(authority,"ua_project_cycle",project)
+    root=protect(project["controller_root"],sid)
+    require(root.is_dir() and not any(root.is_relative_to(p) for p in coordinator.roots()),
+            "original private controller root required")
+    require(isinstance(project["cases"],list) and project["cases"],"approved cases required")
+    seen_cases,seen_ops,seen_runs,seen_summaries=set(),set(),set(),set()
+    for case in project["cases"]:
+        require(isinstance(case,dict) and set(case)==CASE_FIELDS
+                and isinstance(case["case_id"],str) and case["case_id"]
+                and case["case_id"] not in seen_cases
+                and digest(case["clock_contract_sha256"])
+                and interaction_mode(case["spec"])=="AI_ONLY"
+                and case["spec"].get("current_task","solve")=="solve"
+                and bool(case["spec"].get("acceptance_spec",{}).get("criteria")),
+                "exact approved AI_ONLY case and scientific contract required")
+        seen_cases.add(case["case_id"])
+        path=protect(case["clock_path"],sid)
+        require(path.is_file() and not any(path.is_relative_to(p) for p in coordinator.roots()),
+                "existing private native clock required")
+        trials=case["trials"]
+        require(isinstance(trials,list) and 0<len(trials)<=case["spec"]["exploration_policy"]["max_candidates"],
+                "approved finite candidate inventory required")
+        candidate_ids=set()
+        for trial in trials:
+            require(isinstance(trial,dict) and set(trial)==TRIAL_FIELDS,"exact trial inventory required")
+            s=trial["scope"]
+            require(isinstance(s,dict) and set(s)==FIELDS and s["case_id"]==case["case_id"]
+                    and s["resource_id"]==project["resource_id"] and s["plan_sha256"]==project["plan_sha256"]
+                    and s["operation"] in {"solve","replay"} and type(s["expires_ns"]) is int
+                    and s["expires_ns"]<=project["expires_ns"]
+                    and isinstance(s["operation_id"],str) and s["operation_id"] not in seen_ops
+                    and isinstance(trial["native_run_id"],str) and trial["native_run_id"] not in seen_runs
+                    and isinstance(trial["capability"],dict) and trial["capability"].get("ua_contract")==UA_CONTRACT,
+                    "trial outside approved strict case scope")
+            cid=validate_candidate(case["spec"],trial["assignments"])["candidate_id"]
+            require(cid not in candidate_ids,"candidate duplicated in original case")
+            candidate_ids.add(cid)
+            summary=Path(trial["summary_path"])
+            require(summary.is_absolute() and summary.resolve()==summary and summary not in seen_summaries,
+                    "unique original summary path required")
+            parent=protect(summary.parent,sid)
+            require(not any(parent.is_relative_to(p) for p in coordinator.roots()),
+                    "summary must be outside native writable roots")
+            seen_ops.add(s["operation_id"]); seen_runs.add(trial["native_run_id"]); seen_summaries.add(summary)
+    return root
+
+
+def _read_result(c,clock,trial,candidate_id,authority,sid,protect):
+    """Use only a released original claim, authenticated phase history and
+    protected result bytes bound to terminal evidence. No callback result labels."""
+    s=trial["scope"]; oid=s["operation_id"]; run=trial["native_run_id"]
+    row=c.get(operation_id=oid)
+    require(row is not None and row["kind"]=="native_solve" and row["released"],
+            "original native claim unresolved")
+    req=row["request"]
+    contract,phases=clock.attempt(oid)
+    require(req.get("scope")==s and req.get("native_run_id")==run
+            and req.get("clock_path")==str(clock.path) and req.get("ua_contract")==UA_CONTRACT
+            and isinstance(req.get("initial_native_review"),dict)
+            and set(phases or {})=={"reserve","start","end","terminal"}
+            and phases["reserve"]["claim_id"]==row["job_id"]
+            and phases["reserve"]["owner"]==row["owner"]
+            and phases["reserve"]["grant_sha256"]==req["grant_sha256"]
+            and all(p["native_run_id"]==run for p in phases.values()),
+            "original strict claim and native phase history differ")
+    path=protect(trial["summary_path"],sid)
+    raw=path.read_bytes(); sha=hashlib.sha256(raw).hexdigest()
+    proof=row["proof"]["evidence"]
+    require(proof["job_id"]==row["job_id"] and proof["native_run_id"]==run
+            and proof["active_processes"]==0 and proof["evidence_sha256"]==sha
+            and phases["terminal"]["evidence_sha256"]==sha,
+            "terminal evidence does not bind protected summary")
+    data=json.loads(raw)
+    require(isinstance(data,dict) and set(data)=={"case_id","operation_id","native_run_id",
+            "model_sha256","candidate_id","artifacts","saved","observations"}
+            and (data["case_id"],data["operation_id"],data["native_run_id"],data["model_sha256"],data["candidate_id"])
+            ==(s["case_id"],oid,run,s["model_sha256"],candidate_id)
+            and isinstance(data["artifacts"],list) and bool(data["artifacts"])
+            and isinstance(data["saved"],dict) and data["saved"].get("reopened_nonempty") is True
+            and isinstance(data["observations"],dict),"exact reopened candidate result required")
+    root=Path(s["output_root"])
+    for ref in data["artifacts"]:
+        require(isinstance(ref,dict) and set(ref)=={"path","sha256"} and digest(ref["sha256"]),
+                "original artifact reference required")
+        p=canonical(ref["path"])
+        require(p.is_file() and p.is_relative_to(root) and sha_file(p)==ref["sha256"],
+                "original output artifact changed or outside scope")
+    require(any(ref["path"]==data["saved"].get("result_path") and
+                ref["sha256"]==data["saved"].get("result_sha256") for ref in data["artifacts"]),
+            "reopened artifact not retained")
+    ref={"path":str(path),"sha256":sha}
+    require_verified(authority,"ua_original_native_result",{"scope":s,"summary":data,"reference":ref,
+                     "original_request":req,"terminal":proof,"phases":phases})
+    # Per-operation clock evidence is stable even after subsequent case trials.
+    result=dict(operation=s,operation_id=oid,native_run_id=run,resource_id=c.resource_id,
+                job_id=row["job_id"],status="OBSERVATION_COMPLETE",artifacts=data["artifacts"],
+                saved=data["saved"],terminal=proof,case_clock={
+                    "contract_sha256":contract["contract_sha256"],
+                    "start_ns":phases["start"]["at_ns"],"end_ns":phases["end"]["at_ns"],
+                    "verified_elapsed_ns":phases["end"]["at_ns"]-phases["start"]["at_ns"]})
+    return result,ref,data["observations"]
+
+
+def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_factory,
+                       now_ns=time.time_ns,protect=protected):
+    """Run finite approved AI_ONLY cases, reuse originals on restart, never retry
+    an unresolved operation. Trusted host creates actual enrolled adapters.
+    Return conditional numeric comparison and explicit independently accepted
+    handoff; no scientific PASS is manufactured."""
+    project=json.loads(json.dumps(project,allow_nan=False))
+    require(callable(bridge_factory) and callable(now_ns),"trusted strict adapter factory required")
+    c=shared_guard.coordinator(runtime,required=True)
+    root=_validate(project,authority,c,now_ns(),protect,administrator_sid)
+    ctrl=ClosedLoopController(root)
+    completed=[]
+    for case in project["cases"]:
+        cid=case["case_id"]; spec=case["spec"]
+        clock=PersistentNativeClock(case["clock_path"],authority,now_ns=now_ns)
+        contract,_=clock.attempt(case["trials"][0]["scope"]["operation_id"])
+        require(contract["case_id"]==cid and contract["resource_id"]==c.resource_id
+                and contract["contract_sha256"]==case["clock_contract_sha256"]
+                and contract["budget_seconds"]==14400,"original four-hour native clock required")
+        st=c.path.stat()
+        require(contract["coordinator_identity"]==content_digest(dict(path=str(c.path),device=st.st_dev,
+                inode=st.st_ino,resource_id=c.resource_id)),"original coordinator identity differs")
+        try:
+            ctrl.resume(cid,spec)
+        except KeyError:
+            ctrl.start(cid,spec)
+        state=ctrl.state(cid)
+        approved_ops={t["scope"]["operation_id"] for t in case["trials"]}
+        require(set(state.get("native_candidate_bindings",{}))<=approved_ops,
+                "existing case operations outside approved cycle; reconcile")
+        for trial in case["trials"]:
+            s=trial["scope"]; oid=s["operation_id"]; run=trial["native_run_id"]
+            candidate=validate_candidate(spec,trial["assignments"])
+            candidate_id=candidate["candidate_id"]
+            binding=dict(resource_id=c.resource_id,clock_path=str(clock.path),
+                         contract_sha256=contract["contract_sha256"],operation_sha256=content_digest(s),
+                         trial_sha256=content_digest(trial),project_sha256=content_digest(project))
+            state=ctrl.state(cid)
+            old=state.get("native_candidate_bindings",{}).get(oid)
+            row=c.get(operation_id=oid)
+            archived=state.get("native_candidate_archive",{}).get(oid)
+            if old is not None:
+                require(old["binding"]==binding and old["candidate_id"]==candidate_id
+                        and old["native_run_id"]==run,"original case trial identity changed")
+            if row is not None:
+                require(old is not None,"original claim lacks original case binding")
+                if not row["released"]:
+                    return dict(status="HOLD_ORIGINAL_NATIVE_OPERATION",case_id=cid,operation_id=oid,completed=completed)
+            else:
+                require(archived is None and run not in state["runs"],"original claim missing for recorded run")
+                view=clock.status()
+                if not view["can_reserve"]:
+                    return dict(status="HOLD_ORIGINAL_CLOCK",case_id=cid,clock=view,completed=completed)
+                require(now_ns()<min(project["expires_ns"],s["expires_ns"]),"approved submission window expired")
+                require_verified(authority,"ua_project_cycle",project)
+                require_verified(authority,"ua_case_trial",{"project_sha256":content_digest(project),"case":case,"trial":trial})
+                if old is None:
+                    ctrl.propose_exploration(cid,trial["assignments"])
+                    selected=ctrl.select_exploration(cid,candidate_id)
+                    if not selected["dependency_admission"]["success"]:
+                        return dict(status="HOLD_SCIENTIFIC_DEPENDENCY",case_id=cid,completed=completed)
+                    state=ctrl.state(cid)
+                    if (state.get("last_mutation") or {}).get("note")!=candidate_id:
+                        ctrl.mutate_model(cid,"conditional_parameter_candidate",candidate_id)
+                ctrl.bind_native_candidate(cid,candidate_id,oid,run,binding)
+                require(not Path(trial["summary_path"]).exists(),"unexpected original summary without claim")
+                bridge,adapter=bridge_factory(case,trial,clock)
+                require(isinstance(bridge,NativeExecutionBridge) and bridge.runtime is runtime
+                        and bridge.clock is clock and bridge.observe_baseline is None
+                        and callable(bridge.ua_review_bundle) and bridge.authority.plan_sha256==authority.plan_sha256,
+                        "original strict native execution bridge required")
+                execute_ua_enrolled(bridge,s,native_run_id=run,capability_receipt=trial["capability"],adapter=adapter)
+            result,ref,observations=_read_result(c,clock,trial,candidate_id,authority,administrator_sid,protect)
+            record=ctrl.consume_native_candidate(cid,oid,result,ref)
+            if archived is None:
+                comparison=ctrl.evaluate_acceptance(cid,run,record["model_revision"],record["spec_revision"],observations)
+                ctrl.archive_native_candidate(cid,oid,comparison)
+            else:
+                require(archived["run"]==record,"archived original run changed")
+        state=ctrl.state(cid)
+        final=dict(case_id=cid,project_sha256=content_digest(project),
+                   clock=clock.status(),candidate_archive=state["native_candidate_archive"],
+                   scientific_status="CONDITIONAL",handoff=True)
+        require(not final["clock"]["pending_operations"],"original clock not settled")
+        require_verified(authority,"ua_case_cycle_handoff",final)
+        existing=state.get("ua_cycle_final")
+        require(existing is None or existing==final,"original case final record changed")
+        if existing is None:
+            state["ua_cycle_final"]=final
+            ctrl.store.save(state)
+        completed.append(cid)
+    return dict(status="APPROVED_CASES_COMPLETED",completed=completed,scientific_acceptance="NOT_ESTABLISHED")
