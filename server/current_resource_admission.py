@@ -70,11 +70,15 @@ def observe_exclusive_scope(scope, *, resource_id, host, roots, operation_ids, o
     # administrator-approved project disposition, never an inferred upgrade
     # from /1. The strict host verifies signed project and derived trial first.
     project_bound=isinstance(scope,dict) and scope.get("schema")=="current-resource-admission/2"
+    standing=isinstance(scope,dict) and scope.get("schema")=="current-resource-admission/3"
     selector="project_sha256" if project_bound else "operation_ids"
-    require(isinstance(scope, dict) and set(scope) == {
-        "schema", "epoch_id", "resource_id", "host", "roots", selector,
-        "license_type", "license_evidence", "coverage_evidence", "excluded_entries", "records"}
-        and scope["schema"] in {"current-resource-admission/1","current-resource-admission/2"}
+    fields = {"schema", "epoch_id", "resource_id", "host", "roots", selector,
+              "license_type", "license_evidence", "coverage_evidence", "excluded_entries", "records"}
+    if standing:
+        fields.add("origin_directory")
+    require(isinstance(scope, dict) and set(scope) == fields
+        and scope["schema"] in {"current-resource-admission/1","current-resource-admission/2",
+                                "current-resource-admission/3"}
         and isinstance(scope["epoch_id"], str) and scope["epoch_id"]
         and scope["resource_id"] == resource_id
         and scope["host"].casefold() == host.casefold()
@@ -147,7 +151,29 @@ def observe_exclusive_scope(scope, *, resource_id, host, roots, operation_ids, o
     return scope, boot.timestamp(), observation
 
 
-def current_records(policy, roots, operation_id, *, observer=observe_local, idle=True):
+def _standing_records(scope, roots, sid):
+    """Read original provenance from the once-enrolled protected directory.
+
+    The fixed resource policy, not a writable manifest or caller assertion,
+    authorizes this path. Existing /1 associations remain valid migration
+    inputs. An unrecorded job is not silently cleared.
+    """
+    directory = protected(scope["origin_directory"], sid)
+    require(directory.is_dir() and not any(directory.is_relative_to(root) for root in roots),
+            "standing origin directory must be private and outside enrolled output roots")
+    records = list(scope["records"])
+    for path in sorted(directory.iterdir()):
+        if path.suffix != ".json":
+            continue
+        original = json.loads(protected(path, sid).read_bytes())
+        require(isinstance(original, dict) and set(original) == {"manifest", "origin"},
+                "invalid protected original history association")
+        records.append(original)
+    return records
+
+
+def current_records(policy, roots, operation_id, *, observer=observe_local, idle=True,
+                    signed_receipts=None):
     checked = _controls(policy, operation_id, idle=idle, observer=observer)
     if checked is None:
         return None
@@ -155,8 +181,11 @@ def current_records(policy, roots, operation_id, *, observer=observe_local, idle
     if not idle:
         return {"observation": observation}
     require(isinstance(scope["records"], list), "explicit original record inventory required")
+    standing = scope["schema"] == "current-resource-admission/3"
+    inventory = _standing_records(scope, roots, policy.sid) if standing else scope["records"]
     records = {}
-    for item in scope["records"]:
+    seen = set()
+    for item in inventory:
         require(isinstance(item, dict) and set(item) == {"manifest", "origin"},
                 "exact history association required")
         ref = item["manifest"]
@@ -164,11 +193,20 @@ def current_records(policy, roots, operation_id, *, observer=observe_local, idle
                 and digest(ref["sha256"]), "exact original manifest reference required")
         path = canonical(ref["path"])
         require(path.parent.name == "job-manifests" and path.parent.parent in roots
-                and path.suffix == ".json" and path not in records and sha_file(path) == ref["sha256"],
+                and path.suffix == ".json" and path not in seen and sha_file(path) == ref["sha256"],
                 "original manifest bytes or resource binding differ")
+        seen.add(path)
         row = json.loads(path.read_bytes())
-        require(row.get("status") == "failed" and row.get("job_id") == path.stem
-                and not row.get("coordination_job_id"), "only uncoordinated failed history eligible")
+        # The signed exception remains available; do not count it a second
+        # time as automatic recovery. The signed verifier has already
+        # authenticated the original bytes under this Coordinator snapshot.
+        if standing and path in (signed_receipts or {}):
+            require(signed_receipts[path]["manifest_sha256"] == ref["sha256"],
+                    "signed and automatic original manifest conflict")
+            continue
+        eligible = {"failed", "queued", "running", "recovery_pending"} if standing else {"failed"}
+        require(row.get("status") in eligible and row.get("job_id") == path.stem
+                and not row.get("coordination_job_id"), "only eligible uncoordinated history may be recovered")
         origin = read_ref(item["origin"], policy.sid)
         require(set(origin) == {"job_id", "operation_id", "model_name", "study_name",
                                 "submitted_at", "case_id", "host_id", "resource_id",
@@ -194,7 +232,13 @@ def current_records(policy, roots, operation_id, *, observer=observe_local, idle
         _refs(origin["source_artifacts"], policy.sid)
         _check_execution_times(row, boot)
         records[path] = {"manifest_sha256": ref["sha256"], "job_id": row["job_id"],
-                         "operation_id": row.get("operation_id"), "historical_outcome": "failed",
-                         "historical_lifecycle": "ORIGINAL_EXIT_TIME_UNKNOWN",
+                         "operation_id": row.get("operation_id"), "historical_outcome": row["status"],
+                         "historical_lifecycle": ("LOCAL_PROCESS_ENDED_BY_BOOT_BOUNDARY" if standing
+                                                  else "ORIGINAL_EXIT_TIME_UNKNOWN"),
                          "current_resource_admission": "LOCAL_BOOT_AND_CONTROL_OBSERVED"}
+        if standing:
+            records[path].update(recovery_mode="STANDING_LOCAL_BOOT",
+                                 native_result="LOST_UNVERIFIED",
+                                 scientific_status="UNVERIFIED",
+                                 historical_budget="UNCHANGED")
     return {"records": records, "observation": observation, "historical_disposition_changed": False}
