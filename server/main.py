@@ -160,7 +160,7 @@ def create_server(runtime: Runtime | None = None, host="127.0.0.1", port=8765, p
 
     @mcp.tool()
     async def comsol_isolated_batch_status(operation_id: str, expected_execution_host: str | None = None,
-            expected_runtime_id: str | None = None, expected_runtime_source_sha256: str | None = None) -> dict:
+            expected_runtime_id: str | None = None, expected_runtime_source_sha256: str | None = None) -> dict[str, Any]:
         """Read original durable isolated state from the expected connector; unknown receipts never authorize relaunch."""
         return runtime.observed_job_status(operation_id=operation_id,isolated=True,
             expected_execution_host=expected_execution_host,expected_runtime_id=expected_runtime_id,
