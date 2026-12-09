@@ -204,7 +204,8 @@ def released_history_for_case(root, job, claim, next_case_id, original_bytes, *,
         return False
     case = job.get('task_case_id')
     op = job.get('operation_id')
-    if (not isinstance(case, str) or not case.strip() or (case == next_case_id and not bound_case)
+    if (not isinstance(case, str) or not case.strip() or (case == next_case_id and (not bound_case
+                or claim['request'].get('dispatch_case_clock') != bound_case))
             or not isinstance(op, str) or not op.strip()):
         return False
     proof = claim.get('proof')
@@ -247,7 +248,7 @@ def unresolved_queue_jobs(runtime, pending, next_case_id):
     c = coordinator(runtime)
     if c is None:
         return pending, {}
-    bound_case = bool(next_case_id and c.case(next_case_id))
+    bound_case = c.case(next_case_id) if next_case_id else None
     with c.history_snapshot() as (roots, rows):
         receipts = history_receipts(runtime, c, roots)
         claims = {row['job_id']: row for row in rows}

@@ -361,6 +361,9 @@ class Runtime:
                             'status': 'recovery_pending', 'existing_job': True, 'operation_id': operation_id,
                             'coordination_state': prior['state'], 'error': 'ORIGINAL_MANIFEST_UNAVAILABLE'}
                 if c:
+                    binding = c.case(job['task_case_id']) if job.get('task_case_id') else None
+                    if binding:
+                        request['dispatch_case_clock'] = binding
                     from .queue_owner import local_owner
                     owner = local_owner()
                     if owner:

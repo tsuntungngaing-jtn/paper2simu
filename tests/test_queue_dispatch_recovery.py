@@ -85,23 +85,33 @@ rt.executor.shutdown()
 def test_same_case_new_operation_preserves_bound_clock(local_history):
     from server.case_clock import CaseClock
     root,c,old,path,_=local_history
-    raw=path.read_bytes()
     clock_path=root.parent/"original-clock.sqlite"
     clock=CaseClock(clock_path)
-    state=clock.start("old-case",14400,300,1200,3600,False)
-    c.bind_case("old-case",clock_path,state)
+    state=clock.start("case-A",14400,300,1200,3600,False)
+    c.bind_case("case-A",clock_path,state)
     release_original(c,old,"terminal")
+    first=start_runtime(root,[])
+    persist=first._persist
+    def fail_final_publish(jid):
+        if first.jobs[jid]["status"]=="completed":
+            raise OSError("lost final callback")
+        persist(jid)
+    first._persist=fail_final_publish
+    accepted=first.submit_study("std1","m",operation_id="first",task_case_id="case-A")
+    first.executor.shutdown()
+    path=root/"job-manifests"/(accepted["job_id"]+".json")
+    raw=path.read_bytes()
     calls=[]
     rt=start_runtime(root,calls)
     try:
-        original=rt.submit_study("std1","m",operation_id="old-op",task_case_id="old-case")
+        original=rt.submit_study("std1","m",operation_id="first",task_case_id="case-A")
         assert original["existing_job"] and calls==[]
-        result=rt.submit_study("std1","m",operation_id="continue",task_case_id="old-case")
+        result=rt.submit_study("std1","m",operation_id="continue",task_case_id="case-A")
         assert result["success"],result
     finally:
         rt.executor.shutdown()
     assert calls==["std1"] and raw==path.read_bytes()
-    after=clock.status("old-case")
+    after=clock.status("case-A")
     for field in ("started_at_unix","deadline_at_unix","new_work_cutoff_unix","solve_limit_seconds"):
         assert state[field]==after[field]
 
