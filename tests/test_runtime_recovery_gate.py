@@ -134,6 +134,24 @@ class RuntimeRecoveryGateTests(unittest.TestCase):
         self.assertEqual(json.loads((root/"job-manifests/new.json").read_text())["status"], "failed")
         self.assertTrue(c.reserve("next", {}, "next-owner", "shared_call"))
 
+    def test_rejected_submit_after_enqueue_cannot_enter_native(self):
+        root, c = self.coordinated()
+        r = Runtime(output_root=root)
+        self.addCleanup(r.executor.shutdown)
+        callbacks = []
+        native = []
+        def enqueue_then_fail(fn):
+            callbacks.append(fn)
+            raise RuntimeError("thread start failed after enqueue")
+        with patch.object(r.executor, "submit", side_effect=enqueue_then_fail):
+            result = r._queue_job(self.job(), lambda: native.append("unexpected"))
+        self.assertEqual(result["error"], "JOB_SCHEDULING_FAILED")
+        self.assertTrue(c.get(operation_id="new-op")["released"])
+        self.assertEqual(len(callbacks), 1)
+        callbacks[0]()
+        self.assertEqual(native, [])
+        self.assertTrue(c.reserve("next", {}, "next-owner", "shared_call"))
+
     def test_cancel_retries_transient_manifest_error(self):
         root, c = self.coordinated()
         r = Runtime(output_root=root)

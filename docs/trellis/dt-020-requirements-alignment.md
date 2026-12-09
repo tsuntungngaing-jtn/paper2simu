@@ -32,3 +32,10 @@ This records the confirmed requirement, not site enrollment, a policy migration 
 Spec Kit-style constitution/specification/plan, Trellis Brainstorm confirmed answers, bidirectional RTM, BDD and SRE toil analysis are applied as development methods, not installed or invoked third-party CLIs. Each new guard needs a user decision or demonstrated essential invariant and a positive progress test plus negative safety test. Compare v0.4.0 (6cf6355), v0.6.2 and PR58 source/actual traces before claiming equivalence. Do not infer v0.4.0 safety from higher field throughput. The complete PR36–58 provenance audit and production call graph remain open.
 
 The current model ReadyProgress and RunningProgress only prove state departure. No stronger universal liveness or live native success is claimed. Candidate tests are not Windows process observations or live authorization.
+
+
+## Additional controlled recovery model
+
+RecoveryLifecycle.tla / .cfg are an abstract one-claim model of pre-start fencing, actual native start, unknown execution, observed terminal evidence, clock settlement, release and subsequent authorized submission. The existing verification release gate invokes TLC for both models. Conditional recovery progress assumes the original trusted observation is available and the modeled settlement/release action is weakly fair. A permanently unknown process need not progress. Continued next-operation admission assumes authorization and budget remain valid. This is not a refinement proof of Windows code, not a claim of real observation or policy migration.
+
+The scheduling admission latch prevents a worker queued before submit() raises from entering native execution. Controlled regression calls that stranded callback after the failure and requires zero native invocations and preserved release evidence.

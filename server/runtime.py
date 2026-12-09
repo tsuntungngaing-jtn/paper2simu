@@ -497,8 +497,15 @@ class Runtime:
                         'next_step': 'Restore write access to the output root before submitting.'}
             if operation_id:
                 self.operations[operation_id] = job_id
+            # submit() can enqueue before a thread-start error. The callback
+            # must not enter the native route until submission has returned.
+            admission_ready = threading.Event()
+            admitted = False
             try:
                 def coordinated_run():
+                    admission_ready.wait()
+                    if not admitted:
+                        return
                     def execute():
                         gate = shared_guard.case_admission(self, job.get('task_case_id'))
                         if not gate['allowed']:
@@ -512,6 +519,7 @@ class Runtime:
                         with self.lock:
                             self.jobs[job_id].update(status='recovery_pending', coordination_error=result)
                 future = self.executor.submit(coordinated_run)
+                admitted = True
             except RuntimeError as error:
                 job.update(status='failed', error={'type': type(error).__name__, 'message': str(error)},
                            completed_at=time.time())
@@ -519,8 +527,8 @@ class Runtime:
                     self._persist(job_id)
                 except (OSError, ValueError) as persist_error:
                     job['persistence_error'] = str(persist_error)
-                # ThreadPoolExecutor rejects submission before admitting a worker.
-                # Retain the failed scientific/operational record and original ID.
+                # The admission latch prevents native work even if submit()
+                # enqueued before raising. Keep the original failed record.
                 if claim:
                     try:
                         c.release(claim['job_id'], self.runtime_id,
@@ -530,6 +538,8 @@ class Runtime:
                         job['claim_release_error'] = str(exc)
                 return {'success': False, 'status': 'failed', 'error': 'JOB_SCHEDULING_FAILED',
                         'job_id': job_id, 'claim_release_error': job.get('claim_release_error')}
+            finally:
+                admission_ready.set()
             self.futures[job_id] = future
             if job.get('kind') == 'study':
                 self.latest_study_job = job_id
