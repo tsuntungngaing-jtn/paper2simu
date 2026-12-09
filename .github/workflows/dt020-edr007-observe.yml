@@ -1,0 +1,29 @@
+name: DT-020 development-only architecture observation
+on:
+  push:
+    branches: [audit/dt020-edr007-deslop]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Analyze immutable PR61 tree
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o analyzer.tgz https://github.com/deterministic-machines/deslop-please/releases/download/v0.2.0/deslop-please-x86_64-unknown-linux-musl-v0.2.0.tar.gz
+          echo 'af80470b3d7cccb7218e066f8d505d72492d00fc1736c5843955badbeef2ac0d  analyzer.tgz' | sha256sum -c -
+          tar xzf analyzer.tgz
+          tool=$(find "$RUNNER_TEMP" -type f -name deslop-please -print -quit)
+          cd "$GITHUB_WORKSPACE"
+          rc=0
+          "$tool" --lang python --json > "$RUNNER_TEMP/deslop.json" || rc=$?
+          echo "Analyzer exit $rc"
+          python -c 'import json,os; d=json.load(open(os.environ["RUNNER_TEMP"]+"/deslop.json")); print(type(d),len(d))'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dt020-deslop
+          path: ${{ runner.temp }}/deslop.json
