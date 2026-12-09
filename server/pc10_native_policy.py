@@ -186,6 +186,12 @@ class LocalPolicy:
                     row = json.loads(protected(path, self.sid).read_bytes())
                     event = payload["event"]
                     observation = row.get("observation")
+                    if "elapsed_mono_ns" in event:
+                        from .persistent_native_clock import observed_duration
+                        if (not isinstance(observation, dict) or payload["phase"] != "end"
+                                or type(event["elapsed_mono_ns"]) is not int
+                                or observed_duration(observation) != event["elapsed_mono_ns"]):
+                            return False
                     if "call_start_ns" in event and not (
                             payload["phase"] == "end" and isinstance(observation, dict)
                             and observation.get("phase") == "call_return"

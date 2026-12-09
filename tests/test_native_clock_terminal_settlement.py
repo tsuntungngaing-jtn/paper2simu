@@ -60,6 +60,13 @@ class TerminalSettlementTests(unittest.TestCase):
             self.assertEqual(state["verified_elapsed_ns"], 3*NS)
             self.assertEqual(state["remaining_settled_ns"], 7*NS)
 
+    def test_monotonic_worker_duration_survives_wall_clock_adjustment(self):
+        end = dict(self.event(8), call_start_ns=5*NS, elapsed_mono_ns=6*NS)
+        for _ in range(2):
+            state = self.reopen().settle_terminal(end, self.event(13))
+            self.assertEqual(state["verified_elapsed_ns"], 6*NS)
+            self.assertEqual(state["remaining_settled_ns"], 4*NS)
+
     def test_unobserved_end_never_inferred_from_exit(self):
         with self.assertRaises(ValueError):
             self.clock.settle_terminal(None, self.event(13))

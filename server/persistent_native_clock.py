@@ -26,8 +26,20 @@ for table in ("contract","events"):
 def encoded(value):
     return json.dumps(value,sort_keys=True,separators=(",",":"),allow_nan=False)
 
+def observed_duration(observation):
+    """Only same-call samples from the original Worker share a monotonic epoch."""
+    first = observation.get("call_start_mono_ns")
+    last = observation.get("call_end_mono_ns")
+    if type(first) is not int or type(last) is not int or not 0 <= first <= last:
+        raise ValueError("original Worker monotonic call interval required")
+    return last - first
+
+
 def interval_start(start, end):
     """Returned Workers measure entry after the pre-call acknowledgement."""
+    if end is not None and "elapsed_mono_ns" in end and (
+            "call_start_ns" not in end or type(end["elapsed_mono_ns"]) is not int or end["elapsed_mono_ns"] < 0):
+        raise ValueError("invalid measured Worker duration")
     if end is None or "call_start_ns" not in end:
         return start["at_ns"]
     actual = end["call_start_ns"]
@@ -121,6 +133,8 @@ class PersistentNativeClock:
                     end_ns=end["at_ns"] if end else None,start_evidence_sha256=(
                         end["evidence_sha256"] if end and "call_start_ns" in end else start["evidence_sha256"]),
                     end_evidence_sha256=end["evidence_sha256"] if end else None))
+                if end and "elapsed_mono_ns" in end:
+                    intervals[-1]["elapsed_mono_ns"] = end["elapsed_mono_ns"]
         p=project(case_id=contract["case_id"],budget_seconds=contract["budget_seconds"],
                   intervals=intervals,inventory_complete=True)
         # A known reserve without a start is an unresolved submission, not idle.
@@ -158,7 +172,7 @@ class PersistentNativeClock:
         required=common|({"provider","claim_id","owner","resource_id","case_id","grant_sha256"} if phase=="reserve" else set())
         fields = set(event)
         if phase == "end":
-            fields.discard("call_start_ns")
+            fields.difference_update(("call_start_ns","elapsed_mono_ns"))
         if (fields!=required or not all(isinstance(event[k],str) and event[k].strip() for k in required-{"at_ns"})
                 or not digest(event["evidence_sha256"]) or type(event["at_ns"]) is not int
                 or not 0<=event["at_ns"]<=self.now_ns()):

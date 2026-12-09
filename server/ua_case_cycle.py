@@ -356,7 +356,7 @@ def _read_result(c,clock,trial,candidate_id,authority,sid,protect,*,finish_relea
                 saved=data["saved"],terminal=proof,case_clock={
                     "contract_sha256":contract["contract_sha256"],
                     "start_ns":start_ns,"end_ns":phases["end"]["at_ns"],
-                    "verified_elapsed_ns":phases["end"]["at_ns"]-start_ns})
+                    "verified_elapsed_ns":phases["end"].get("elapsed_mono_ns", phases["end"]["at_ns"]-start_ns)})
     return result,ref,data["observations"]
 
 

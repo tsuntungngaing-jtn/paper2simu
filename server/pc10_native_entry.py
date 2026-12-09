@@ -392,6 +392,8 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
                         and started_event["at_ns"] <= obs["call_start_ns"] <= obs["call_end_ns"],
                         "native call interval outside observed boundaries")
                 event = dict(native_event(obs["call_end_ns"], obs), call_start_ns=obs["call_start_ns"])
+                from .persistent_native_clock import observed_duration
+                event["elapsed_mono_ns"] = observed_duration(obs)
                 clock_event("end", event, obs)
             returned_event.update(obs)
         worker.solve_once(arm=arm, started=started, returned=returned, record=record)

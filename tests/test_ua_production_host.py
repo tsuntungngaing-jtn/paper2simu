@@ -320,6 +320,7 @@ class ProductionComposition(TestCase):
                     raise EOFError("controlled deadline, no native end")
                 outer.now+=40*NS
                 returned(dict(phase="call_return",nonce="nonce",call_start_ns=start,
+                              call_start_mono_ns=100*NS,call_end_mono_ns=140*NS,
                               call_end_ns=outer.now,at_ns=outer.now,ok=not solve_error))
                 if solve_error:
                     from server.pc10_comsol_host import ReturnedSolverError

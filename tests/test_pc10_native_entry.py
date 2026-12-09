@@ -182,9 +182,10 @@ class ControlledWorker:
                 raise AssertionError("actual host deadline timer did not fire")
             raise EOFError("controlled stop")
         call_start = time.time_ns()
+        call_start_mono = time.monotonic_ns()
         if self.scope["case_id"] == "P044":
             time.sleep(.01)
-        returned({"phase": "call_return", "call_start_ns": call_start, "call_end_ns": time.time_ns(),
+        returned({"phase": "call_return", "call_start_ns": call_start, "call_start_mono_ns": call_start_mono, "call_end_ns": time.time_ns(),
                   "call_end_mono_ns": time.monotonic_ns()})
 
     def save_and_close(self, record):
@@ -201,6 +202,19 @@ class ControlledWorker:
 
 
 class EntryIntegration(unittest.TestCase):
+    def test_retained_clock_duration_must_match_original_return_observation(self):
+        from server.review_authority import content_digest
+        contract = self.policy.data["clock_contract"]
+        observation = dict(phase="call_return", call_start_ns=40, call_end_ns=50,
+                           call_start_mono_ns=8, call_end_mono_ns=26)
+        verifier = self.policy.authority(contract)
+        for reported in (18, 10):
+            event = dict(operation_id="op", native_run_id="run", at_ns=50, call_start_ns=40,
+                         elapsed_mono_ns=reported, evidence_sha256=content_digest(observation))
+            self.policy.clock_receipt(contract, "end", event, observation)
+            payload = dict(contract_sha256=contract["contract_sha256"], phase="end", event=event)
+            self.assertEqual(verifier.verify("native_clock_event", payload), reported == 18)
+
     def setUp(self):
         import tempfile
         import time

@@ -19,6 +19,7 @@ from .autonomous_a04_review import KINDS, authorize_scope
 from .historical_evidence import canonical as encoded
 from .native_execution_bridge import NativeExecutionBridge
 from .native_solve_accounting import NS
+from .persistent_native_clock import observed_duration
 from .pc10_comsol_host import OwnedComsolWorker, ReturnedSolverError
 from .pc10_comsol_worker import PREPARE
 from .pc10_host_primitives import canonical, protected, sha_file, source_digest, read_ref
@@ -393,6 +394,8 @@ def verify_retained_clock_observation(path,payload,trial,contract_sha256,state_s
     elif phase=="end":
         require(obs.get("phase")=="call_return" and obs.get("call_end_ns")==event["at_ns"]
                 and type(obs.get("call_start_ns")) is int
+                and ("elapsed_mono_ns" not in event or
+                     (type(event["elapsed_mono_ns"]) is int and event["elapsed_mono_ns"] == observed_duration(obs)))
                 and type(event.get("call_start_ns",obs["call_start_ns"])) is int
                 and event.get("call_start_ns",obs["call_start_ns"])==obs["call_start_ns"]
                 and 0<obs["call_start_ns"]<=event["at_ns"]<=obs.get("at_ns",0)
@@ -546,6 +549,7 @@ class _OwnedWorkerAdapter:
                      evidence_sha256=content_digest(obs))
         if phase == "end":
             event["call_start_ns"] = obs["call_start_ns"]
+            event["elapsed_mono_ns"] = observed_duration(obs)
         return event
 
     def clock_record(self,phase,event,observation):
