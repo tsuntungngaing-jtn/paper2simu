@@ -88,7 +88,7 @@ class RunAudit:
         with self.lock:
             self.seq += 1
             event = dict(kind=kind, payload=payload, host=self.host, policy_sha256=self.policy_sha,
-                         observed_ns=time.time_ns(), observed_mono_ns=time.monotonic_ns())
+                         observed_ns=time.time_ns(), observed_mono_ns=time.perf_counter_ns())
             path = self.folder / ("%06d.json" % self.seq)
             durable(path, event)
             return dict(path=str(path), sha256=sha_file(path))
@@ -279,11 +279,11 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
     armed = {}
     started_event = {}
     returned_event = {}
-    outer_deadline = time.monotonic_ns() + max(0, scope["expires_ns"] - time.time_ns())
+    outer_deadline = time.perf_counter_ns() + max(0, scope["expires_ns"] - time.time_ns())
     def terminate(reason):
         with stop_lock:
             if not stop_state:
-                stop_state.update(reason=reason, requested_ns=time.time_ns(), requested_mono_ns=time.monotonic_ns())
+                stop_state.update(reason=reason, requested_ns=time.time_ns(), requested_mono_ns=time.perf_counter_ns())
             try:
                 if worker.controller is not None and worker.job.active():
                     worker.controller.owned_stop(row["job_id"], op["run_id"])
@@ -308,7 +308,7 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
             finished.wait(.2)
     def verify_launch():
         policy.recheck()
-        require(not stop_state and time.monotonic_ns() < outer_deadline, "owned operation stopped/expired")
+        require(not stop_state and time.perf_counter_ns() < outer_deadline, "owned operation stopped/expired")
         actual = c.get(job_id=row["job_id"])
         require(actual and not actual["released"] and actual["owner"] == row["owner"],
                 "original claim lost")
@@ -331,7 +331,7 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
                      case_id=op["case_id"], grant_sha256=grant)
         clock_event("reserve", event, row)
     watch = Thread(target=watchdog, daemon=True, name="owned-native-policy-observer")
-    outer_timer = Timer(max(0, outer_deadline - time.monotonic_ns()) / NS,
+    outer_timer = Timer(max(0, outer_deadline - time.perf_counter_ns()) / NS,
                         lambda: terminate("OUTER_CAP_OR_AUTHORIZATION"))
     outer_timer.daemon = True
     outer_timer.start()
@@ -363,18 +363,18 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
         def arm(ready):
             nonlocal solve_timer
             require(not armed and not stop_state, "duplicate/expired barrier")
-            now = time.monotonic_ns()
+            now = time.perf_counter_ns()
             # Before the release message, arm an independent conservative
             # stop boundary. Never extend it using a later worker timestamp.
             data = dict(ready=ready, armed_ns=time.time_ns(), armed_mono_ns=now,
                         deadline_mono_ns=min(outer_deadline, now + remaining))
             record("watchdog_armed_before_release", data)
             armed.update(data)
-            solve_timer = Timer(max(0, armed["deadline_mono_ns"] - time.monotonic_ns()) / NS,
+            solve_timer = Timer(max(0, armed["deadline_mono_ns"] - time.perf_counter_ns()) / NS,
                                 solve_deadline)
             solve_timer.daemon = True
             solve_timer.start()
-            require(time.monotonic_ns() < armed["deadline_mono_ns"] and not stop_state,
+            require(time.perf_counter_ns() < armed["deadline_mono_ns"] and not stop_state,
                     "budget expired before solver release")
         def started(obs):
             require(armed and not started_event, "unexpected start without barrier")
@@ -420,7 +420,7 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
                     terminate("EXIT_UNCONFIRMED")
                     raise RuntimeError("owned process exit not confirmed")
                 proof = worker.controller.verify_terminal(scope, row, op["run_id"])
-                exit_mono = time.monotonic_ns()
+                exit_mono = time.perf_counter_ns()
                 record("owned_terminal", dict(proof, exit_observed_mono_ns=exit_mono))
         finally:
             finished.set()

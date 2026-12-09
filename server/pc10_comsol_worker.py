@@ -51,7 +51,7 @@ def receive(pipe):
 
 def reply(pipe, action, ok=True, **fields):
     data = dict(fields, action=action, ok=ok, worker_pid=os.getpid(),
-                at_ns=time.time_ns(), monotonic_ns=time.monotonic_ns())
+                at_ns=time.time_ns(), monotonic_ns=time.perf_counter_ns())
     pipe.send_bytes(json.dumps(data, allow_nan=False).encode())
 
 
@@ -149,13 +149,14 @@ def save_reopen(adapter):
 
 @contextmanager
 def measured_call(evidence):
+    """Use the same high-resolution counter as the host call-window timer."""
     evidence["call_start_ns"] = time.time_ns()
-    evidence["call_start_mono_ns"] = time.monotonic_ns()
+    evidence["call_start_mono_ns"] = time.perf_counter_ns()
     try:
         yield
     finally:
         evidence["call_end_ns"] = time.time_ns()
-        evidence["call_end_mono_ns"] = time.monotonic_ns()
+        evidence["call_end_mono_ns"] = time.perf_counter_ns()
         evidence["phase"] = "call_return"
 
 
