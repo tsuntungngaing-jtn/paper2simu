@@ -1,6 +1,7 @@
 """Persistent controller state. Exact state names are DESIGN_POLICY."""
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 import os
 import tempfile
@@ -94,19 +95,19 @@ class WorkflowStore:
                                     'max_user_questions': extra.get('max_user_questions', 20)},
             'timestamps': {}, 'requires_revalidation': False, **extra,
         }
-        self._cases[case_id] = case
-        self._write(case)
-        return dict(case)
+        self.save(case)
+        return case
 
     def get(self, case_id: str) -> dict:
-        return dict(self._cases[case_id])
+        return deepcopy(self._cases[case_id])
 
     def save(self, case: dict):
-        self._cases[case['case_id']] = case
-        self._write(case)
+        snapshot = deepcopy(case)
+        self._write(snapshot)
+        self._cases[snapshot['case_id']] = snapshot
 
     def transition(self, case_id: str, target: str) -> dict:
-        case = self._cases[case_id]
+        case = self.get(case_id)
         current = case['workflow_state']
         if target not in TRANSITIONS.get(current, set()):
             raise INVALID(f'Cannot transition {current} -> {target}')
@@ -127,13 +128,14 @@ class WorkflowStore:
                     or any(validation.get('layers', {}).get(name) != 'PASS' for name in required)):
                 raise INVALID('PASS requires current passing checks declared by the task')
         case['workflow_state'] = target
-        self._write(case)
-        return dict(case)
+        self.save(case)
+        return case
 
     def force_state(self, case_id: str, target: str) -> dict:
         """Test/helper only: set state without a transition check."""
         if target not in STATES:
             raise INVALID(target)
-        self._cases[case_id]['workflow_state'] = target
-        self._write(self._cases[case_id])
-        return dict(self._cases[case_id])
+        case = self.get(case_id)
+        case['workflow_state'] = target
+        self.save(case)
+        return case

@@ -204,6 +204,14 @@ def legacy_receipts(runtime, c, roots):
     return verified_history(c, roots, runtime.reconciliation_trust)
 
 
+def admit_history(runtime, coordinator, roots, jobs, operation_id, *, current_records=None):
+    """Validate one coordinated snapshot and return the receipts counted by its budget."""
+    receipts = history_receipts(runtime, coordinator, roots)
+    legacy = legacy_receipts(runtime, coordinator, roots)
+    check_history(roots, jobs, operation_id, receipts, legacy, current_records=current_records)
+    return receipts, legacy
+
+
 def reserve(runtime, operation_id, request, kind):
     if getattr(runtime, 'require_a04_gate', False):
         raise CoordinationError('A04_SCOPED_ENDPOINT_REQUIRED')
@@ -213,11 +221,9 @@ def reserve(runtime, operation_id, request, kind):
     if c is None:
         return None
     def admission(roots, jobs):
-        receipts = history_receipts(runtime, c, roots)
-        legacy = legacy_receipts(runtime, c, roots)
-        check_history(roots, jobs, operation_id, receipts, legacy)
+        receipts, legacy = admit_history(runtime, c, roots, jobs, operation_id)
         if kind != 'shared_call':
-            budget = runtime._submission_budget(len(runtime._active_jobs()), coordinated_jobs=jobs, receipts=receipts, legacy_receipts=legacy)
+            budget = runtime.submission_budget(coordinated_jobs=jobs, receipts=receipts, legacy_receipts=legacy)
             if not budget['can_submit']:
                 raise CoordinationError('SUBMISSION_BUDGET_EXHAUSTED: '+','.join(budget['block_reasons']))
     return c.reserve(operation_id, request, runtime.runtime_id, kind, check_history=admission)

@@ -157,7 +157,7 @@ class Runtime:
                     'case_clock_required':clock_required,
                     'recovery_pending':[j['job_id'] for j in self.jobs.values() if j['status']=='recovery_pending'],
                     'journal_errors':list(self.journal_errors),
-                    'submission_budget':self._submission_budget(len(active)), **self.runtime_info()}
+                    'submission_budget':self.submission_budget(len(active)), **self.runtime_info()}
 
     def _active_jobs(self):
         return [job['job_id'] for job in self.jobs.values() if job['status'] in ('queued', 'running')]
@@ -221,7 +221,10 @@ class Runtime:
         return await loop.run_in_executor(self.executor,
             functools.partial(shared_guard.invoke, self, function, *args, **kwargs))
 
-    def _submission_budget(self, active: int, coordinated_jobs=None, receipts=None, legacy_receipts=None) -> dict:
+    def submission_budget(self, active=None, *, coordinated_jobs=None, receipts=None, legacy_receipts=None) -> dict:
+        """Count local jobs unless the caller supplies an active-job snapshot."""
+        if active is None:
+            active = len(self._active_jobs())
         # Call with self.lock held so status and admission use a consistent job count.
         limits = {}
         invalid = []
@@ -307,7 +310,7 @@ class Runtime:
             if self.journal_errors:
                 return {'success': False, 'status': 'BLOCKED', 'error': 'OPERATION_JOURNAL_UNCERTAIN',
                         'operation_id': operation_id, 'next_step': 'Reconcile the unreadable job manifests first.'}
-            budget = self._submission_budget(len(self._active_jobs()))
+            budget = self.submission_budget()
             if not budget['can_submit']:
                 reasons = budget['block_reasons']
                 actions = {

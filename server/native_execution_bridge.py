@@ -6,6 +6,7 @@ unverified solver launcher is installed here. Both solver families use the
 canonical Coordinator and persistent Native Clock. A lost event/host retains
 the original claim; no speculative release or replacement submission.
 """
+import sqlite3
 from threading import Lock, Timer
 import time
 from pathlib import Path
@@ -105,9 +106,8 @@ class NativeExecutionBridge:
         request={"scope":scope,"output_root":scope["output_root"],"case_id":scope["case_id"],
                  "native_run_id":native_run_id,"clock_path":str(self.clock.path),"grant_sha256":gate["binding_sha256"]}
         def admit(roots,jobs):
-            receipts=shared_guard.history_receipts(self.runtime,c,roots)
-            legacy=shared_guard.legacy_receipts(self.runtime,c,roots)
-            shared_guard.check_history(roots,jobs,scope["operation_id"],receipts,legacy)
+            receipts, legacy = shared_guard.admit_history(
+                self.runtime, c, roots, jobs, scope["operation_id"])
             # Canonical resource stores all native reservations; refuse use of
             # another clock path for the same physical case.
             for j in jobs:
@@ -115,7 +115,7 @@ class NativeExecutionBridge:
                 if (q.get("case_id")==scope["case_id"] or q.get("task_case_id")==scope["case_id"]) and (
                         j["kind"]!="native_solve" or q.get("clock_path")!=str(self.clock.path)):
                     raise ValueError("original case has incompatible clock/operation history")
-            budget=self.runtime._submission_budget(0,coordinated_jobs=jobs,receipts=receipts,legacy_receipts=legacy)
+            budget=self.runtime.submission_budget(0,coordinated_jobs=jobs,receipts=receipts,legacy_receipts=legacy)
             if not budget["can_submit"]: raise ValueError("operational submission budget blocked")
         row=c.reserve(scope["operation_id"],request,scope["actor_id"],"native_solve",check_history=admit)
         if row["existing"]:
@@ -206,7 +206,17 @@ class NativeExecutionBridge:
         event=self.observe_phase("terminal",self._scope,self._run)
         if event["evidence_sha256"]!=proof["evidence_sha256"]: raise ValueError("terminal evidence mismatch")
         result=self.clock.append("terminal",event)
-        self.c.release(self._row["job_id"],self._row["owner"],{"native_stopped":True,"evidence":proof})
+        try:
+            self.c.release(self._row["job_id"], self._row["owner"],
+                           {"native_stopped": True, "evidence": proof})
+        except sqlite3.OperationalError:
+            # The transaction may have committed before its response was lost.
+            # Reconcile the original claim once, using fresh termination evidence.
+            proof = self.verify_terminal(self._scope, self._row, self._run)
+            result = reconcile_terminal(
+                runtime=self.runtime, clock=self.clock, authority=self.authority,
+                operation_id=self._scope["operation_id"], end_event=attempt["end"],
+                terminal_event=event, proof=proof)
         return dict(result,resource_retained=False,scientific_status="NOT_RUN",
                     stop_requested=self._stop_attempted)
 

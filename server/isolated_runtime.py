@@ -155,7 +155,7 @@ def submit(runtime, input_file, study_tag, operation_id, deadline_at_unix, case_
         if operation_id in runtime.operations or runtime.journal_errors:
             raise ValueError('ORIGINAL_HISTORY_UNRESOLVED')
         isolated_batch.platform_check()
-        budget = runtime._submission_budget(len(runtime._active_jobs()))
+        budget = runtime.submission_budget()
         if not budget['can_submit']:
             raise ValueError('SUBMISSION_BUDGET_EXHAUSTED: '+','.join(budget['block_reasons']))
         clock = check_clock(runtime.case_clock_path, case_id, deadline_at_unix)

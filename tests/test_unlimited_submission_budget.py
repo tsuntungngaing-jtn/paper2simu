@@ -16,7 +16,7 @@ class UnlimitedSubmissionTests(unittest.TestCase):
                 runtime.jobs["fixture"]={}
                 if expired:
                     runtime.started_at-=7200
-                return runtime._submission_budget(active)
+                return runtime.submission_budget(active)
             finally:
                 runtime.executor.shutdown()
     def test_unlimited_preserves_used(self):
