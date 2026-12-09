@@ -190,7 +190,7 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
         raise CoordinationError('CURRENT_RESOURCE_ORIGINAL_MISSING_OR_MISBOUND')
 
 
-def released_history_for_other_case(root, job, claim, next_case_id):
+def released_history_for_other_case(root, job, claim, next_case_id, original_bytes):
     """Read-only projection of an already settled resource claim.
 
     This does not adjudicate scientific results, release a claim, clear a
@@ -223,7 +223,7 @@ def released_history_for_other_case(root, job, claim, next_case_id):
     jid = job['job_id']
     if Path(jid).name != jid:
         return False
-    original = json.loads((root / 'job-manifests' / (jid + '.json')).read_bytes())
+    original = json.loads(original_bytes)
     fields = ('job_id', 'operation_id', 'runtime_id', 'coordination_job_id',
               'task_case_id', 'request')
     if (not isinstance(original, dict) or any(original.get(k) != job.get(k) for k in fields)
@@ -247,19 +247,26 @@ def unresolved_queue_jobs(runtime, pending, next_case_id):
     """Classify restored local jobs; the following reservation still checks all enrolled roots."""
     c = coordinator(runtime)
     if c is None:
-        return pending
+        return pending, {}
     with c.history_snapshot() as (roots, rows):
         receipts = history_receipts(runtime, c, roots)
         claims = {row['job_id']: row for row in rows}
         unresolved = []
+        projected = {}
         for jid in pending:
             job = runtime.jobs[jid]
             manifest = runtime.output_root / 'job-manifests' / (jid + '.json')
-            if job.get('historical') and (manifest in receipts or released_history_for_other_case(
-                    runtime.output_root, job, claims.get(job.get('coordination_job_id')), next_case_id)):
-                continue
+            if job.get('historical') and Path(jid).name == jid:
+                if manifest in receipts:
+                    continue
+                claim = claims.get(job.get('coordination_job_id'))
+                if claim and claim.get('released') is True and manifest.is_file():
+                    original = manifest.read_bytes()
+                    if released_history_for_other_case(runtime.output_root, job, claim, next_case_id, original):
+                        projected[manifest] = hashlib.sha256(original).hexdigest()
+                        continue
             unresolved.append(jid)
-        return unresolved
+        return unresolved, projected
 
 
 def history_receipts(runtime, c, roots):
@@ -286,16 +293,21 @@ def admit_history(runtime, coordinator, roots, jobs, operation_id, *, current_re
     return receipts, legacy
 
 
-def reserve(runtime, operation_id, request, kind):
+def reserve(runtime, operation_id, request, kind, *, projected=None):
     if getattr(runtime, 'require_a04_gate', False):
         raise CoordinationError('A04_SCOPED_ENDPOINT_REQUIRED')
     if runtime.tool_role != 'operator':
         raise CoordinationError('ROLE_FORBIDDEN')
     c = coordinator(runtime, enroll=True)
     if c is None:
+        if projected:
+            raise CoordinationError('HISTORY_UNRESOLVED: original coordinator required')
         return None
     def admission(roots, jobs):
         receipts, legacy = admit_history(runtime, c, roots, jobs, operation_id)
+        for path, digest in (projected or {}).items():
+            if path.parent.parent not in roots or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise CoordinationError('HISTORY_UNRESOLVED: projected manifest changed: ' + str(path))
         if kind != 'shared_call':
             budget = runtime.submission_budget(coordinated_jobs=jobs, receipts=receipts, legacy_receipts=legacy)
             if not budget['can_submit']:

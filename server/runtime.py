@@ -324,10 +324,11 @@ class Runtime:
                         'reason': reasons[0], 'submission_budget': budget, 'runtime_id': self.runtime_id,
                         'retryable': reasons == ['ACTIVE_JOB_LIMIT_REACHED'], 'inflight_cancelled': False,
                         'next_step': ' '.join(actions[reason] for reason in reasons)}
+            projected = {}
             pending = [j['job_id'] for j in self.jobs.values() if j['status'] == 'recovery_pending']
             if pending:
                 try:
-                    pending = shared_guard.unresolved_queue_jobs(self, pending, job.get('task_case_id'))
+                    pending, projected = shared_guard.unresolved_queue_jobs(self, pending, job.get('task_case_id'))
                 except (ValueError, OSError) as error:
                     return shared_guard.blocked(error)
             if pending:
@@ -350,7 +351,7 @@ class Runtime:
                         return shared_guard.blocked('OPERATION_ID_CONFLICT')
                     return {'success':True, 'job_id':prior['request']['native_job_id'],
                             'status':prior['state'], 'existing_job':True, 'poll_tool':'comsol_job_status'}
-                claim = shared_guard.reserve(self, operation_id or 'job-'+job_id, request, 'shared_job')
+                claim = shared_guard.reserve(self, operation_id or 'job-'+job_id, request, 'shared_job', projected=projected)
                 if claim and claim.get('existing'):
                     return {'success': True, 'job_id': claim['job_id'], 'status': claim['state'],
                             'operation_id': operation_id, 'existing_job': True,

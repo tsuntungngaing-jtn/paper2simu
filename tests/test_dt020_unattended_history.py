@@ -151,7 +151,8 @@ def test_released_history_still_counts_against_original_cap(local_history, monke
     finally:
         runtime.executor.shutdown()
 
-def test_manifest_changed_between_projection_and_reservation(local_history, monkeypatch):
+@pytest.mark.parametrize("change", [{"task_case_id": "new-case"}, {"status": "completed"}, None])
+def test_manifest_changed_between_projection_and_reservation(local_history, monkeypatch, change):
     from server import shared_guard
 
     root, coordinator, claim, path, old = local_history
@@ -161,7 +162,10 @@ def test_manifest_changed_between_projection_and_reservation(local_history, monk
     reserve = shared_guard.reserve
 
     def change_then_reserve(*args, **kwargs):
-        path.write_text(json.dumps(dict(old, task_case_id="new-case")), encoding="utf-8")
+        if change is None:
+            path.unlink()
+        else:
+            path.write_text(json.dumps(dict(old, **change)), encoding="utf-8")
         return reserve(*args, **kwargs)
 
     monkeypatch.setattr(shared_guard, "reserve", change_then_reserve)
