@@ -150,3 +150,25 @@ def test_released_history_still_counts_against_original_cap(local_history, monke
         assert not calls
     finally:
         runtime.executor.shutdown()
+
+def test_manifest_changed_between_projection_and_reservation(local_history, monkeypatch):
+    from server import shared_guard
+
+    root, coordinator, claim, path, old = local_history
+    release_original(coordinator, claim, "terminal")
+    calls = []
+    runtime = start_runtime(root, calls)
+    reserve = shared_guard.reserve
+
+    def change_then_reserve(*args, **kwargs):
+        path.write_text(json.dumps(dict(old, task_case_id="new-case")), encoding="utf-8")
+        return reserve(*args, **kwargs)
+
+    monkeypatch.setattr(shared_guard, "reserve", change_then_reserve)
+    try:
+        result = runtime.submit_study("std1", "m", operation_id="new-op", task_case_id="new-case")
+        assert not result["success"], result
+        assert coordinator.get(operation_id="new-op") is None
+        assert calls == []
+    finally:
+        runtime.executor.shutdown()

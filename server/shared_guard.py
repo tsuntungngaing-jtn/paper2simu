@@ -132,6 +132,8 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
                     if (claim['kind'] != 'shared_job' or claim['owner'] != row.get('runtime_id')
                             or req.get('native_job_id') != row['job_id']
                             or Path(req.get('output_root', '')) != root
+                            or ('task_case_id' in req and req['task_case_id'] != row.get('task_case_id'))
+                            or ('request' in req and req['request'] != row.get('request'))
                             or (op and claim['operation_id'] != op)):
                         raise ValueError('misbound coordinated history')
                     continue
