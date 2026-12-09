@@ -351,7 +351,27 @@ class Coordinator:
                 isinstance(evidence, dict) and bool(evidence)
             )
             native_stopped = proof.get("native_stopped") is True and "never_started" not in proof and has_evidence
-            accepted = (row["state"] == "reserved" and never_started) or (
+            # Launching is not equivalent to running. Only an explicitly
+            # phase-bound original native recovery proof may release it.
+            # The trusted host validates the independent evidence before
+            # invoking this ledger primitive; no caller gains authority here.
+            launch_proof = evidence if isinstance(evidence, dict) else {}
+            evidence_sha = launch_proof.get("evidence_sha256")
+            verified_preparation_exit = (
+                row["kind"] == "native_solve" and row["state"] == "launching"
+                and never_started and launch_proof.get("claim_phase") == "launching"
+                and launch_proof.get("job_id") == job_id
+                and launch_proof.get("native_run_id") == json.loads(row["request"]).get("native_run_id")
+                and isinstance(launch_proof.get("native_run_id"), str)
+                and bool(launch_proof["native_run_id"])
+                and launch_proof.get("never_started") is True
+                and launch_proof.get("original_launcher_fenced") is True
+                and type(launch_proof.get("active_processes")) is int
+                and launch_proof["active_processes"] == 0
+                and isinstance(evidence_sha, str) and len(evidence_sha) == 64
+                and all(ch in "0123456789abcdef" for ch in evidence_sha)
+            )
+            accepted = (row["state"] == "reserved" and never_started) or verified_preparation_exit or (
                 row["state"] in ("running", "stopping") and native_stopped
             )
             if not accepted:

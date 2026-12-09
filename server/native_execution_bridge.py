@@ -338,18 +338,18 @@ def reconcile_terminal(*, runtime, clock, authority, operation_id, end_event, te
 
 
 def reconcile_reserved(*, runtime, clock, authority, operation_id, reserve_event, never_started_event, proof):
-    """Recover the original *reserved* claim, including a crash before the
-    first clock append. No launch/retry, new grant, or inferred zero time.
+    """Recover a reserved or proven never-started launching native claim.
 
-    A trusted independent recovery observer must establish actual absence of
-    a native start and owned process. A launching/running claim is ineligible.
-    Both append operations precede release; a crash between them is replayed
-    with the same immutable evidence, not with a new operation.
+    A trusted independent observer must establish that no native solve began,
+    no owned process survives, and the original launcher is fenced. Launching
+    additionally requires the original clock reserve and a phase-bound proof.
+    Running/stopping and unknown execution are not eligible for this path.
+    Original clock settlement precedes release; replay uses identical evidence.
     """
     c=shared_guard.coordinator(runtime,required=True)
     row=c.get(operation_id=operation_id)
-    if not row or row["kind"]!="native_solve" or row["state"]!="reserved":
-        raise ValueError("original reserved-only claim required")
+    if not row or row["kind"]!="native_solve" or row["state"] not in {"reserved","launching"}:
+        raise ValueError("original pre-start claim required")
     request=row["request"]
     contract,attempt=clock.attempt(operation_id)
     st=c.path.stat()
@@ -363,6 +363,11 @@ def reconcile_reserved(*, runtime, clock, authority, operation_id, reserve_event
             or not isinstance(proof,dict)
             or set(attempt or {})-{"reserve","never_started"}):
         raise ValueError("original reserved clock/claim binding unresolved")
+    if row["state"]=="launching" and (
+            (attempt or {}).get("reserve")!=reserve_event or proof.get("claim_phase")!="launching"):
+        raise ValueError("launching recovery requires original clock reserve and phase-bound proof")
+    if row["state"]=="reserved" and proof.get("claim_phase","reserved")!="reserved":
+        raise ValueError("pre-start recovery proof phase mismatch")
     required=dict(operation_id=operation_id,native_run_id=run,claim_id=row["job_id"],
                   owner=row["owner"],case_id=scope["case_id"],resource_id=c.resource_id,
                   grant_sha256=request["grant_sha256"],provider=scope["route"],
@@ -385,12 +390,9 @@ def reconcile_reserved(*, runtime, clock, authority, operation_id, reserve_event
                 or row["proof"]!={"never_started":True,"evidence":proof}):
             raise ValueError("released reserved operation evidence conflict")
         return dict(clock.status(),resource_retained=False,existing=True)
-    # Reserved rows cannot be launched concurrently by a recovery-only
-    # service: the independent verifier must establish that the original
-    # launcher has lost execution authority and cannot resume this claim.
-    # Coordinator release itself atomically checks reserved state. The
-    # independent authority must establish the original launcher is fenced;
-    # this function does not create a fence or infer it from the claim state.
+    # The independent verifier must establish that the original launcher
+    # cannot resume. The Coordinator checks the phase during release;
+    # this function does not create a fence or infer it from missing logs.
     clock.append("reserve",reserve_event)
     result=clock.append("never_started",never_started_event)
     c.release(row["job_id"],row["owner"],{"never_started":True,"evidence":proof})

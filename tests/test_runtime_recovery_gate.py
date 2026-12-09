@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from concurrent.futures import Future
 from unittest.mock import patch
 from server.runtime import Runtime
 from server.case_clock import CaseClock
@@ -118,5 +119,42 @@ class RuntimeRecoveryGateTests(unittest.TestCase):
         r = Runtime(output_root=root)
         self.addCleanup(r.executor.shutdown)
         self.assertEqual(r.jobs["new"]["status"], "recovery_pending")
+
+    def test_executor_rejection_releases_original_reservation(self):
+        root, c = self.coordinated()
+        r = Runtime(output_root=root)
+        self.addCleanup(r.executor.shutdown)
+        with patch.object(r.executor, "submit", side_effect=RuntimeError("executor closed")):
+            result = r._queue_job(self.job(), lambda: self.fail("native called"))
+        self.assertEqual(result["error"], "JOB_SCHEDULING_FAILED")
+        self.assertIsNone(result["claim_release_error"])
+        row = c.get(operation_id="new-op")
+        self.assertTrue(row["released"])
+        self.assertTrue(row["proof"]["never_started"])
+        self.assertEqual(json.loads((root/"job-manifests/new.json").read_text())["status"], "failed")
+        self.assertTrue(c.reserve("next", {}, "next-owner", "shared_call"))
+
+    def test_cancel_retries_transient_manifest_error(self):
+        root, c = self.coordinated()
+        r = Runtime(output_root=root)
+        self.addCleanup(r.executor.shutdown)
+        f = Future()
+        with patch.object(r.executor, "submit", return_value=f):
+            self.assertTrue(r._queue_job(self.job(), lambda: self.fail("native called"))["success"])
+        persist = r._persist
+        failures = []
+        def flaky(jid):
+            if not failures:
+                failures.append(jid)
+                raise OSError("transient write failure")
+            persist(jid)
+        with patch.object(r, "_persist", side_effect=flaky):
+            result = r.cancel_job("new")
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(failures, ["new"])
+        self.assertIsNone(result.get("persistence_error"))
+        self.assertTrue(c.get(operation_id="new-op")["released"])
+        self.assertEqual(json.loads((root/"job-manifests/new.json").read_text())["status"], "cancelled")
+        self.assertTrue(c.reserve("next", {}, "next-owner", "shared_call"))
 
 if __name__=="__main__": unittest.main()

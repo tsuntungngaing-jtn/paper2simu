@@ -186,20 +186,28 @@ class Runtime:
         temporary.write_text(json.dumps(self.jobs[job_id], default=str, indent=2), encoding='utf-8')
         temporary.replace(path)
 
+    def _finish_cancelled(self, job_id):
+        """Called under the Runtime lock; safe to retry after a journal failure."""
+        job = self.jobs[job_id]
+        job.pop('persistence_error', None)
+        job.update(status='cancelled', recovery_state='VERIFIED_NEVER_STARTED')
+        job.setdefault('completed_at', time.time())
+        self._persist(job_id)
+        if job.get('coordination_job_id'):
+            c = shared_guard.coordinator(self, required=True)
+            row = c.get(job_id=job['coordination_job_id'])
+            if (row and row['owner'] == self.runtime_id and row['state'] == 'reserved'
+                    and row['released'] and (row.get('proof') or {}).get('never_started') is True):
+                return
+            c.release(job['coordination_job_id'], self.runtime_id,
+                      {'never_started': True, 'evidence': 'Future cancelled before worker entry'})
+
     def _finished(self, job_id):
         with self.lock:
             try:
                 job = self.jobs[job_id]
                 if self.futures.get(job_id) and self.futures[job_id].cancelled():
-                    job.update(status='cancelled', completed_at=time.time(),
-                               recovery_state='VERIFIED_NEVER_STARTED')
-                    # Persist the cancellation before releasing. A crash after
-                    # release must not leave a queued projection by design.
-                    self._persist(job_id)
-                    if job.get('coordination_job_id'):
-                        c = shared_guard.coordinator(self)
-                        c.release(job['coordination_job_id'], self.runtime_id,
-                                  {'never_started': True, 'evidence': 'Future cancelled before worker entry'})
+                    self._finish_cancelled(job_id)
                 else:
                     self._persist(job_id)
             except Exception as error:
@@ -511,7 +519,17 @@ class Runtime:
                     self._persist(job_id)
                 except (OSError, ValueError) as persist_error:
                     job['persistence_error'] = str(persist_error)
-                return {'success': False, 'status': 'failed', 'error': 'JOB_SCHEDULING_FAILED', 'job_id': job_id}
+                # ThreadPoolExecutor rejects submission before admitting a worker.
+                # Retain the failed scientific/operational record and original ID.
+                if claim:
+                    try:
+                        c.release(claim['job_id'], self.runtime_id,
+                                  {'never_started': True,
+                                   'evidence': 'Executor submission failed before worker admission'})
+                    except (ValueError, OSError) as exc:
+                        job['claim_release_error'] = str(exc)
+                return {'success': False, 'status': 'failed', 'error': 'JOB_SCHEDULING_FAILED',
+                        'job_id': job_id, 'claim_release_error': job.get('claim_release_error')}
             self.futures[job_id] = future
             if job.get('kind') == 'study':
                 self.latest_study_job = job_id
@@ -975,9 +993,12 @@ class Runtime:
             return {"success": False, "error": "No matching job."}
         if self.futures[job_id].cancel():
             with self.lock:
-                if self.jobs[job_id]['status'] != 'cancelled':
-                    self.jobs[job_id].update(status="cancelled", completed_at=time.time())
-                    self._persist(job_id)
+                if (self.jobs[job_id]['status'] != 'cancelled'
+                        or self.jobs[job_id].get('persistence_error')):
+                    try:
+                        self._finish_cancelled(job_id)
+                    except (ValueError, OSError) as error:
+                        self.jobs[job_id]['persistence_error'] = str(error)
             return dict(self.job_status(job_id), cancellation="cancelled_before_start")
         with self.lock:
             status = self.jobs[job_id]['status']

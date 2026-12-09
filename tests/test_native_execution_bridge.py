@@ -674,6 +674,39 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertEqual(self.clock.status()["pending_operations"],[])
         self.assertEqual(self.stopped,[])
 
+    def test_launching_crash_recovery_preserves_clock_and_fence(self):
+        from server.native_execution_bridge import reconcile_reserved
+        scope=self.scope()
+        self.bridge.reserve(scope,native_run_id="run1",capability_receipt=self.capability(scope))
+        self.bridge.begin_preparation()
+        row=self.c.get(operation_id=scope["operation_id"])
+        self.assertEqual(row["state"],"launching")
+        reserve=self.clock.attempt(scope["operation_id"])[1]["reserve"]
+        self.now=scope["expires_ns"]+NS
+        event=dict(operation_id=scope["operation_id"],native_run_id="run1",at_ns=self.now,evidence_sha256=H)
+        proof=dict(job_id=row["job_id"],native_run_id="run1",never_started=True,
+                   claim_phase="launching",original_launcher_fenced=True,
+                   active_processes=0,evidence_sha256=H)
+        def run(p=proof,auth=self.authority):
+            return reconcile_reserved(runtime=self.runtime,clock=self.clock,authority=auth,
+                operation_id=scope["operation_id"],reserve_event=reserve,
+                never_started_event=event,proof=p)
+        for invalid in (dict(proof,claim_phase="reserved"),
+                        dict(proof,original_launcher_fenced=False),
+                        dict(proof,active_processes=1)):
+            with self.assertRaises(ValueError):
+                run(invalid)
+        with self.assertRaisesRegex(ValueError,"verification rejected"):
+            run(auth=ReviewAuthority(H,H,lambda k,v:False))
+        self.assertFalse(self.c.get(operation_id=scope["operation_id"])["released"])
+        self.assertEqual(run()["remaining_settled_ns"],240*NS)
+        self.assertTrue(run()["existing"])
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],0)
+        self.assertEqual(self.clock.status()["pending_operations"],[])
+        self.assertTrue(self.c.get(operation_id=scope["operation_id"])["released"])
+        self.assertEqual(self.c.get(operation_id=scope["operation_id"])["state"],"launching")
+        self.assertEqual(self.stopped,[])
+
     def test_recovery_entry_uses_real_independent_signatures_not_new_grants(self):
         import base64
         import json

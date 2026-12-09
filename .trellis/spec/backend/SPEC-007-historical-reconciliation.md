@@ -6,7 +6,7 @@ Retain the original IDs, resource scope, consumed time and scientific verdict. A
 
 ## Existing implementation and authoritative sources
 
-A reviewed disposition binds the old manifest, claim and evidence to a specific original job.
+A reviewed disposition binds the old manifest, claim and evidence to a specific original job. Under the confirmed DT-020 target, routine in-scope recovery uses trustworthy native evidence and existing authority, without repeated human signatures. Exceptional signed disposition remains for ambiguous legacy evidence or formally registered strict policies until authorized migration. See [requirements traceability](../../../docs/trellis/dt-020-requirements-alignment.md).
 
 [docs/historical-ledger.md](../../../docs/historical-ledger.md) · [server/historical_ledger.py](../../../server/historical_ledger.py)
 
