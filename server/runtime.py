@@ -132,8 +132,9 @@ class Runtime:
     def _resolve_never_started_history(self):
         """Project an immutable, already released pre-launch claim into job state.
 
-        This does not release a claim, change a manifest, reset a clock, or
-        replace a configured historical reconciliation policy.
+        This projection does not release a claim, change a manifest, reset
+        a clock, or replace a configured historical reconciliation policy.
+        Admission may separately recover a proven dead local reservation.
         """
         if (self.reconciliation_trust or self.legacy_isolated_migration
                 or self.require_a04_gate):
@@ -167,7 +168,8 @@ class Runtime:
                     if (op in self.ambiguous_operations or claim['kind'] != 'shared_job'
                             or claim['owner'] != job.get('runtime_id')
                             or claim['operation_id'] != (op or 'job-'+job['job_id'])
-                            or claim['request'] != expected
+                            or any(claim['request'].get(k) != v for k, v in expected.items())
+                            or set(claim['request']) - set(expected) - {'prelaunch_recovery', 'launcher_identity'}
                             or proof.get('never_started') is not True
                             or 'native_stopped' in proof):
                         continue
@@ -409,6 +411,11 @@ class Runtime:
         job_id = job['job_id']
         operation_id = job.get('operation_id')
         with self.lock:
+            try:
+                shared_guard.recover_local_reserved(self)
+                self._resolve_never_started_history()
+            except (ValueError, OSError) as error:
+                return shared_guard.blocked(error)
             if operation_id in self.ambiguous_operations:
                 return {'success': False, 'status': 'BLOCKED', 'error': 'OPERATION_ID_AMBIGUOUS',
                         'operation_id': operation_id}

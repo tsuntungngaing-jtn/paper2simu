@@ -1,6 +1,8 @@
 """Regression for actual queue entry point, no native COMSOL needed."""
 import os
 import json
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -182,5 +184,92 @@ class RuntimeRecoveryGateTests(unittest.TestCase):
         self.assertTrue(c.get(operation_id="new-op")["released"])
         self.assertEqual(json.loads((root/"job-manifests/new.json").read_text())["status"], "cancelled")
         self.assertTrue(c.reserve("next", {}, "next-owner", "shared_call"))
+
+    def test_original_local_process_exit_recovers_through_queue_admission(self):
+        from server.journal_reconciliation import local_launcher_identity
+        if local_launcher_identity() is None:
+            self.skipTest("OS process birth observation unavailable")
+        root, c = self.coordinated()
+        # Child uses the real Runtime reservation path and actual OS identity.
+        # A pending Future ensures that this controlled job never enters native.
+        script = """
+import sys
+from concurrent.futures import Future
+from unittest.mock import patch
+from server.runtime import Runtime
+r=Runtime(output_root=sys.argv[1])
+job=dict(job_id='old',operation_id='old-op',runtime_id=r.runtime_id,
+         status='queued',request={'kind':'study'},task_case_id='case')
+with patch.object(r.executor,'submit',return_value=Future()):
+    assert r._queue_job(job,lambda: None)['success']
+"""
+        subprocess.run([sys.executable, "-c", script, str(root)],
+                       check=True, capture_output=True, text=True, timeout=30)
+        before = c.get(operation_id="old-op")
+        self.assertFalse(before["released"])
+        self.assertEqual(before["state"], "reserved")
+        self.assertEqual(before["request"]["prelaunch_recovery"], "ordinary-local/1")
+        manifest = root/"job-manifests/old.json"
+        original = manifest.read_bytes()
+        r = Runtime(output_root=root)
+        self.addCleanup(r.executor.shutdown)
+        self.assertEqual(r.jobs["old"]["status"], "recovery_pending")
+        self.assertFalse(c.get(operation_id="old-op")["released"])  # read-only startup
+        calls = []
+        def next_job():
+            calls.append("next")
+            r.jobs["new"]["status"] = "completed"
+        result = r._queue_job(dict(self.job(), runtime_id=r.runtime_id), next_job)
+        self.assertTrue(result["success"], result)
+        r.futures["new"].result(timeout=10)
+        self.assertEqual(calls, ["next"])
+        old = c.get(operation_id="old-op")
+        self.assertTrue(old["released"])
+        self.assertEqual(old["proof"]["evidence"]["claim_phase"], "reserved")
+        self.assertEqual(old["proof"]["evidence"]["observation"]["source"],
+                         "local_os_process_observation")
+        self.assertEqual(r.jobs["old"]["status"], "cancelled")
+        self.assertEqual(manifest.read_bytes(), original)
+        with self.assertRaises(ValueError):
+            c.transition(old["job_id"], old["owner"], "launching")
+        restored = Runtime(output_root=root)
+        self.addCleanup(restored.executor.shutdown)
+        self.assertEqual(restored.jobs["old"]["status"], "cancelled")
+        self.assertEqual(c.get(operation_id="old-op"), old)
+
+    def test_live_foreign_legacy_and_launching_claims_are_not_released(self):
+        from server import shared_guard
+        from server.journal_reconciliation import local_launcher_identity
+        identity = local_launcher_identity()
+        if identity is None:
+            self.skipTest("OS process birth observation unavailable")
+        root, c = self.coordinated()
+        r = Runtime(output_root=root)
+        self.addCleanup(r.executor.shutdown)
+        foreign = dict(identity, scope=dict(identity["scope"], host="foreign-host"))
+        for i, binding in enumerate((identity, foreign, None)):
+            request = {"output_root": str(root)}
+            if binding is not None:
+                request.update(prelaunch_recovery="ordinary-local/1", launcher_identity=binding)
+            row = c.reserve(f"op-{i}",request,"old","shared_call")
+            shared_guard.recover_local_reserved(r,c)
+            self.assertFalse(c.get(job_id=row["job_id"])["released"])
+            c.release(row["job_id"],"old",{"never_started":True})
+        row=c.reserve("launching",{"output_root":str(root),
+                      "prelaunch_recovery":"ordinary-local/1","launcher_identity":identity},
+                      "old","shared_job")
+        c.transition(row["job_id"],"old","launching")
+        shared_guard.recover_local_reserved(r,c)
+        self.assertFalse(c.get(job_id=row["job_id"])["released"])
+
+    def test_strict_policy_never_enters_ordinary_recovery(self):
+        from server import shared_guard
+        root, c = self.coordinated()
+        r = Runtime(output_root=root)
+        self.addCleanup(r.executor.shutdown)
+        r.reconciliation_trust = "registered-strict-policy"
+        with patch("server.journal_reconciliation.observe_original_launcher_exit") as probe:
+            shared_guard.recover_local_reserved(r,c)
+            probe.assert_not_called()
 
 if __name__=="__main__": unittest.main()
