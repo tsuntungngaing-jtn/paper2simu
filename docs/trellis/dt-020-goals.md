@@ -174,3 +174,41 @@ R01/MH-R02 installed strict host composition: add paper2simu-ua-host, exact prot
 R01 Windows CI d0379a3: two pre-existing controlled production tests failed signer-audit selection after lengthy Windows setup. Although the earlier fixture attempted to take max(virtual, real)+1s, its global native_owned_controller.time.time_ns patch aliases the same stdlib time module. Capture actual wall function at module load and use it for controlled signer timestamps and signed independent response times. No production clock/chronology gate changed. Latest installed entry f001be6 passed offline before this correction; exact-head CI required.
 
 R01 Trellis final role/Gateway boundary: installed role transports now consume the existing immutable Gateway binding idempotency key and prompt digest before provider thread creation, not just prompt membership. Existing HostGateway reserves durable intent first; role service binds the same exact task to one fresh thread, retains ambiguous attempt in memory and denies a repeated start within the role process. Existing Gateway remains sole durable owner across restart; no second SQLite or role ledger. Installed role config must reference the exact existing A04 registry and an original project endpoint, not a parallel writer registry. Controlled role lifecycle regression checks duplicate and unbound starts; legacy AppServer clients retain existing interface. Exact-head CI required. No PC10 action.
+
+
+## DT-020 unattended recovery reassessment (PR36–59, continued PR59)
+
+User intent: retain original history, strict independent AI scientific review,
+resource ownership, and the 14,400-second cumulative native solve limit;
+routine recovery within an already approved project is autonomous. Human
+resource-admin approval is reserved for actual new authorization or exceptions,
+not repeated verification of a settled fact. Keep the existing DT-020
+identifier, Coordinator and clocks. No site deployment or resource action.
+
+SRE v0.2.0 AUD01–AUD08 / existing ARC review: static comparison of central
+v0.4.0 6cf6355, pre-PR36 38e00611 and the PR59 starting head 9c5b9754;
+PR36–59 metadata/intent inventory. This is not a comparable commercial bisect.
+PR36 introduced an opt-in signed historical receipt on top of the v0.6.1
+global pending-history gate. PR37–42 added trace, recovery and diagnostic
+projections. PR43–44 added native routing and actual-solve-time accounting.
+PR45–47 enrolled independent role and resource trust (PR47 explicitly removes
+per-action human signature in unattended mode). PR48–53 added legacy mapping,
+baseline adoption, actual phase and host mechanisms. PR54–56 introduced
+development Trellis and scoped liveness checks; PR57–58 added fixed host,
+clock and strict UA cycle. PR59 /3 covers only evidenced uncoordinated
+other-case local history; it does not settle a coordinated interrupted clock.
+
+| Existing goal / specs | Observed dependency | Actual candidate correction | Acceptance and residual |
+|---|---|---|---|
+| G03/G05/G06, SPEC-006/007/013 | Runtime._queue_job filters historical recovery_pending only by signed receipt even when original shared claim is already released | Reuse Coordinator history_snapshot and exact original manifest/request/owner/case/resource binding for distinct explicitly identified cases. No signature, no mutation to original record, no new store. | Real Runtime queue and SQLite fixture with positive release and no signature, exact duplicate replay, count retention, wrong owner/request, active claim, same/unknown case, unlinked and changed history denied. Same-case budget remains separate. |
+| G03/G05, SPEC-006/007/008/013 | Strict execute_case_cycle stops at an unreleased claim even if normal Native Clock terminal append already completed before a lost final release | Reuse existing authenticated clock, protected result and original owned terminal proof, same independent native_solve_terminal and ua_original_native_result checks; finish only original release. Read-only inspection unchanged. | Inject failure at real Coordinator.release; restored Runtime consumes original clock and result, no new role launch, native solve or recovery signature. Tampered summary must stay held; original 40s retained in controlled fixture. |
+| G07, SPEC-001/006/007/013 | Legacy uncoordinated record without protected local-only origin; active interrupted claim with absent native end; remote/mixed unknown; PC9 remote route missing | HOLD only affected resource/operation; preserve original evidence. PR59 /3 remains bounded, no replacement ledger or fabricated end. | Still OPEN: native proof collection on all ordinary routes, authenticated actual stop/reboot recovery for active claims, bounded handling of unsettled time, resource-domain isolation, checkpoint resume, remote host/migration and real field validation. |
+
+The user-provided ASME incident has original manifest/log hashes, last log
+and boot times, missing expected output, administrative review pending and
+unverified convergence. Neither actual stop proof, source placement nor
+charged duration is established by those fields. No claim of incident recovery.
+Do not interpret old scientific failure as resource occupancy or absence of
+result as zero time. Retain signed recovery for unresolved exceptions.
+Controlled fixtures and exact-head CI must be distinguished from actual
+commercial execution. No deployment, PC9/PC10 call, new permission or ledger.
