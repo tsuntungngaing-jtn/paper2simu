@@ -373,14 +373,22 @@ class Runtime:
                         'retryable': reasons == ['ACTIVE_JOB_LIMIT_REACHED'], 'inflight_cancelled': False,
                         'next_step': ' '.join(actions[reason] for reason in reasons)}
             pending = [j['job_id'] for j in self.jobs.values() if j['status'] == 'recovery_pending']
-            if pending and self.reconciliation_trust:
+            if pending:
                 try:
-                    from .historical_ledger import verified_history
-                    c = shared_guard.coordinator(self, required=True)
-                    with c.history_snapshot() as (roots, _jobs):
-                        receipts = verified_history(c, roots, self.reconciliation_trust)
-                    pending = [jid for jid in pending if not self.jobs[jid].get('historical')
-                               or self.output_root / 'job-manifests' / (jid + '.json') not in receipts]
+                    c = shared_guard.coordinator(self)
+                    if c is not None:
+                        with c.history_snapshot() as (roots, rows):
+                            receipts = shared_guard.history_receipts(self, c, roots)
+                            claims = {row['job_id']: row for row in rows}
+                            pending = [
+                                jid for jid in pending
+                                if not self.jobs[jid].get('historical') or (
+                                    self.output_root / 'job-manifests' / (jid + '.json') not in receipts
+                                    and not shared_guard.released_history_for_other_case(
+                                        self.output_root, self.jobs[jid],
+                                        claims.get(self.jobs[jid].get('coordination_job_id')),
+                                        job.get('task_case_id')))
+                            ]
                 except (ValueError, OSError) as error:
                     return shared_guard.blocked(error)
             if pending:
