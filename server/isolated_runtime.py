@@ -155,6 +155,7 @@ def submit(runtime, input_file, study_tag, operation_id, deadline_at_unix, case_
         if operation_id in runtime.operations or runtime.journal_errors:
             raise ValueError('ORIGINAL_HISTORY_UNRESOLVED')
         isolated_batch.platform_check()
+        shared_guard.recover_local_reserved(runtime, c)
         budget = runtime._submission_budget(len(runtime._active_jobs()))
         if not budget['can_submit']:
             raise ValueError('SUBMISSION_BUDGET_EXHAUSTED: '+','.join(budget['block_reasons']))
@@ -244,9 +245,25 @@ def coordinated_status(runtime, *, operation_id=None, job_id=None):
                     or native.get('runtime_id') != row['owner']
                     or (native.get('operation_id') and native['operation_id'] != row['operation_id'])):
                 raise ValueError('SHARED_RECEIPT_IDENTITY_MISMATCH')
-            if row['released'] and native['status'] not in {'completed', 'cancelled'}:
+            # The immutable release proof and the scientific/operational
+            # result are distinct. A failed result does not become an
+            # outstanding resource solely because it is failed.
+            proof = row.get('proof') or {}
+            lifecycle = 'UNKNOWN'
+            if row['released'] and row['state'] == 'reserved' and proof.get('never_started') is True:
+                lifecycle = 'NOT_STARTED'
+            elif (row['released'] and row['state'] in {'running','stopping'}
+                  and proof.get('native_stopped') is True):
+                lifecycle = 'EXITED'
+            if (lifecycle == 'NOT_STARTED' and native['status'] == 'queued'
+                    and not runtime.reconciliation_trust
+                    and not getattr(runtime, 'legacy_isolated_migration', False)
+                    and not getattr(runtime, 'require_a04_gate', False)):
+                native.update(status='cancelled', recovery_state='VERIFIED_NEVER_STARTED')
+            elif row['released'] and native['status'] not in {'completed', 'cancelled', 'failed'}:
                 native['status'] = 'recovery_pending'
-            return dict(native, success=True, resource_retained=not row['released'])
+            return dict(native, success=True, resource_retained=not row['released'],
+                        coordination_state=row['state'], native_lifecycle=lifecycle)
         return dict(success=True, job_id=row['job_id'], operation_id=row['operation_id'],
                     status=row['state'], resource_retained=not row['released'], kind=row['kind'])
     except Exception as exc:

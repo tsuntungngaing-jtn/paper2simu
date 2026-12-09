@@ -9,7 +9,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from server.coordination import Coordinator, CoordinationError, initialize
-from server.current_resource_admission import current_records
+from server.current_resource_admission import current_records, observe_exclusive_scope
 from server.shared_guard import check_history
 
 
@@ -60,6 +60,32 @@ class CurrentScope(TestCase):
 
     def verify(self):
         return current_records(self.policy,[self.out],"new-op",observer=lambda:self.live)["records"]
+
+    def test_project_bound_receipt_is_not_a_legacy_upgrade(self):
+        original=dict(self.scope)
+        project=dict(original,schema="current-resource-admission/2",
+                     project_sha256="a"*64,records=[])
+        del project["operation_ids"]
+        def observe(scope,oid,grant=None):
+            return observe_exclusive_scope(scope,resource_id="r",host="test",
+                roots=[str(self.out)],operation_ids=["new-op","derived-op"],
+                operation_id=oid,sid="test",idle=True,observer=lambda:self.live,
+                project_sha256=grant)[2]
+        with self.assertRaisesRegex(PermissionError,"administrator disposition"):
+            observe(original,"derived-op","a"*64)
+        with self.assertRaisesRegex(PermissionError,"project resource disposition"):
+            observe(project,"derived-op")
+        with self.assertRaisesRegex(PermissionError,"project resource disposition"):
+            observe(project,"derived-op","b"*64)
+        with self.assertRaisesRegex(PermissionError,"project resource disposition"):
+            observe(project,"unknown","a"*64)
+        self.assertEqual(observe(project,"derived-op","a"*64)["project_sha256"],"a"*64)
+        self.assertEqual(observe(project,"new-op","a"*64)["operation_id"],"new-op")
+        self.policy.receipt["current_admission"]=project
+        with self.assertRaisesRegex(PermissionError,"project resource disposition"):
+            self.verify()
+        self.policy.receipt["current_admission"]=original
+        self.assertEqual(self.verify()[self.path]["historical_outcome"],"failed")
 
     def test_actual_guard_in_transaction_preserves_failed(self):
         raw=self.path.read_bytes()

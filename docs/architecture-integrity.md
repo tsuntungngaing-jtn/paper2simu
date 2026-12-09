@@ -1,5 +1,7 @@
 # Architecture integrity and unattended execution
 
+> **UA-20261208 precedence:** [latest confirmed user contract](autonomy-contract-ua-v066.md) governs new Skill-managed simulations: strict multi-agent and multiple independent AI reviews are required. Historical baseline/advisory lanes below remain only for already authorized historical work. Human participation is an interaction choice, not a profile downgrade. Project/batch once-only authorization and automatic in-scope review are required targets, not proven production capability. Actual authority, existing vetoes and original accounting remain binding.
+
 Development review contract; never a runtime gate. Source review at 1bcf9fd34d013c53cbd37524ff6ca9157aca2926.
 The user-reported PC10 architecture audit (local commit 715bc8c) is not available
 on the remote. This central change independently addresses source-visible

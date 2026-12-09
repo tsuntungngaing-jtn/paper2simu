@@ -1,5 +1,7 @@
 # v0.6.6-dev — E01–E08 direct bounded research execution
 
+> **UA-20261208 precedence:** [latest confirmed user contract](autonomy-contract-ua-v066.md) governs new Skill-managed simulations: strict multi-agent and multiple independent AI reviews are required. Historical baseline/advisory lanes below remain only for already authorized historical work. Human participation is an interaction choice, not a profile downgrade. Project/batch once-only authorization and automatic in-scope review are required targets, not proven production capability. Actual authority, existing vetoes and original accounting remain binding.
+
 ## Scope and invariants
 User-approved DP-01–05/Q31–40; Q01–30 remain unchanged. Use existing A00 and
 nine specialists, actual A04 writer, original resource identity/Coordinator,

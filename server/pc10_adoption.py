@@ -16,7 +16,7 @@ import time
 
 from . import pc10_enrollment as enrollment
 from .pc10_native_policy import (ElevationRequired, canonical, durable, protected, read_ref, require,
-                                 sha_file, windows_admin)
+                                 sha_file, windows_admin, register_policy)
 from .review_authority import content_digest
 
 DECISION_FIELDS = {"schema", "request_sha256", "host", "administrator_sid",
@@ -153,26 +153,72 @@ def plan(request, receipt=None, window=None):
             "expires_ns": None, "authorized_at_ns": None, "observations": None,
             "status": "REQUEST_ONLY_NOT_AUTHORIZATION"}
         result["adoption_next"] = "OBTAIN_ACTUAL_MANAGEMENT_WINDOW"
+    if result["status"] == "REGISTRATION_DRAFT_READY":
+        result["commissioning_sha256"] = commissioning_digest(result)
     return result
+
+
+def commissioning_digest(prepared):
+    """Bind an explicit approval to the original request and exact derived draft."""
+    require(prepared["status"] == "REGISTRATION_DRAFT_READY" and not prepared["blockers"],
+            "only a ready original registration draft can be approved")
+    return content_digest({"request_sha256": prepared["request_sha256"],
+                           "draft": prepared["draft"]})
+
+
+def commission_registration(request, target, *, receipt=None, window=None, approved_sha256):
+    """Consume a reviewed exact draft through the existing local registration gate.
+
+    Historical baseline registration only. No solver, new grant scope, elevation,
+    or strict production commissioning. The actual local administrator must
+    explicitly approve the commissioning digest produced by plan.
+    """
+    from uuid import uuid4
+    me = windows_admin()
+    prepared = enrollment.prepare_registration(request, receipt, window_path=window)
+    if prepared["status"] != "REGISTRATION_DRAFT_READY":
+        return prepared
+    require(commissioning_digest(prepared) == approved_sha256,
+            "commissioning draft changed or approval digest differs; review actual prepared evidence")
+    target = canonical(target, False)
+    protected(target.parent, me["sid"])
+    require(not target.exists(), "protected policy already exists; reuse original registration")
+    stage = target.with_name(".commission-" + uuid4().hex + ".json")
+    try:
+        durable(stage, prepared["draft"])
+        require(json.loads(protected(stage, me["sid"]).read_bytes()) == prepared["draft"],
+                "prepared registration draft readback differs")
+        result = register_policy(stage, target)
+    finally:
+        if stage.exists():
+            stage.unlink()
+    return {**result, "commissioning_sha256": approved_sha256,
+            "native_execution_authorized": False, "native_execution": "NOT_RUN"}
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=["plan", "materialize-resource"])
+    p.add_argument("command", choices=["plan", "materialize-resource", "commission-registration"])
     p.add_argument("--request", required=True, type=Path)
     p.add_argument("--resource-receipt", type=Path)
     p.add_argument("--window-receipt", type=Path)
     p.add_argument("--decision", type=Path)
     p.add_argument("--output", type=Path)
     p.add_argument("--approve", action="store_true")
+    p.add_argument("--commissioning-sha256", help="exact reviewed ready draft digest from plan")
     a = p.parse_args()
     try:
         if a.command == "materialize-resource":
-            if not (a.decision and a.output and a.approve) or a.resource_receipt or a.window_receipt:
+            if not (a.decision and a.output and a.approve) or a.resource_receipt or a.window_receipt or a.commissioning_sha256:
                 p.error("actual approved decision, new output and explicit administrator approval required")
             result = materialize(a.request, a.decision, a.output)
+        elif a.command == "commission-registration":
+            if not (a.output and a.approve and a.commissioning_sha256) or a.decision:
+                p.error("actual administrator approval of exact commissioning digest and new policy output required")
+            result = commission_registration(a.request, a.output, receipt=a.resource_receipt,
+                                             window=a.window_receipt, approved_sha256=a.commissioning_sha256)
         else:
-            if a.decision or a.output or a.approve:
+            if a.decision or a.output or a.approve or a.commissioning_sha256:
                 p.error("plan is read-only")
             result = plan(a.request, a.resource_receipt, a.window_receipt)
         print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))

@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -96,6 +97,7 @@ class Runtime:
         # A deployed task may require the clock even before a case is created.
         self.case_clock_required = os.getenv('PAPER2SIMU_REQUIRE_CASE_CLOCK') == '1'
         shared_guard.configure(self)
+        self._resolve_never_started_history()
 
     def submit_isolated(self, input_file, study_tag, operation_id, deadline_at_unix,
                         task_case_id, verification, cores=4):
@@ -127,6 +129,56 @@ class Runtime:
             except Exception as error:
                 self.journal_errors.append({'path':str(path), 'error':str(error)})
 
+    def _resolve_never_started_history(self):
+        """Project an immutable, already released pre-launch claim into job state.
+
+        This projection does not release a claim, change a manifest, reset
+        a clock, or replace a configured historical reconciliation policy.
+        Admission may separately recover a proven dead local reservation.
+        """
+        if (self.reconciliation_trust or self.legacy_isolated_migration
+                or self.require_a04_gate):
+            return
+        pending = [j for j in self.jobs.values()
+                   if j.get('historical') and j.get('status') == 'recovery_pending'
+                   and j.get('previous_status') == 'queued'
+                   and j.get('coordination_job_id')]
+        if not pending:
+            return
+        try:
+            c = shared_guard.coordinator(self)
+            if c is None:
+                return
+            with c.history_snapshot() as (roots, rows):
+                if self.output_root not in roots:
+                    return
+                claims = {row['job_id']: row for row in rows}
+                for job in pending:
+                    claim = claims.get(job['coordination_job_id'])
+                    if not claim or not claim['released'] or claim['state'] != 'reserved':
+                        continue
+                    proof = claim.get('proof') or {}
+                    expected = {
+                        'request': job.get('request'),
+                        'task_case_id': job.get('task_case_id'),
+                        'output_root': str(self.output_root),
+                        'native_job_id': job['job_id'],
+                    }
+                    op = job.get('operation_id')
+                    if (op in self.ambiguous_operations or claim['kind'] != 'shared_job'
+                            or claim['owner'] != job.get('runtime_id')
+                            or claim['operation_id'] != (op or 'job-'+job['job_id'])
+                            or any(claim['request'].get(k) != v for k, v in expected.items())
+                            or set(claim['request']) - set(expected) - {'prelaunch_recovery', 'launcher_identity'}
+                            or proof.get('never_started') is not True
+                            or 'native_stopped' in proof):
+                        continue
+                    job.update(status='cancelled', recovery_state='VERIFIED_NEVER_STARTED',
+                               recovery_note='Original reserved claim was released before launch; manifest retained.')
+        except (ValueError, OSError):
+            # No positive evidence: leave the original gate in force.
+            return
+
     def _persist(self, job_id):
         # Called with self.lock held. Atomic replacement prevents torn manifests.
         directory = inside(self.output_root, 'job-manifests')
@@ -136,15 +188,30 @@ class Runtime:
         temporary.write_text(json.dumps(self.jobs[job_id], default=str, indent=2), encoding='utf-8')
         temporary.replace(path)
 
+    def _finish_cancelled(self, job_id):
+        """Called under the Runtime lock; safe to retry after a journal failure."""
+        job = self.jobs[job_id]
+        job.pop('persistence_error', None)
+        job.update(status='cancelled', recovery_state='VERIFIED_NEVER_STARTED')
+        job.setdefault('completed_at', time.time())
+        self._persist(job_id)
+        if job.get('coordination_job_id'):
+            c = shared_guard.coordinator(self, required=True)
+            row = c.get(job_id=job['coordination_job_id'])
+            if (row and row['owner'] == self.runtime_id and row['state'] == 'reserved'
+                    and row['released'] and (row.get('proof') or {}).get('never_started') is True):
+                return
+            c.release(job['coordination_job_id'], self.runtime_id,
+                      {'never_started': True, 'evidence': 'Future cancelled before worker entry'})
+
     def _finished(self, job_id):
         with self.lock:
             try:
                 job = self.jobs[job_id]
-                if self.futures.get(job_id) and self.futures[job_id].cancelled() and job.get('coordination_job_id'):
-                    c = shared_guard.coordinator(self)
-                    c.release(job['coordination_job_id'], self.runtime_id,
-                              {'never_started': True, 'evidence': 'Future cancelled before worker entry'})
-                self._persist(job_id)
+                if self.futures.get(job_id) and self.futures[job_id].cancelled():
+                    self._finish_cancelled(job_id)
+                else:
+                    self._persist(job_id)
             except Exception as error:
                 self.jobs[job_id]['persistence_error'] = str(error)
 
@@ -162,8 +229,18 @@ class Runtime:
     def _active_jobs(self):
         return [job['job_id'] for job in self.jobs.values() if job['status'] in ('queued', 'running')]
 
+    def responding_identity(self):
+        # The current responder is distinct from an original job's creator.
+        # Do not replace the historical runtime_id with this identity.
+        return dict(responding_host=socket.gethostname(),responding_pid=os.getpid(),
+                    responding_runtime_id=self.runtime_id,
+                    responding_source_sha256=self.runtime_source_sha256,
+                    responding_started_at_unix=self.started_at_unix,
+                    identity_scope="CONNECTOR_PROCESS_ONLY")
+
     def runtime_info(self):
         return {'runtime_id': self.runtime_id, 'paper2simu_version': __version__,
+                **self.responding_identity(),
                 'runtime_root': str(self.root), 'python_executable': sys.executable,
                 'output_root': str(self.output_root), 'runtime_started_at_unix': self.started_at_unix,
                 'runtime_module_path': str(Path(__file__).resolve()),
@@ -176,6 +253,46 @@ class Runtime:
                 'transport': self.transport, 'provider': 'paper2simu-comsol-mcp',
                 'python_version': platform.python_version(),
                 'os': platform.system(), 'os_release': platform.release()}
+
+    def expected_host_check(self, expected_execution_host=None, expected_runtime_id=None,
+                            expected_runtime_source_sha256=None):
+        """Metadata target check, never a resource or write authorization."""
+        actual=self.responding_identity()
+        error=None
+        if expected_execution_host is not None and (
+                not isinstance(expected_execution_host,str)
+                or not expected_execution_host.strip()
+                or expected_execution_host.casefold()!=actual["responding_host"].casefold()):
+            error="RESPONDING_HOST_MISMATCH"
+        elif expected_runtime_id is not None and expected_runtime_id!=self.runtime_id:
+            error="RESPONDING_RUNTIME_MISMATCH"
+        elif (expected_runtime_source_sha256 is not None
+                and expected_runtime_source_sha256!=self.runtime_source_sha256):
+            error="RESPONDING_SOURCE_MISMATCH"
+        if error:
+            return dict(success=False,status="BLOCKED",error=error,
+                        expected_execution_host=expected_execution_host,
+                        expected_runtime_id=expected_runtime_id,
+                        expected_runtime_source_sha256=expected_runtime_source_sha256,
+                        **actual,native_execution_authorized=False,
+                        resubmission_authorized=False)
+        return None
+
+    def observed_job_status(self,job_id=None,operation_id=None,*,isolated=False,
+                            expected_execution_host=None,expected_runtime_id=None,
+                            expected_runtime_source_sha256=None):
+        """Route metadata to the original lookup, without authorizing replay.
+        Preserve old runtime_id/job_id and label the current responder.
+        Wrong endpoint must not even enter the original status lookup.
+        """
+        mismatch=self.expected_host_check(expected_execution_host,expected_runtime_id,
+                                          expected_runtime_source_sha256)
+        if mismatch is not None:
+            return mismatch
+        result=(self.isolated_status(operation_id=operation_id,job_id=job_id)
+                if isolated else self.job_status(job_id,operation_id))
+        return dict(result,**self.responding_identity(),native_execution_authorized=False,
+                    resubmission_authorized=False)
 
     def execution_capabilities(self):
         # This probe describes the running connector and never enters the JVM.
@@ -294,6 +411,11 @@ class Runtime:
         job_id = job['job_id']
         operation_id = job.get('operation_id')
         with self.lock:
+            try:
+                shared_guard.recover_local_reserved(self)
+                self._resolve_never_started_history()
+            except (ValueError, OSError) as error:
+                return shared_guard.blocked(error)
             if operation_id in self.ambiguous_operations:
                 return {'success': False, 'status': 'BLOCKED', 'error': 'OPERATION_ID_AMBIGUOUS',
                         'operation_id': operation_id}
@@ -321,6 +443,7 @@ class Runtime:
                         'reason': reasons[0], 'submission_budget': budget, 'runtime_id': self.runtime_id,
                         'retryable': reasons == ['ACTIVE_JOB_LIMIT_REACHED'], 'inflight_cancelled': False,
                         'next_step': ' '.join(actions[reason] for reason in reasons)}
+            self._resolve_never_started_history()
             pending = [j['job_id'] for j in self.jobs.values() if j['status'] == 'recovery_pending']
             if pending and self.reconciliation_trust:
                 try:
@@ -366,12 +489,30 @@ class Runtime:
                 self._persist(job_id)
             except (OSError, ValueError) as error:
                 del self.jobs[job_id]
+                # No worker has been submitted. Release only our own reserved
+                # claim, retaining the original operation and release event.
+                release_error = None
+                if claim:
+                    try:
+                        c.release(claim['job_id'], self.runtime_id,
+                                  {'never_started': True,
+                                   'evidence': 'Manifest persistence failed before executor submission'})
+                    except (ValueError, OSError) as exc:
+                        release_error = str(exc)
                 return {'success': False, 'status': 'BLOCKED', 'error': 'JOB_JOURNAL_WRITE_FAILED',
-                        'detail': str(error), 'next_step': 'Restore write access to the output root before submitting.'}
+                        'detail': str(error), 'claim_release_error': release_error,
+                        'next_step': 'Restore write access to the output root before submitting.'}
             if operation_id:
                 self.operations[operation_id] = job_id
+            # submit() can enqueue before a thread-start error. The callback
+            # must not enter the native route until submission has returned.
+            admission_ready = threading.Event()
+            admitted = False
             try:
                 def coordinated_run():
+                    admission_ready.wait()
+                    if not admitted:
+                        return
                     def execute():
                         gate = shared_guard.case_admission(self, job.get('task_case_id'))
                         if not gate['allowed']:
@@ -385,6 +526,7 @@ class Runtime:
                         with self.lock:
                             self.jobs[job_id].update(status='recovery_pending', coordination_error=result)
                 future = self.executor.submit(coordinated_run)
+                admitted = True
             except RuntimeError as error:
                 job.update(status='failed', error={'type': type(error).__name__, 'message': str(error)},
                            completed_at=time.time())
@@ -392,7 +534,19 @@ class Runtime:
                     self._persist(job_id)
                 except (OSError, ValueError) as persist_error:
                     job['persistence_error'] = str(persist_error)
-                return {'success': False, 'status': 'failed', 'error': 'JOB_SCHEDULING_FAILED', 'job_id': job_id}
+                # The admission latch prevents native work even if submit()
+                # enqueued before raising. Keep the original failed record.
+                if claim:
+                    try:
+                        c.release(claim['job_id'], self.runtime_id,
+                                  {'never_started': True,
+                                   'evidence': 'Executor submission failed before worker admission'})
+                    except (ValueError, OSError) as exc:
+                        job['claim_release_error'] = str(exc)
+                return {'success': False, 'status': 'failed', 'error': 'JOB_SCHEDULING_FAILED',
+                        'job_id': job_id, 'claim_release_error': job.get('claim_release_error')}
+            finally:
+                admission_ready.set()
             self.futures[job_id] = future
             if job.get('kind') == 'study':
                 self.latest_study_job = job_id
@@ -856,9 +1010,12 @@ class Runtime:
             return {"success": False, "error": "No matching job."}
         if self.futures[job_id].cancel():
             with self.lock:
-                if self.jobs[job_id]['status'] != 'cancelled':
-                    self.jobs[job_id].update(status="cancelled", completed_at=time.time())
-                    self._persist(job_id)
+                if (self.jobs[job_id]['status'] != 'cancelled'
+                        or self.jobs[job_id].get('persistence_error')):
+                    try:
+                        self._finish_cancelled(job_id)
+                    except (ValueError, OSError) as error:
+                        self.jobs[job_id]['persistence_error'] = str(error)
             return dict(self.job_status(job_id), cancellation="cancelled_before_start")
         with self.lock:
             status = self.jobs[job_id]['status']

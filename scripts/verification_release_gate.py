@@ -6,7 +6,9 @@ TESTS=['test_recovery_memory.py','test_release.py','test_multi_agent_v051.py','t
 
 
 def invoke(args,cwd=ROOT,timeout=240):
-    p=subprocess.run(args,cwd=cwd,check=True,capture_output=True,text=True,timeout=timeout)
+    p=subprocess.run(args,cwd=cwd,capture_output=True,text=True,timeout=timeout)
+    if p.returncode:
+        raise RuntimeError(f"verification command failed ({p.returncode}): {args!r}\n{p.stdout[-12000:]}\n{p.stderr[-4000:]}")
     return p.stdout.strip()
 
 
@@ -26,6 +28,12 @@ def run(output,require_hypothesis=False,tlc_jar=None,require_tlc=False):
             log=invoke(['java','-cp',str(Path(tlc_jar).resolve()),'tlc2.TLC','-workers','1','-metadir',tmp,'-config','Coordination.cfg','Coordination.tla'],ROOT/'docs/formal')
             if 'No error has been found' not in log: raise RuntimeError('TLC success message missing')
             report['tlc']='PASS';report['tlc_output']=log[-5000:]
+        with tempfile.TemporaryDirectory() as tmp:
+            recovery=invoke(['java','-cp',str(Path(tlc_jar).resolve()),'tlc2.TLC','-workers','1','-metadir',tmp,'-config','RecoveryLifecycle.cfg','RecoveryLifecycle.tla'],ROOT/'docs/formal')
+            if 'No error has been found' not in recovery: raise RuntimeError('Recovery lifecycle TLC success message missing')
+            report['recovery_tlc']='PASS';report['recovery_tlc_output']=recovery[-5000:]
+    else:
+        report['recovery_tlc']='NOT_RUN_DEPENDENCY_MISSING'
     output=Path(output).resolve()
     report['package']=json.loads(invoke([sys.executable,'scripts/release.py','--output',str(output)]))
     with zipfile.ZipFile(output) as z:
@@ -33,6 +41,7 @@ def run(output,require_hypothesis=False,tlc_jar=None,require_tlc=False):
         m=json.loads(z.read('paper2simu/RELEASE_MANIFEST.json'))
         names={r['path'] for r in m['files']}
         required={'scripts/verification_gate.py','scripts/verification_state.py','scripts/verification_eval.py','scripts/verification_release_gate.py','scripts/verification_mutations.py','docs/formal/Coordination.tla','docs/formal/Coordination.cfg','benchmarks/agent-feature-map.json','schemas/verification-receipt.schema.json','references/recovery-history.json'}
+        required.update({'docs/formal/RecoveryLifecycle.tla','docs/formal/RecoveryLifecycle.cfg'})
         required.update({'server/case_clock.py','server/reliability.py','benchmarks/runtime-capability-contract.json','docs/runtime-reliability-v0.6.1.md','tests/test_runtime_capability_contract.py'})
         required.update({'server/historical_evidence.py', 'server/historical_ledger.py', 'tests/test_historical_evidence.py', 'tests/test_historical_ledger.py', 'docs/historical-ledger.md', 'docs/historical-evidence.md', 'tests/test_historical_recovery.py'})
         required.update(p.relative_to(ROOT).as_posix() for p in (ROOT/'agent-knowledge/packs').rglob('*') if p.is_file())

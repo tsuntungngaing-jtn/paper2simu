@@ -204,6 +204,56 @@ def legacy_receipts(runtime, c, roots):
     return verified_history(c, roots, runtime.reconciliation_trust)
 
 
+def ordinary_local_recovery_enabled(runtime):
+    # Existing explicit strict policies are not migrated by this path.
+    return (runtime.tool_role == 'operator'
+            and not getattr(runtime, 'require_a04_gate', False)
+            and not getattr(runtime, 'reconciliation_trust', None)
+            and not getattr(runtime, 'legacy_isolated_migration', False))
+
+
+def recover_local_reserved(runtime, c=None):
+    """Recover only pre-native ordinary shared claims with OS exit evidence.
+
+    Called on authorized ordinary admission, not metadata queries. Original
+    reservations and events survive. Coordinator.release rechecks reserved
+    state in its write transaction, so a racing launch cannot be released.
+    A remote/missing identity, existing strict policy or any native launch
+    phase stays fenced. No process is killed by this path.
+    """
+    if not ordinary_local_recovery_enabled(runtime):
+        return
+    c = c or coordinator(runtime)
+    if c is None:
+        return
+    from .journal_reconciliation import observe_original_launcher_exit
+    roots = c.roots()
+    for row in c.inspect():
+        if (row['released'] or row['state'] != 'reserved'
+                or row['kind'] not in {'shared_job', 'shared_call'}):
+            continue
+        req = row['request']
+        if (Path(req.get('output_root', '')) not in roots
+                or req.get('prelaunch_recovery') != 'ordinary-local/1'):
+            continue
+        observation = observe_original_launcher_exit(req.get('launcher_identity'))
+        if observation is None:
+            continue
+        proof = {'never_started': True, 'evidence': {
+            'source': 'ordinary-local-reserved/1',
+            'resource_id': c.resource_id, 'job_id': row['job_id'],
+            'operation_id': row['operation_id'], 'owner': row['owner'],
+            'claim_phase': 'reserved', 'observation': observation,
+            'native_entry_fence': 'Coordinator requires active launching transition before native invocation',
+        }}
+        try:
+            c.release(row['job_id'], row['owner'], proof)
+        except CoordinationError:
+            # A concurrent transition/release or a transaction failure must
+            # not be mistaken for successful recovery. Admission rechecks.
+            continue
+
+
 def reserve(runtime, operation_id, request, kind):
     if getattr(runtime, 'require_a04_gate', False):
         raise CoordinationError('A04_SCOPED_ENDPOINT_REQUIRED')
@@ -212,6 +262,13 @@ def reserve(runtime, operation_id, request, kind):
     c = coordinator(runtime, enroll=True)
     if c is None:
         return None
+    recover_local_reserved(runtime, c)
+    if kind in {'shared_job', 'shared_call'} and ordinary_local_recovery_enabled(runtime):
+        from .journal_reconciliation import local_launcher_identity
+        identity = local_launcher_identity()
+        if identity is not None:
+            request = dict(request, prelaunch_recovery='ordinary-local/1',
+                           launcher_identity=identity)
     def admission(roots, jobs):
         receipts = history_receipts(runtime, c, roots)
         legacy = legacy_receipts(runtime, c, roots)

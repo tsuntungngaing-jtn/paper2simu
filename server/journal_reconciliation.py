@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+import socket
+import time
 from pathlib import Path
 
 
@@ -31,6 +33,126 @@ def current_process_identity():
     except (OSError,ValueError,IndexError,AttributeError,TypeError):
         pass
     return None
+
+
+def local_launcher_identity():
+    """Capture a local OS birth identity for a new ordinary reservation.
+
+    The Coordinator is a trusted cooperating local domain, not a sandbox.
+    No identity is manufactured if host/process evidence is unavailable.
+    Linux recovery is limited to the same boot and PID namespace.
+    """
+    birth = current_process_identity()
+    if birth is None:
+        return None
+    try:
+        if os.name == "nt" and birth.get("source") == "windows_current_process":
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"SOFTWARE\Microsoft\Cryptography", 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                machine, kind = winreg.QueryValueEx(key, "MachineGuid")
+            if kind != winreg.REG_SZ or not isinstance(machine, str) or not machine.strip():
+                return None
+            scope = {"os": "windows", "machine_sha256": hashlib.sha256(
+                machine.casefold().encode("utf-8")).hexdigest()}
+        elif birth.get("source") == "linux_proc_self":
+            scope = {"os": "linux", "boot_id": birth["boot_id"],
+                     "pid_namespace": os.readlink("/proc/self/ns/pid")}
+        else:
+            return None
+        scope["host"] = socket.gethostname().casefold()
+        return {"schema": "local-launcher/1", "scope": scope,
+                "pid": os.getpid(), "birth": birth}
+    except (OSError, ValueError, AttributeError, ImportError):
+        return None
+
+
+def observe_original_launcher_exit(original):
+    """Read-only OS evidence; return None for live, foreign or uncertain.
+
+    This establishes exit of the bound launcher only. It does not establish
+    termination of a launched native process or authorize a recovery by itself.
+    """
+    local = local_launcher_identity()
+    if (local is None or not isinstance(original, dict)
+            or set(original) != {"schema", "scope", "pid", "birth"}
+            or original["schema"] != "local-launcher/1"
+            or original["scope"] != local["scope"]
+            or type(original["pid"]) is not int or not 0 < original["pid"] < 2**31
+            or not isinstance(original["birth"], dict)):
+        return None
+    pid, birth = original["pid"], original["birth"]
+    reason = None
+    try:
+        if os.name == "nt":
+            if (set(birth) != {"source", "creation_filetime"}
+                    or birth["source"] != "windows_current_process"
+                    or type(birth["creation_filetime"]) is not int
+                    or birth["creation_filetime"] <= 0):
+                return None
+            import ctypes
+            from ctypes import wintypes
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            open_process = k.OpenProcess
+            open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            open_process.restype = wintypes.HANDLE
+            query = k.GetProcessTimes
+            query.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+            query.restype = wintypes.BOOL
+            wait = k.WaitForSingleObject
+            wait.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            wait.restype = wintypes.DWORD
+            close = k.CloseHandle
+            close.argtypes = [wintypes.HANDLE]
+            close.restype = wintypes.BOOL
+            # QUERY_LIMITED_INFORMATION | SYNCHRONIZE, no write/terminate rights.
+            handle = open_process(0x1000 | 0x00100000, False, pid)
+            if not handle:
+                # ERROR_INVALID_PARAMETER for a nonexistent positive PID.
+                # Access denied and all other errors remain unknown.
+                if ctypes.get_last_error() == 87:
+                    reason = "WINDOWS_PID_ABSENT"
+            else:
+                try:
+                    values = [wintypes.FILETIME() for _ in range(4)]
+                    if not query(handle, *(ctypes.byref(v) for v in values)):
+                        return None
+                    creation = (values[0].dwHighDateTime << 32) | values[0].dwLowDateTime
+                    if creation <= 0:
+                        return None
+                    if creation != birth["creation_filetime"]:
+                        reason = "WINDOWS_PID_REUSED"
+                    elif wait(handle, 0) == 0:  # WAIT_OBJECT_0
+                        reason = "WINDOWS_ORIGINAL_PROCESS_EXITED"
+                finally:
+                    close(handle)
+        else:
+            if (set(birth) != {"source", "start_ticks", "boot_id"}
+                    or birth["source"] != "linux_proc_self"
+                    or birth["boot_id"] != local["birth"]["boot_id"]
+                    or type(birth["start_ticks"]) is not int or birth["start_ticks"] < 0):
+                return None
+            try:
+                fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            except FileNotFoundError:
+                # A hidden /proc entry alone is not proof of exit.
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    reason = "LINUX_PID_ABSENT"
+            else:
+                if int(fields[19]) != birth["start_ticks"]:
+                    reason = "LINUX_PID_REUSED"
+                elif fields[0] in {"Z", "X"}:
+                    reason = "LINUX_ORIGINAL_PROCESS_EXITED"
+    except (OSError, ValueError, IndexError, AttributeError, TypeError):
+        return None
+    if reason is None:
+        return None
+    return {"source": "local_os_process_observation", "reason": reason,
+            "original_launcher": original, "observing_launcher": local,
+            "observed_ns": time.time_ns()}
 
 
 def inspect_reservation(journal, *, expected_metadata_sha256=None):

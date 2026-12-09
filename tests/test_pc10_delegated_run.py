@@ -25,6 +25,60 @@ class DelegatedRun(unittest.TestCase):
         folder.GetTask.return_value.Run.assert_called_once_with(None)
         self.assertEqual(result["native_execution"], "UNVERIFIED")
 
+    def test_wrong_host_never_contacts_local_scheduler(self):
+        client = Mock()
+        modules = {"pywintypes": SimpleNamespace(com_error=OSError), "win32com": SimpleNamespace(client=client), "win32com.client": client}
+        with patch.dict(sys.modules, modules), patch.object(entry.socket,"gethostname",return_value="controller-host"):
+            with self.assertRaisesRegex(PermissionError,"EXECUTION_HOST_MISMATCH"):
+                entry.request_registered_run(self.digest,expected_execution_host="resource-host")
+            client.Dispatch.assert_not_called()
+            result=entry.request_registered_run(self.digest,expected_execution_host="CONTROLLER-HOST")
+            self.assertEqual(result["execution_host"],"controller-host")
+            self.assertEqual(result["native_execution"],"UNVERIFIED")
+
+    def test_cli_wrong_host_blocks_before_reading_original_policy(self):
+        argv=["pc10","progress","--policy","original","--expected-execution-host","resource-host"]
+        with patch.object(sys,"argv",argv), patch.object(entry.socket,"gethostname",return_value="controller-host"), patch.object(entry,"LocalPolicy") as policy, contextlib.redirect_stderr(io.StringIO()) as error:
+            with self.assertRaises(SystemExit):
+                entry.main()
+            self.assertIn("EXECUTION_HOST_MISMATCH",error.getvalue())
+            policy.assert_not_called()
+
+    def test_pinned_fixed_task_readback_and_no_duplicate_active_action(self):
+        import hashlib
+        client=Mock()
+        modules={"pywintypes":SimpleNamespace(com_error=OSError),"win32com":SimpleNamespace(client=client),"win32com.client":client}
+        task=client.Dispatch.return_value.GetFolder.return_value.GetTask.return_value
+        task.Xml="<Task>approved fixed action</Task>"
+        pin=hashlib.sha256(task.Xml.encode()).hexdigest()
+        task.Enabled=True
+        task.State=4
+        task.Definition.Settings.MultipleInstances=2
+        task.GetInstances.return_value=[SimpleNamespace(InstanceGuid="original",State=4)]
+        with patch.dict(sys.modules,modules), patch.object(entry.socket,"gethostname",return_value="resource-host"):
+            report=entry.inspect_registered_run(self.digest,expected_execution_host="resource-host",expected_task_sha256=pin)
+            self.assertEqual(report["instances"],[{"instance":"original","state":4}])
+            self.assertFalse(report["native_execution_authorized"])
+            active=entry.request_registered_run(self.digest,expected_execution_host="resource-host",expected_task_sha256=pin)
+            self.assertEqual(active["status"],"ORIGINAL_REGISTERED_ACTION_ACTIVE")
+            task.Run.assert_not_called()
+            task.State=3
+            task.GetInstances.return_value=[]
+            task.Definition.Settings.MultipleInstances=0
+            with self.assertRaisesRegex(PermissionError,"SINGLE_INSTANCE"):
+                entry.request_registered_run(self.digest,expected_execution_host="resource-host",expected_task_sha256=pin)
+            task.Run.assert_not_called()
+            task.Definition.Settings.MultipleInstances=2
+            task.Xml="<Task>changed</Task>"
+            with self.assertRaisesRegex(PermissionError,"DEFINITION_MISMATCH"):
+                entry.request_registered_run(self.digest,expected_execution_host="resource-host",expected_task_sha256=pin)
+            task.Run.assert_not_called()
+            task.Xml="<Task>approved fixed action</Task>"
+            result=entry.request_registered_run(self.digest,expected_execution_host="resource-host",expected_task_sha256=pin)
+            task.Run.assert_called_once_with(None)
+            self.assertEqual(result["status"],"REGISTERED_ACTION_REQUESTED")
+            self.assertFalse(result["resubmission_authorized"])
+
     def test_scheduler_denial_propagates_without_fallback_or_registration(self):
         client = Mock()
         class Denied(OSError):

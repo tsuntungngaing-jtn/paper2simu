@@ -8,6 +8,7 @@ runAll or process exit. Strict/mandatory-review tasks are not downgraded.
 """
 import argparse
 import json
+import socket
 from pathlib import Path
 from types import SimpleNamespace
 from threading import Event, Lock, Thread, Timer
@@ -610,35 +611,227 @@ def run_queue(path):
     return {"status":"QUEUE_COMPLETE","cases":reports}
 
 
-def request_registered_run(policy_sha256):
-    """Request an existing fixed action. Task Scheduler enforces the caller ACL."""
+def _registered_task(policy_sha256,expected_execution_host):
+    """Resolve only the existing fixed action in the authenticated local OS."""
     import re
-    require(isinstance(policy_sha256, str) and re.fullmatch("[0-9a-f]{64}", policy_sha256),
+    require(isinstance(policy_sha256,str) and re.fullmatch("[0-9a-f]{64}",policy_sha256),
             "exact registered policy SHA-256 required")
+    actual_host=socket.gethostname()
+    if expected_execution_host is not None:
+        require(isinstance(expected_execution_host,str) and expected_execution_host.strip()
+                and expected_execution_host.casefold()==actual_host.casefold(),
+                "EXECUTION_HOST_MISMATCH: fixed action is local to responding host")
     import win32com.client
+    scheduler=win32com.client.Dispatch("Schedule.Service")
+    scheduler.Connect()
+    return scheduler.GetFolder(r"\Paper2Simu").GetTask("run-"+policy_sha256),actual_host
+
+
+def _registered_task_error(exc):
+    # Do not collapse an ordinary local policy/ACL rejection into an
+    # unconfirmed remote scheduler request. Only a COM HRESULT is mapped.
+    if not isinstance(getattr(exc,"hresult",None),int):
+        raise exc
+    code=exc.hresult & 0xffffffff
+    if code==0x80070005:
+        raise PermissionError("fixed action access denied by Task Scheduler") from exc
+    if code in {0x80070002,0x80070003}:
+        raise FileNotFoundError("original fixed action is not enrolled or visible") from exc
+    raise RuntimeError(f"fixed action outcome unconfirmed (HRESULT 0x{code:08X}); "
+                       "inspect the original task and operation before retrying") from exc
+
+
+def _task_observation(task,host,policy_sha256,expected_task_sha256=None):
+    """A task snapshot is scheduler metadata, never native terminal evidence."""
+    from hashlib import sha256
+    from .native_first import digest
+    task_sha=sha256(str(task.Xml).encode("utf-8")).hexdigest()
+    if expected_task_sha256 is not None:
+        require(digest(expected_task_sha256) and task_sha==expected_task_sha256,
+                "REGISTERED_TASK_DEFINITION_MISMATCH")
+    instances=task.GetInstances(0)
+    rows=[dict(instance=str(inst.InstanceGuid),state=int(inst.State)) for inst in instances]
+    return dict(status="REGISTERED_ACTION_OBSERVED",execution_host=host,
+        policy_sha256=policy_sha256,task_definition_sha256=task_sha,
+        task_state=int(task.State),enabled=bool(task.Enabled),
+        multiple_instances_policy=int(task.Definition.Settings.MultipleInstances),
+        instances=rows,native_execution="UNVERIFIED",
+        native_execution_authorized=False,resubmission_authorized=False)
+
+
+def inspect_registered_run(policy_sha256,*,expected_execution_host=None,expected_task_sha256=None):
+    """Read the fixed task in the original authenticated OS session; never Run."""
     import pywintypes
     try:
-        scheduler = win32com.client.Dispatch("Schedule.Service")
-        scheduler.Connect()
-        task = scheduler.GetFolder(r"\Paper2Simu").GetTask("run-" + policy_sha256)
-        # The caller supplies no action arguments or principal.
-        instance = task.Run(None)
+        task,host=_registered_task(policy_sha256,expected_execution_host)
+        return _task_observation(task,host,policy_sha256,expected_task_sha256)
     except pywintypes.com_error as exc:
-        code = exc.hresult & 0xffffffff
-        if code == 0x80070005:
-            raise PermissionError("fixed action access denied by Task Scheduler") from exc
-        if code in {0x80070002, 0x80070003}:
-            raise FileNotFoundError("original fixed action is not enrolled or visible") from exc
-        raise RuntimeError(f"fixed action request unconfirmed (HRESULT 0x{code:08X}); "
-                           "inspect the original task and operation before retrying") from exc
-    return {"status": "REGISTERED_ACTION_REQUESTED", "instance": str(instance.InstanceGuid),
-            "policy_sha256": policy_sha256, "native_execution": "UNVERIFIED"}
+        _registered_task_error(exc)
+
+
+def request_registered_run(policy_sha256, *, expected_execution_host=None,expected_task_sha256=None):
+    """Request only an OS-enrolled fixed LOCAL action. With a pinned task
+    definition, require Scheduler IgnoreNew and no observed active instance.
+    The original Coordinator/Clock remain the native authority. A missing or
+    failed response never authorizes automatic replay.
+    """
+    # Validate before importing Windows-only modules for invalid callers.
+    import re
+    require(isinstance(policy_sha256,str) and re.fullmatch("[0-9a-f]{64}",policy_sha256),
+            "exact registered policy SHA-256 required")
+    import pywintypes
+    try:
+        task,host=_registered_task(policy_sha256,expected_execution_host)
+        if expected_task_sha256 is not None:
+            observed=_task_observation(task,host,policy_sha256,expected_task_sha256)
+            # TASK_INSTANCES_IGNORE_NEW=2; task states QUEUED=2, RUNNING=4.
+            require(observed["enabled"] and observed["multiple_instances_policy"]==2,
+                    "REGISTERED_TASK_SINGLE_INSTANCE_REQUIRED")
+            if observed["instances"] or observed["task_state"] in (2,4):
+                return dict(observed,status="ORIGINAL_REGISTERED_ACTION_ACTIVE")
+            require(observed["task_state"]==3,"REGISTERED_TASK_READY_STATE_REQUIRED")
+        instance=task.Run(None)
+    except pywintypes.com_error as exc:
+        _registered_task_error(exc)
+    return dict(status="REGISTERED_ACTION_REQUESTED",instance=str(instance.InstanceGuid),
+                policy_sha256=policy_sha256,execution_host=host,
+                request_scope="LOCAL_FIXED_ACTION",native_execution="UNVERIFIED",
+                resubmission_authorized=False)
+
+def recover_native_operation(request_path, trust_path, trust_sha256):
+    """Recovery-only entry using existing independently signed reconciliation
+    trust. It verifies exact retained events and original resource identity;
+    it cannot issue a new operation, grant, clock or reviewer identity.
+
+    The actual resource administrator and independent reviewer must attest
+    original evidence, including launcher fencing where applicable. A signed
+    packet is never generated by this entry. Expired submission scope is not
+    a restriction on this narrowly approved historical settlement.
+    """
+    import socket
+    from cryptography.exceptions import InvalidSignature
+    from .historical_evidence import _signer
+    from .native_first import digest
+    from .review_authority import ReviewAuthority
+    from .native_execution_bridge import reconcile_reserved, reconcile_terminal
+
+    sid=windows_admin()["sid"]
+    request_path=protected(request_path,sid)
+    trust_path=protected(trust_path,sid)
+    protected(request_path.parent,sid)
+    protected(trust_path.parent,sid)
+    require(digest(trust_sha256) and sha_file(trust_path)==trust_sha256,
+            "original enrolled reconciliation trust digest required")
+    packet=json.loads(request_path.read_bytes())
+    trust=json.loads(trust_path.read_bytes())
+    require(isinstance(packet,dict) and set(packet)=={"statement","review","approval"},
+            "exact independently signed recovery packet required")
+    s=packet["statement"]
+    require(isinstance(s,dict) and set(s)=={
+        "purpose","host_id","administrator_sid","resource_id","coordination_db","clock_path",
+        "state_sid","plan_sha256","index_sha256","contract","events","operation_id","recovery",
+        "evidence","observed_at"} and s["purpose"]=="UA_NATIVE_RECOVERY"
+        and s["host_id"]==socket.gethostname().casefold()
+        and s["administrator_sid"]==sid
+        and isinstance(s["state_sid"],str) and s["state_sid"].strip()
+        and digest(s["plan_sha256"]) and digest(s["index_sha256"])
+        and isinstance(trust,dict) and set(trust)=={"host_id","resource_id","principals"}
+        and trust["host_id"]==s["host_id"] and trust["resource_id"]==s["resource_id"],
+        "original local recovery scope/trust differs")
+    try:
+        reviewer=_signer(packet["review"],"independent_reviewer",trust,s)
+        approver=_signer(packet["approval"],"resource_admin",trust,s,packet["review"])
+    except (KeyError, TypeError, ValueError, InvalidSignature) as exc:
+        raise PermissionError("actual independent recovery signatures rejected") from exc
+    require(reviewer!=approver and packet["review"]["principal"]!=packet["approval"]["principal"]
+            and type(s["observed_at"]) in (int,float)
+            and 0<s["observed_at"]<=packet["review"]["signed_at"]<=packet["approval"]["signed_at"],
+            "independent actual recovery evidence/chronology required")
+    state_sid=s["state_sid"]
+    db=protected(s["coordination_db"],state_sid)
+    clock_path=protected(s["clock_path"],state_sid)
+    protected(db.parent,state_sid)
+    protected(clock_path.parent,state_sid)
+    c=Coordinator(db,s["resource_id"],read_only=True)
+    roots=c.roots()
+    require(not any(p.is_relative_to(root) for root in roots
+                    for p in (db,clock_path,request_path,trust_path)),
+            "original private recovery state required")
+    require(isinstance(s["contract"],dict) and s["contract"].get("resource_id")==c.resource_id
+            and s["contract"].get("budget_seconds")==14400,
+            "original four-hour recovery contract required")
+    row=c.get(operation_id=s["operation_id"])
+    require(row is not None and row["kind"]=="native_solve"
+            and row["request"].get("ua_contract")=="UA-20261208"
+            and row["request"].get("clock_path")==str(clock_path)
+            and row["request"]["scope"]["plan_sha256"]==s["plan_sha256"]
+            and row["request"].get("recovery_trust")=={"path":str(trust_path),"sha256":trust_sha256},
+            "original strict native claim and enrolled recovery trust required")
+    rec=s["recovery"]
+    require(isinstance(rec,dict) and set(rec)=={"kind","payload"}
+            and rec["kind"] in {"native_solve_reserved_reconciliation","native_solve_terminal_reconciliation"},
+            "recovery-only proof required")
+    payload=rec["payload"]
+    expected={"original_request","job_id","proof"}
+    expected|={"reserve","never_started"} if rec["kind"]=="native_solve_reserved_reconciliation" else {"end","terminal"}
+    require(isinstance(payload,dict) and set(payload)==expected
+            and payload["original_request"]==row["request"] and payload["job_id"]==row["job_id"],
+            "original claim and recovery decision differ")
+    require(isinstance(s["evidence"],list) and s["evidence"],"actual original recovery artifacts required")
+    evidence_hashes=set()
+    for item in s["evidence"]:
+        require(isinstance(item,dict) and set(item)=={"path","sha256"} and digest(item["sha256"]),
+                "exact original recovery evidence reference required")
+        p=protected(item["path"],state_sid)
+        require(not any(p.is_relative_to(root) for root in roots)
+                and p.stat().st_size>0 and sha_file(p)==item["sha256"],"original recovery evidence changed")
+        evidence_hashes.add(item["sha256"])
+    require(payload["proof"].get("evidence_sha256") in evidence_hashes,
+            "terminal/never-started proof bytes absent")
+    if "end" in payload:
+        require(payload["end"].get("evidence_sha256") in evidence_hashes,
+                "actual native-end evidence bytes absent")
+    require(isinstance(s["events"],list) and s["events"] and all(
+        isinstance(e,dict) and set(e)=={"contract_sha256","phase","event"}
+        and e["contract_sha256"]==s["contract"]["contract_sha256"]
+        and e["phase"] in {"reserve","start","end","terminal","never_started"} for e in s["events"]),
+        "exact independently approved original clock event inventory required")
+    event_digests={content_digest(e) for e in s["events"]}
+    require(len(event_digests)==len(s["events"]),"duplicate original recovery event")
+    # The signed packet is an exact, recovery-only ReviewAuthority backend.
+    # It cannot authenticate any new write, resource grant or AI dispatch.
+    def verify(kind,value):
+        if sha_file(protected(trust_path,sid))!=trust_sha256:
+            return False
+        if kind=="native_clock_initialize":
+            return value==s["contract"]
+        if kind=="native_clock_event":
+            return content_digest(value) in event_digests
+        return kind==rec["kind"] and value==payload
+    authority=ReviewAuthority(s["plan_sha256"],s["index_sha256"],verify)
+    runtime=SimpleNamespace(coordination_path=str(db),resource_id=c.resource_id,
+                            reconciliation_trust=None,legacy_isolated_migration=False)
+    clock=PersistentNativeClock(clock_path,authority)
+    if rec["kind"]=="native_solve_reserved_reconciliation":
+        result=reconcile_reserved(runtime=runtime,clock=clock,authority=authority,
+            operation_id=s["operation_id"],reserve_event=payload["reserve"],
+            never_started_event=payload["never_started"],proof=payload["proof"])
+    else:
+        result=reconcile_terminal(runtime=runtime,clock=clock,authority=authority,
+            operation_id=s["operation_id"],end_event=payload["end"],
+            terminal_event=payload["terminal"],proof=payload["proof"])
+    return dict(status="ORIGINAL_OPERATION_SETTLED",operation_id=s["operation_id"],
+                native_execution="NOT_RUN",new_submission_authorized=False,clock=result)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue", "request-run", "run-registered"])
+    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue", "request-run", "request-status", "run-registered", "recover-native"])
     parser.add_argument("--policy-sha256", help="digest bound to the registered fixed action")
+    parser.add_argument("--expected-task-sha256", help="independently retained exact registered task XML digest for fixed action observation/request")
+    parser.add_argument("--expected-execution-host", help="exact host guard for local entry, including authenticated remote sessions; never connects remotely")
+    parser.add_argument("--recovery-trust",type=Path,help="original protected reconciliation trust")
+    parser.add_argument("--recovery-trust-sha256",help="exact originally enrolled trust digest")
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--request", type=Path)
     parser.add_argument("--resource-receipt",type=Path,help="existing actual protected resource disposition")
@@ -651,6 +844,10 @@ def main():
     parser.add_argument("--approve", action="store_true", help="explicit local administrator approval of exact request")
     args = parser.parse_args()
     try:
+        if args.expected_execution_host is not None:
+            require(args.expected_execution_host.strip() and
+                    args.expected_execution_host.casefold()==socket.gethostname().casefold(),
+                    "EXECUTION_HOST_MISMATCH: execute only on expected resource host")
         if args.command == "identity":
             from .pc10_native_policy import deployment_identity, windows_identity
             result = dict(host=windows_identity(), **deployment_identity(), native_execution_authorized=False)
@@ -667,8 +864,18 @@ def main():
                     result["policy"]={"path":str(policy.path),"sha256":policy.sha,
                                       "resource_id":policy.data["resource_id"],
                                       "native_execution_authorized":False}
+        elif args.command == "recover-native":
+            if args.request is None or args.recovery_trust is None or args.recovery_trust_sha256 is None or not args.approve:
+                parser.error("recover-native requires --request --recovery-trust --recovery-trust-sha256 --approve")
+            result=recover_native_operation(args.request,args.recovery_trust,args.recovery_trust_sha256)
+        elif args.command == "request-status":
+            result=inspect_registered_run(args.policy_sha256,expected_execution_host=args.expected_execution_host,
+                                          expected_task_sha256=args.expected_task_sha256)
         elif args.command == "request-run":
-            result = request_registered_run(args.policy_sha256)
+            if args.expected_task_sha256 is not None:
+                require(args.expected_execution_host is not None,"exact expected execution host required for pinned task")
+            result = request_registered_run(args.policy_sha256, expected_execution_host=args.expected_execution_host,
+                                            expected_task_sha256=args.expected_task_sha256)
         elif args.command == "run-registered":
             if args.policy is None or args.policy_sha256 is None:
                 parser.error("run-registered requires --policy and --policy-sha256")
@@ -736,6 +943,9 @@ def main():
                 result = run(policy)
                 from .pc10_progress import progress
                 result["production_progress"]=progress(policy)
+        # Attribute the CLI response to the actual executing host, not the
+        # machine from which an authenticated session was opened.
+        result["execution_host"]=socket.gethostname()
         print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
         if args.command=="prepare-registration" and result["status"]=="REGISTRATION_DRAFT_BLOCKED":
             parser.exit(2)

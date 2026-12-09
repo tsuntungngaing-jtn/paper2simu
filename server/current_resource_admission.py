@@ -53,26 +53,47 @@ def _controls(policy, operation_id, *, idle, observer):
     require(p["execution_profile"] == "BASELINE_SINGLE_WRITER" and p["strict_required"] is False
             and p["review_requirement"] == "ADVISORY" and p["human_hold"] is False
             and p["independent_veto"] is False, "strict/mandatory gates cannot use current local baseline")
-    require(isinstance(scope, dict) and set(scope) == {
-        "schema", "epoch_id", "resource_id", "host", "roots", "operation_ids",
-        "license_type", "license_evidence", "coverage_evidence", "excluded_entries", "records"}
-        and scope["schema"] == "current-resource-admission/1"
-        and isinstance(scope["epoch_id"], str) and scope["epoch_id"]
-        and scope["resource_id"] == p["resource_id"]
-        and scope["host"].casefold() == p["host"].casefold()
-        and set(scope["roots"]) == set(p["roots"]), "current scope differs from original resource")
-    ops = scope["operation_ids"]
     from .pc10_research import operation_ids
-    actual_ops = operation_ids(p)
-    require(isinstance(ops, list) and len(set(ops)) == len(ops) and set(ops) <= actual_ops
-            and operation_id in ops, "operation not covered by actual administrator disposition")
+    return observe_exclusive_scope(scope, resource_id=p["resource_id"], host=p["host"],
+                roots=p["roots"], operation_ids=operation_ids(p), operation_id=operation_id,
+                sid=policy.sid, idle=idle, observer=observer)
+
+
+def observe_exclusive_scope(scope, *, resource_id, host, roots, operation_ids, operation_id,
+                            sid, idle, observer=observe_local, project_sha256=None):
+    """Common current physical-resource observation, not a grant or historical release.
+
+    The caller must already authenticate its original resource disposition.
+    Historical baseline-only local-record exceptions remain in current_records.
+    """
+    # /1 remains an exact operation inventory. /2 is an explicitly new
+    # administrator-approved project disposition, never an inferred upgrade
+    # from /1. The strict host verifies signed project and derived trial first.
+    project_bound=isinstance(scope,dict) and scope.get("schema")=="current-resource-admission/2"
+    selector="project_sha256" if project_bound else "operation_ids"
+    require(isinstance(scope, dict) and set(scope) == {
+        "schema", "epoch_id", "resource_id", "host", "roots", selector,
+        "license_type", "license_evidence", "coverage_evidence", "excluded_entries", "records"}
+        and scope["schema"] in {"current-resource-admission/1","current-resource-admission/2"}
+        and isinstance(scope["epoch_id"], str) and scope["epoch_id"]
+        and scope["resource_id"] == resource_id
+        and scope["host"].casefold() == host.casefold()
+        and set(scope["roots"]) == set(roots), "current scope differs from original resource")
+    if project_bound:
+        require(digest(project_sha256) and scope["project_sha256"]==project_sha256
+                and operation_id in operation_ids and scope["records"]==[],
+                "operation not covered by actual project resource disposition")
+    else:
+        ops = scope["operation_ids"]
+        require(isinstance(ops, list) and len(set(ops)) == len(ops) and set(ops) <= set(operation_ids)
+                and operation_id in ops, "operation not covered by actual administrator disposition")
     require(scope["license_type"] in {"CPU_LOCKED", "NAMED_SINGLE_USER", "FLOATING_NETWORK", "OTHER"},
             "actual license type required, not assumed network pool")
     # The actual administrator must attest that the relevant physical
     # execution allocation is exclusively controlled; license/coverage
     # records are not inferred from the local OS probes below.
-    _refs(scope["license_evidence"], policy.sid)
-    _refs(scope["coverage_evidence"], policy.sid)
+    _refs(scope["license_evidence"], sid)
+    _refs(scope["coverage_evidence"], sid)
     observed = observer()
     require(isinstance(observed, dict) and set(observed) == {"boot", "processes", "services", "tasks"}
             and all(isinstance(observed[k], list) for k in ("processes", "services", "tasks"))
@@ -93,7 +114,7 @@ def _controls(policy, operation_id, *, idle, observer):
                 and all(isinstance(x, str) and x.strip() for x in e["command_fragments"]),
                 "exact excluded producer identity required")
         seen.add(e["entry_id"])
-        _refs(e["evidence"], policy.sid)
+        _refs(e["evidence"], sid)
         name = e["name"].casefold()
         if e["kind"] == "WINDOWS_SERVICE":
             service = services.get(name, {})
@@ -118,9 +139,12 @@ def _controls(policy, operation_id, *, idle, observer):
             require(not name.startswith(("comsol", "mphserver"))
                     and not (name in {"java.exe", "javaw.exe"} and "comsol" in exe),
                     "current native process exists before reservation")
-    return scope, boot.timestamp(), {"epoch_id": scope["epoch_id"], "operation_id": operation_id,
-                                     "observed_ns": time.time_ns(), "boot": observed["boot"],
-                                     "excluded_entries": sorted(seen), "idle_observed": bool(idle)}
+    observation={"epoch_id": scope["epoch_id"], "operation_id": operation_id,
+                 "observed_ns": time.time_ns(), "boot": observed["boot"],
+                 "excluded_entries": sorted(seen), "idle_observed": bool(idle)}
+    if project_bound:
+        observation["project_sha256"]=project_sha256
+    return scope, boot.timestamp(), observation
 
 
 def current_records(policy, roots, operation_id, *, observer=observe_local, idle=True):

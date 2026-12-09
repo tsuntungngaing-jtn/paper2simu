@@ -14,6 +14,30 @@ def request(solver="fluent", operation="solve"):
             "require_hard_deadline": True, "routes": {}}
 
 class NativeFirstTests(unittest.TestCase):
+    def test_ua_contract_needs_strict_route_and_multiple_independent_ai_reviews(self):
+        from server.execution_continuity import plan_continuity
+        r = request()
+        r.update(ua_contract="UA-20261208", interaction_mode="AI_ONLY",
+                 execution_profile="STRICT_MULTI_AGENT", strict_required=True,
+                 strict_runtime=True, strict_admission="VERIFIED",
+                 profile_authorization="VERIFIED", task_open=True, human_hold=False,
+                 resource_admission="VERIFIED", execution_mode="UNATTENDED",
+                 review_requirement="INDEPENDENT_REQUIRED", independent_review="VERIFIED",
+                 independent_ai_reviewers=["reviewer-a", "reviewer-b"])
+        r["routes"] = {"fluent_journal_batch":cap("solve")}
+        for planner in (plan_route, plan_continuity):
+            self.assertEqual(planner(r)["status"], "CANDIDATE")
+            self.assertFalse(planner(r)["native_execution_authorized"])
+            for updates, reason in (
+                ({"execution_profile":"BASELINE_SINGLE_WRITER"}, "UA_STRICT_MULTI_AGENT_REQUIRED"),
+                ({"independent_ai_reviewers":["same", "same"]}, "UA_MULTIPLE_AI_REVIEWS_UNVERIFIED"),
+                ({"independent_ai_reviewers":["single"]}, "UA_MULTIPLE_AI_REVIEWS_UNVERIFIED"),
+                ({"strict_admission":"UNKNOWN"}, "UA_STRICT_SCOPE_UNVERIFIED"),
+                ({"interaction_mode":None}, "UA_INTERACTION_MODE_UNRESOLVED"),
+            ):
+                self.assertEqual(planner(dict(r, **updates))["reason"], reason)
+            self.assertEqual(planner(dict(r, interaction_mode="HUMAN_PARTICIPATES"))["status"], "CANDIDATE")
+
     def test_native_precedence(self):
         for solver, native in [("fluent","fluent_journal_batch"), ("comsol","comsol_batch")]:
             r = request(solver)

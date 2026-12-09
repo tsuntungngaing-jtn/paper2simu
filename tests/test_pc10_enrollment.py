@@ -203,6 +203,40 @@ class Preparation(unittest.TestCase):
             self.assertFalse(Path(ready["draft"]["coordination_db"]).exists())
             self.assertEqual(self.request.read_bytes(), original)
 
+    def test_commission_registration_consumes_exact_prepared_draft(self):
+        # Existing registration is the authority boundary; this test exercises
+        # real draft preparation and staging, with the final host gate replaced
+        # by a recording double. No Windows or commercial execution claim.
+        from server import pc10_adoption as adoption
+        target = self.root / "registered.json"
+        original = self.request.read_bytes()
+        with patch.object(adoption, "windows_admin", return_value={"sid": "test-sid"}), \
+             patch.object(adoption, "canonical", side_effect=lambda path, *args: Path(path)), \
+             patch.object(adoption, "protected", side_effect=lambda path, sid: Path(path)):
+            prepared = adoption.plan(self.request, self.receipt)
+            approved = prepared["commissioning_sha256"]
+            def record(stage, output):
+                self.assertEqual(output, target)
+                self.assertEqual(json.loads(stage.read_bytes()), prepared["draft"])
+                return {"status": "LOCAL_POLICY_REGISTERED", "policy": str(output)}
+            with patch.object(adoption, "register_policy", side_effect=record) as register:
+                blocked = adoption.commission_registration(self.request, target, approved_sha256=approved)
+                self.assertEqual(blocked["status"], "REGISTRATION_DRAFT_BLOCKED")
+                with self.assertRaisesRegex(PermissionError, "approval digest differs"):
+                    adoption.commission_registration(self.request, target, receipt=self.receipt,
+                                                     approved_sha256="0"*64)
+                register.assert_not_called()
+                result = adoption.commission_registration(self.request, target, receipt=self.receipt,
+                                                          approved_sha256=approved)
+                register.assert_called_once()
+                self.assertEqual(result["status"], "LOCAL_POLICY_REGISTERED")
+                self.assertFalse(result["native_execution_authorized"])
+                self.assertEqual(result["native_execution"], "NOT_RUN")
+                self.assertFalse(list(self.root.glob(".commission-*.json")))
+                self.assertEqual(self.request.read_bytes(), original)
+                self.assertFalse(Path(prepared["draft"]["production_clock"]).exists())
+                self.assertFalse(Path(prepared["draft"]["coordination_db"]).exists())
+
     def test_combined_migration_does_not_create_state(self):
         # Cross-product regression for prior first-error behavior; all four
         # independent conditions are retained instead of short-circuiting.

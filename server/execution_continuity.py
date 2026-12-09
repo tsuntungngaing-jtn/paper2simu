@@ -6,7 +6,7 @@ observations/declarations; the selected existing provider still enforces
 its original live admission. This module does not modify environment,
 credentials, clocks, historical records, or execute a solver.
 """
-from .native_first import plan_route
+from .native_first import plan_route, ua_contract_blocker
 
 BASELINE = "BASELINE_SINGLE_WRITER"
 STRICT = "STRICT_MULTI_AGENT"
@@ -36,6 +36,9 @@ def plan_continuity(request):
         return dict(result, reason=reason, next_action=action)
     if op not in MUTATIONS | READS:
         raise ValueError("explicit supported operation required")
+    ua_blocker = ua_contract_blocker(request)
+    if ua_blocker:
+        return hold(ua_blocker, "verify actual strict scope and independent AI reviews; no baseline fallback")
     if profile not in {BASELINE, STRICT} or mode not in MODES:
         return hold("TASK_PROFILE_UNRESOLVED","read frozen task authorization; do not silently change profile")
     if request.get("profile_authorization") != "VERIFIED":

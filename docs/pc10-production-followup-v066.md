@@ -1,5 +1,7 @@
 # v0.6.6-dev production follow-up — PC10 incident
 
+> **UA-20261208 precedence:** [latest confirmed user contract](autonomy-contract-ua-v066.md) governs new Skill-managed simulations: strict multi-agent and multiple independent AI reviews are required. Historical baseline/advisory lanes below remain only for already authorized historical work. Human participation is an interaction choice, not a profile downgrade. Project/batch once-only authorization and automatic in-scope review are required targets, not proven production capability. Actual authority, existing vetoes and original accounting remain binding.
+
 Source: operator report dated 2026-11-30. The report describes older installed Skill/runtime, not the current main deployment. Underlying private evidence files were referenced but not furnished. This change does not reconcile a live database, release resources, establish actual OS identity, restart a production connector, or authorize new solves.
 
 ## Contract precedence and progress

@@ -459,7 +459,10 @@ class EntryIntegration(unittest.TestCase):
         with patch.object(self.entry, "run_one",
                           side_effect=partial(self.real_runner, worker_factory=LedgerTestWorker)):
             result = self.entry.run(self.policy)["production"]
-        self.assertEqual(result["status"], "OBSERVATION_COMPLETE")
+        self.assertEqual(result["status"], "OBSERVATION_COMPLETE",
+                         msg=json.dumps({k:result.get(k) for k in
+                             ("error","stop","stop_errors","terminal","prepared","saved","case_clock")},
+                             ensure_ascii=False,default=str))
         self.assertEqual(result["operation"], self.policy.data["production"])
         self.assertNotEqual(result["terminal"]["pid"], os.getpid())
         self.assertEqual(result["terminal"]["active_processes"], 0)

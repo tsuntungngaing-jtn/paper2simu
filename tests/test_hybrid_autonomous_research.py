@@ -62,6 +62,132 @@ class Exploration(TestCase):
             with self.assertRaisesRegex(ValueError,"budget"):
                 c.propose_exploration("p",[candidate(1.4)])
 
+    def test_ua_ai_only_conflict_creates_conditional_candidate_not_human_wait(self):
+        with TemporaryDirectory() as d:
+            s = spec()
+            s.update(ua_contract="UA-20261208", interaction_mode="AI_ONLY",
+                     execution_profile="STRICT_MULTI_AGENT", review_requirement="INDEPENDENT_REQUIRED")
+            s["missing_information"][0].update(requires_user=True,
+                evidence_status="CONFLICTING", conflict_refs=["paper table", "paper figure"])
+            controller = ClosedLoopController(d)
+            self.assertEqual(controller.start("p", s)["workflow_state"], "EVIDENCE_INTAKE")
+            self.assertFalse(controller.pending_decisions("p")[0]["requires_user"])
+            with self.assertRaisesRegex(ValueError, "conflicting source"):
+                controller.propose_exploration("p", [candidate()])
+            a = candidate()
+            a["evidence_refs"] = ["paper table", "paper figure", "physical estimate"]
+            proposal = controller.propose_exploration("p", [a])
+            self.assertEqual(controller.select_exploration("p", proposal["candidate_id"])
+                             ["dependency_admission"]["status"], "CONDITIONAL_READY")
+            self.assertFalse(controller.admit("p", "solve")["native_execution_authorized"])
+            self.assertFalse(controller.admit("p", "claim_validation")["success"])
+            self.assertEqual(controller.state("p")["initial_spec"], s)
+
+    def test_ua_human_participation_and_actual_authority_not_guessed(self):
+        for mode, external in (("HUMAN_PARTICIPATES", False), ("AI_ONLY", True)):
+            with self.subTest(mode=mode), TemporaryDirectory() as d:
+                s = spec()
+                s.update(ua_contract="UA-20261208", interaction_mode=mode,
+                         execution_profile="STRICT_MULTI_AGENT", review_requirement="INDEPENDENT_REQUIRED")
+                if external:
+                    s["missing_information"].append({"description":"resource authority", "affects":["solve"]})
+                controller = ClosedLoopController(d)
+                self.assertEqual(controller.start("p", s)["workflow_state"], "WAITING_FOR_USER")
+                self.assertFalse(controller.admit("p", "solve")["success"])
+                if external:
+                    a = controller.propose_exploration("p", [candidate()])
+                    self.assertFalse(controller.select_exploration("p", a["candidate_id"])
+                                     ["dependency_admission"]["success"])
+                else:
+                    with self.assertRaises(ValueError):
+                        controller.propose_exploration("p", [candidate()])
+
+    def test_ua_categorical_native_setting_candidates(self):
+        # Synthetic choices only: no vendor capability or production authority.
+        for kind, task, alternatives in (
+            ("paper_mesh", "mesh", ["structured", "unstructured"]),
+            ("paper_solver_setting", "solver_configuration", ["direct", "iterative"]),
+            ("paper_postprocessing_setting", "postprocessing", ["area_average", "mass_average"]),
+            ("paper_model_choice", "physics_binding", ["model_a", "model_b"]),
+        ):
+            with self.subTest(kind=kind), TemporaryDirectory() as d:
+                s = spec()
+                s.update(ua_contract="UA-20261208", interaction_mode="AI_ONLY",
+                         execution_profile="STRICT_MULTI_AGENT", review_requirement="INDEPENDENT_REQUIRED",
+                         current_task=task)
+                s["missing_information"][0].update(kind=kind, quantity_id="method",
+                    description="synthetic unknown method", unit="1", affects=[task, "claim_validation"])
+                c = ClosedLoopController(d)
+                self.assertEqual(c.start("p", s)["workflow_state"], "EVIDENCE_INTAKE")
+                self.assertFalse(c.admit("p", task)["success"])
+                a = dict(candidate(), quantity_id="method", unit="1", value=alternatives[0],
+                         range=alternatives, basis="synthetic alternative method",
+                         constraints=["requires physical and native compatibility"],
+                         falsifier="fails conservation or convergence check")
+                for bad in ([alternatives[0]], [alternatives[0], alternatives[0]]):
+                    with self.assertRaisesRegex(ValueError, "distinct categorical"):
+                        c.propose_exploration("p", [dict(a, range=bad)])
+                with self.assertRaisesRegex(ValueError, "categorical alternatives"):
+                    c.propose_exploration("p", [dict(a, value="unlisted")])
+                p = c.propose_exploration("p", [a])
+                c.select_exploration("p", p["candidate_id"])
+                readback = ClosedLoopController(d).admit("p", task)
+                self.assertEqual(readback["status"], "CONDITIONAL_READY")
+                self.assertFalse(readback["native_execution_authorized"])
+                self.assertFalse(c.admit("p", "claim_validation")["success"])
+                other = c.propose_exploration("p", [dict(a, value=alternatives[1])])
+                self.assertNotEqual(p["candidate_id"], other["candidate_id"])
+
+    def test_ua_numeric_parameter_cannot_be_replaced_by_category(self):
+        with TemporaryDirectory() as d:
+            s = spec()
+            s.update(ua_contract="UA-20261208", interaction_mode="AI_ONLY",
+                     execution_profile="STRICT_MULTI_AGENT", review_requirement="INDEPENDENT_REQUIRED")
+            c = ClosedLoopController(d)
+            c.start("p", s)
+            with self.assertRaisesRegex(ValueError, "categorical alternatives"):
+                c.propose_exploration("p", [dict(candidate(), value="slow", range=["slow", "fast"])])
+
+    def test_ua_user_decision_requires_trusted_host_and_preserves_authority(self):
+        from server.review_authority import ReviewAuthority
+        for mode in ("AI_ONLY", "HUMAN_PARTICIPATES"):
+            with self.subTest(mode=mode), TemporaryDirectory() as d:
+                s = spec()
+                s.update(ua_contract="UA-20261208", interaction_mode=mode,
+                         execution_profile="STRICT_MULTI_AGENT", review_requirement="INDEPENDENT_REQUIRED")
+                s["missing_information"].append({"description":"actual resource permission","affects":["solve"]})
+                controller = ClosedLoopController(d)
+                controller.start("p", s)
+                decisions = controller.pending_decisions("p")
+                scientific, external = [x["decision_id"] for x in decisions]
+                payload = dict(value=1.0,unit="m/s",user_evidence_ref="synthetic-user-receipt")
+                with self.assertRaises(PermissionError):
+                    controller.resolve_decision("p",scientific,"supply_value",**payload)
+                self.assertEqual(controller.evidence("p"),[])
+                observed = []
+                def verify(kind, record):
+                    observed.append((kind,record))
+                    return (kind=="ua_user_scientific_decision" and record["case_id"]=="p"
+                            and record["decision_id"]==scientific
+                            and record["payload"].get("user_evidence_ref")=="synthetic-user-receipt")
+                # Controlled host callback; no real user authentication claim.
+                controller = ClosedLoopController(d,user_decision_authority=ReviewAuthority("a"*64,"b"*64,verify))
+                with self.assertRaises(PermissionError):
+                    controller.resolve_decision("p",external,"supply_value",**payload)
+                if mode=="AI_ONLY":
+                    with self.assertRaises(PermissionError):
+                        controller.resolve_decision("p",scientific,"supply_value",**payload)
+                    self.assertEqual(observed,[])
+                else:
+                    with self.assertRaisesRegex(ValueError,"verification rejected"):
+                        controller.resolve_decision("p",scientific,"supply_value",
+                                                    **dict(payload,user_evidence_ref="unknown-receipt"))
+                    record=controller.resolve_decision("p",scientific,"supply_value",**payload)
+                    self.assertEqual(record["source_document"],"synthetic-user-receipt")
+                    self.assertEqual(record["decision"],"user_approved")
+                    self.assertFalse(controller.admit("p","solve")["success"])
+                    self.assertEqual(controller.state("p")["initial_spec"],s)
+
     def test_original_profile_unchanged(self):
         with TemporaryDirectory() as d:
             s=spec()
