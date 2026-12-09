@@ -67,6 +67,9 @@ def start_runtime(root, calls):
 @pytest.mark.parametrize("mode", ["never_started", "terminal"])
 def test_released_old_case_no_new_signature_or_history_rewrite(local_history, mode):
     root, c, claim, path, old = local_history
+    if mode == "never_started":
+        old["status"] = "queued"
+        path.write_text(json.dumps(old), encoding="utf-8")
     release_original(c, claim, mode)
     raw = path.read_bytes()
     calls = []
