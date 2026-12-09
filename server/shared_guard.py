@@ -73,6 +73,16 @@ def case_admission(runtime, case_id):
     return {'allowed': True}
 
 
+def read_history_record(raw):
+    row = json.loads(raw)
+    if not isinstance(row, dict):
+        raise ValueError('historical record must be an object')
+    for field in ('job_id', 'operation_id', 'coordination_job_id', 'status'):
+        if row.get(field) is not None and not isinstance(row[field], str):
+            raise ValueError('invalid historical ' + field)
+    return row
+
+
 def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts=None,
                   *, current_records=None):
     # Only the actual protected baseline host supplies a verified current
@@ -101,7 +111,7 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
                 continue
             try:
                 original = path.read_bytes()
-                row = json.loads(original)
+                row = read_history_record(original)
                 if row['job_id'] != path.stem:
                     raise ValueError('identity mismatch')
                 if row['job_id'] in seen_jobs:
@@ -148,7 +158,7 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
             if not folder.is_dir():
                 continue
             try:
-                row = json.loads((folder/'request.json').read_text(encoding='utf-8'))
+                row = read_history_record((folder/'request.json').read_bytes())
                 if folder in legacy_receipts:
                     statement = legacy_receipts[folder]
                     op = statement['operation_id']
@@ -310,20 +320,31 @@ def recover_reserved_dispatch(runtime):
     if c is None:
         return
     from .queue_owner import owner_exited
-    for claim in c.inspect():
+    with c.history_snapshot() as (roots, jobs):
+        claims = [row for row in jobs if not row['released'] and row['state'] == 'reserved'
+                  and row['kind'] == 'shared_job']
+    for claim in claims:
         req = claim['request']
-        if (claim['released'] or claim['state'] != 'reserved' or claim['kind'] != 'shared_job'
-                or req.get('output_root') != str(runtime.output_root)
+        origin = req.get('output_root')
+        if not isinstance(origin, str) or not Path(origin).is_absolute():
+            continue
+        root = Path(origin)
+        peer = root != runtime.output_root
+        if (root not in roots or not root.is_dir()
+                or (peer and (runtime.output_root not in roots or runtime.reconciliation_trust
+                              or runtime.legacy_isolated_migration))
                 or not owner_exited(req.get('dispatch_owner_v1'))):
             continue
         jid = req.get('native_job_id')
         if not isinstance(jid, str) or Path(jid).name != jid:
             continue
-        path = runtime.output_root / 'job-manifests' / (jid + '.json')
+        path = root / 'job-manifests' / (jid + '.json')
         absent = object()
         try:
             original = json.loads(path.read_bytes())
         except FileNotFoundError:
+            if peer:
+                continue
             original = absent
         if original is not absent and (not isinstance(original, dict)
                 or original.get('status') != 'queued' or original.get('job_id') != jid

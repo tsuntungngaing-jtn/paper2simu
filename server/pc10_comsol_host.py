@@ -117,7 +117,11 @@ class OwnedComsolWorker:
             raise RuntimeError("original solver call start not observed")
         started(observed)
         response = self._receive("solve", record)
-        if response.get("nonce") != nonce or type(response.get("call_end_ns")) is not int:
+        if (response.get("nonce") != nonce or response.get("phase") != "call_return"
+                or type(response.get("ok")) is not bool
+                or type(response.get("call_start_ns")) is not int
+                or type(response.get("call_end_ns")) is not int
+                or not observed["at_ns"] <= response["call_start_ns"] <= response["call_end_ns"] <= response["at_ns"]):
             raise RuntimeError("original solver call return not observed")
         self.call_return = response
         returned(response)  # retain a real call end even on a solver exception

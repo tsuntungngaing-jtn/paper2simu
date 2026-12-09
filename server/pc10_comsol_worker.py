@@ -6,6 +6,7 @@ deadline and send the matching one-time release. Call-boundary evidence is
 not a claim about internal numerical-solver phases.
 """
 import argparse
+from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -146,6 +147,18 @@ def save_reopen(adapter):
             "qoi_observations": observations, "qoi_readback_error": readback_error}
 
 
+@contextmanager
+def measured_call(evidence):
+    evidence["call_start_ns"] = time.time_ns()
+    evidence["call_start_mono_ns"] = time.monotonic_ns()
+    try:
+        yield
+    finally:
+        evidence["call_end_ns"] = time.time_ns()
+        evidence["call_end_mono_ns"] = time.monotonic_ns()
+        evidence["phase"] = "call_return"
+
+
 def serve(pipe, prepare_model=prepare, save_model=save_reopen):
     expected = "prepare"
     adapter = None
@@ -178,23 +191,17 @@ def serve(pipe, prepare_model=prepare, save_model=save_reopen):
                     raise PermissionError("no matching host release; solve not called")
                 reply(pipe, action, phase="call_started", nonce=nonce)
                 evidence["nonce"] = nonce
-                evidence["call_start_ns"] = time.time_ns()
-                evidence["call_start_mono_ns"] = time.monotonic_ns()
-                try:
-                    adapter.solve_once()
-                finally:
-                    evidence["call_end_ns"] = time.time_ns()
-                    evidence["call_end_mono_ns"] = time.monotonic_ns()
-                reply(pipe, action, phase="call_return", **evidence)
+                adapter.solve_once(measured_call(evidence))
+                reply(pipe, action, **evidence)
                 expected = "save"
             elif action == "save":
                 if set(req) != {"action"}:
                     raise ValueError("unexpected save arguments")
                 reply(pipe, action, **save_model(adapter))
                 expected = "exit"
-    except EOFError:
-        return
     except Exception as exc:
+        if isinstance(exc, EOFError) and evidence.get("phase") != "call_return":
+            return
         reply(pipe, action, False, error_type=type(exc).__name__,
               error=str(exc)[:8192], **evidence)
         raise

@@ -34,7 +34,9 @@ def child(pipe, scenario, result_path, hello=None):
 
     adapter = SimpleNamespace(
         client=SimpleNamespace(version="6.4", java=SimpleNamespace(getComsolVersion=lambda: "test-build")),
-        sequence=SimpleNamespace(tag=lambda: "sol1"), solve_once=solve)
+        sequence=SimpleNamespace(tag=lambda: "sol1", runAll=solve), state="held")
+    from server.comsol_held_solve import HeldComsolSolve
+    adapter.solve_once = HeldComsolSolve.solve_once.__get__(adapter)
 
     def save(_):
         if scenario == "save_error":
