@@ -170,3 +170,29 @@ def test_reserved_worker_cannot_enter_without_original_coordinator(local_history
         assert c.get(job_id=claim["job_id"])["state"]=="reserved"
     finally:
         rt.executor.shutdown()
+
+def test_owner_observer_replacement_retains_unknown_and_releases_only_exited_child(local_history, monkeypatch):
+    import json
+    import subprocess
+    import sys
+    from server import queue_owner, shared_guard
+
+    root, coordinator, old, _, _ = local_history
+    release_original(coordinator, old, "terminal")
+    command = "import json; from server.queue_owner import local_owner; print(json.dumps(local_owner()))"
+    child = subprocess.run([sys.executable, "-c", command], check=True, capture_output=True, timeout=20)
+    observed = json.loads(child.stdout)
+    assert observed and queue_owner.owner_exited(observed)
+    claim = coordinator.reserve("tracked-child",
+            {"native_job_id": "never-published", "output_root": str(root), "dispatch_owner_v1": observed},
+            "tracked-runtime", "shared_job")
+    rt = start_runtime(root, [])
+    try:
+        with monkeypatch.context() as override:
+            override.setattr(queue_owner, "owner_exited", lambda owner: False)
+            shared_guard.recover_reserved_dispatch(rt)
+        assert not coordinator.get(job_id=claim["job_id"])["released"]
+        shared_guard.recover_reserved_dispatch(rt)
+        assert coordinator.get(job_id=claim["job_id"])["proof"]["never_started"]
+    finally:
+        rt.executor.shutdown()

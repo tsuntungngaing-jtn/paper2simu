@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from .autonomous_exploration import validate_candidate
 from .review_authority import content_digest
 from .pc10_native_policy import require, protected, canonical, sha_file
+from .acceptance_contract import validate_acceptance
 from .orchestrator import ClosedLoopController
 from .repair import RepairController
 from uncertainty.parameter_belief import ParameterBelief
@@ -39,7 +40,7 @@ def planned_trials(p):
             "original scientific case specification required")
     require(isinstance(r["controller_root"], str) and Path(r["controller_root"]).is_absolute(),
             "existing protected case directory required")
-    ClosedLoopController._validate_acceptance(spec.get("acceptance_spec"))
+    validate_acceptance(spec.get("acceptance_spec"))
     criteria = spec.get("acceptance_spec", {}).get("criteria", [])
     require(len(criteria) == 6 and all(c["metric"] == "absolute_error" or c["tolerance"] == .15
                                       for c in criteria), "preserve frozen six criteria and strict relative threshold")

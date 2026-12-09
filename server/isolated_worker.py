@@ -71,6 +71,10 @@ def supervise(
     last_wall = wall()
     last_mono = monotonic()
     mono_deadline = last_mono + max(0, deadline - last_wall)
+    # A frozen deadline bounds verified exit, including termination latency.
+    # Reserve the existing stop-confirmation interval inside that bound.
+    stop_at = deadline - STOP_CONFIRM_SECONDS
+    mono_stop_at = mono_deadline - STOP_CONFIRM_SECONDS
     pid = os.getpid()
     try:
         created = identity(pid)
@@ -78,7 +82,7 @@ def supervise(
         created = None
     state = {
         "operation_id": request["operation_id"], "job_id": job_id, "case_id": case_id,
-        "status": "starting", "deadline_at_unix": deadline,
+        "status": "starting", "deadline_at_unix": deadline, "stop_trigger_at_unix": stop_at,
         "supervisor_pid": pid, "supervisor_created_at": created,
         "native_status": "NOT_RUN", "scientific_status": "NOT_EVALUATED",
         "native_stop_verified": False, "stop_requested_at_unix": None,
@@ -92,7 +96,7 @@ def supervise(
         if now < last_wall or ticks < last_mono:
             return "CLOCK_REGRESSION"
         last_wall, last_mono = now, ticks
-        if now >= deadline or ticks >= mono_deadline:
+        if now >= stop_at or ticks >= mono_stop_at:
             return "FROZEN_DEADLINE"
         try:
             case = clock.status(case_id)
@@ -146,7 +150,7 @@ def supervise(
             raise RuntimeError(reason)
         check_claim("launching")
         verifier(request, folder)
-        if wall() >= deadline or monotonic() >= mono_deadline:
+        if wall() >= stop_at or monotonic() >= mono_stop_at:
             state["stop_reason"] = "FROZEN_DEADLINE"
             raise RuntimeError("FROZEN_DEADLINE")
         create_authorized = True
@@ -182,7 +186,7 @@ def supervise(
         input_guard.enter_context(input_guard_factory(folder / "input.mph"))
         job = job_factory(command, folder, before_create=pre_create)
         timer = Timer(
-            max(0, min(deadline - wall(), mono_deadline - monotonic())),
+            max(0, min(stop_at - wall(), mono_stop_at - monotonic())),
             lambda: stop_owned("FROZEN_DEADLINE"),
         )
         timer.daemon = True
@@ -198,7 +202,7 @@ def supervise(
         reason = observe_clock()
         if not reason and not stop:
             verifier(request, folder)
-            if wall() >= deadline or monotonic() >= mono_deadline:
+            if wall() >= stop_at or monotonic() >= mono_stop_at:
                 reason = "FROZEN_DEADLINE"
             elif not stop:
                 job.resume()
@@ -220,7 +224,7 @@ def supervise(
                 state["last_observed_at_unix"] = wall()
                 atomic_write(state_path, state)
                 next_write = monotonic() + 1
-            sleep(min(POLL_SECONDS, max(0, mono_deadline - monotonic())))
+            sleep(min(POLL_SECONDS, max(0, mono_stop_at - monotonic())))
     except BaseException as exc:
         state["error"] = repr(exc)
         reason = state.get("stop_reason", "SUPERVISOR_ERROR")

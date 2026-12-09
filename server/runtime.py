@@ -95,7 +95,15 @@ class Runtime:
         self.case_clock_path = self.output_root / 'case-clock.sqlite3'
         # A deployed task may require the clock even before a case is created.
         self.case_clock_required = os.getenv('PAPER2SIMU_REQUIRE_CASE_CLOCK') == '1'
-        shared_guard.configure(self)
+        self.tool_role = os.getenv('COMSOL_TOOL_ROLE', 'operator')
+        self.coordination_path = os.getenv('PAPER2SIMU_COORDINATION_DB')
+        self.resource_id = os.getenv('PAPER2SIMU_RESOURCE_ID')
+        self.executor_id = os.getenv('PAPER2SIMU_EXECUTOR_ID')
+        self.isolated_enabled = os.getenv('PAPER2SIMU_ALLOW_ISOLATED') == '1'
+        self.reconciliation_trust = os.getenv('PAPER2SIMU_RECONCILIATION_TRUST')
+        self.legacy_isolated_migration = os.getenv('PAPER2SIMU_LEGACY_ISOLATED_MIGRATION') == '1'
+        self.require_a04_gate = os.getenv('PAPER2SIMU_REQUIRE_A04_GATE') == '1'
+        self._native_context = threading.local()
 
     def submit_isolated(self, input_file, study_tag, operation_id, deadline_at_unix,
                         task_case_id, verification, cores=4):
@@ -329,7 +337,7 @@ class Runtime:
                         'retryable': reasons == ['ACTIVE_JOB_LIMIT_REACHED'], 'inflight_cancelled': False,
                         'next_step': ' '.join(actions[reason] for reason in reasons)}
             projected = {}
-            pending = [j['job_id'] for j in self.jobs.values() if j['status'] == 'recovery_pending']
+            pending = [j for j in self.jobs.values() if j['status'] == 'recovery_pending']
             if pending:
                 try:
                     pending, projected = shared_guard.unresolved_queue_jobs(self, pending, job.get('task_case_id'))

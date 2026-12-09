@@ -8,7 +8,7 @@ import math
 import re
 import numpy as np
 
-from .fluent_native_provider import _checked_file, _bound_read
+from .native_artifact import checked_file, verify_stream
 from .review_authority import ReviewAuthority, require_verified, content_digest
 from .native_first import digest
 
@@ -41,7 +41,7 @@ def read_saved_scalar(client, *, model_path, manifest, expression, unit, dataset
         raise ValueError("explicit one-based inner and outer indices required")
     if not all(isinstance(s,str) and s.strip() and len(s)<=1024 for s in (expression,unit)):
         raise ValueError("explicit reviewed expression and unit required")
-    path = _checked_file(model_path, ".mph", manifest["mph_sha256"])
+    path = checked_file(model_path, ".mph", manifest["mph_sha256"])
     if client.standalone is not True or client.version != manifest["solver_version"] or client.models():
         raise PermissionError("matching dedicated empty standalone client required")
     before = observe_client(client)
@@ -55,7 +55,7 @@ def read_saved_scalar(client, *, model_path, manifest, expression, unit, dataset
                "session_sha256":content_digest(before)}
     require_verified(authority,"native_first_comsol_saved_read",request)
     with path.open("rb") as stream:
-        _bound_read(stream,manifest["mph_sha256"])
+        verify_stream(stream,manifest["mph_sha256"])
         model = client.load(path)
         try:
             dataset = _one(model/"datasets",dataset_tag)
@@ -72,9 +72,9 @@ def read_saved_scalar(client, *, model_path, manifest, expression, unit, dataset
                 raise ValueError("nonfinite saved result")
         finally:
             client.remove(model)
-        _bound_read(stream,manifest["mph_sha256"])
+        verify_stream(stream,manifest["mph_sha256"])
     with path.open("rb") as stream:
-        _bound_read(stream,manifest["mph_sha256"])
+        verify_stream(stream,manifest["mph_sha256"])
     after = observe_client(client)
     if after != before or client.models():
         raise ValueError("native session changed or model cleanup failed")
