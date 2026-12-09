@@ -368,10 +368,14 @@ def invoke(runtime, function, *args, claim=None, **kwargs):
         return blocked('ROLE_FORBIDDEN')
     context = runtime._native_context
     if getattr(context, 'active', False):
+        if claim is not None:
+            return blocked('NESTED_SHARED_CLAIM')
         return function(*args, **kwargs)
     try:
         c = coordinator(runtime)
         if c is None:
+            if claim is not None:
+                return blocked('ORIGINAL_COORDINATOR_REQUIRED')
             return function(*args, **kwargs)
         claim = claim or reserve(runtime, 'call-'+uuid4().hex,
                                  {'function': getattr(function, '__name__', type(function).__name__),

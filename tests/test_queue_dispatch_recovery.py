@@ -157,3 +157,16 @@ def test_manifest_absence_is_not_exit_evidence(local_history,owner_state):
         assert not c.get(job_id=row["job_id"])["released"]
     finally:
         rt.executor.shutdown()
+
+def test_reserved_worker_cannot_enter_without_original_coordinator(local_history,monkeypatch):
+    from server import shared_guard
+    root,c,claim,_,_=local_history
+    calls=[]
+    rt=start_runtime(root,calls)
+    try:
+        monkeypatch.setattr(shared_guard,"coordinator",lambda *args,**kw: None)
+        result=shared_guard.invoke(rt,lambda: calls.append("native"),claim=claim)
+        assert result["status"]=="BLOCKED" and not calls
+        assert c.get(job_id=claim["job_id"])["state"]=="reserved"
+    finally:
+        rt.executor.shutdown()
