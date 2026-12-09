@@ -58,6 +58,17 @@ class WorkerBarrier(unittest.TestCase):
         self.assertEqual(order, ["ready", "start", "solve"])
         self.assertEqual(sum(m.get("phase") == "call_return" for m in pipe.sent), 1)
 
+    def test_short_native_interval_survives_coarse_windows_clock_ticks(self):
+        from unittest.mock import patch
+        from server.pc10_comsol_worker import measured_call
+        from server.persistent_native_clock import observed_duration
+        evidence = {}
+        with patch("time.time_ns", return_value=1000), patch("time.monotonic_ns", return_value=20), \
+                patch("time.perf_counter_ns", side_effect=[100, 150]):
+            with measured_call(evidence):
+                pass
+        self.assertEqual(observed_duration(evidence), 50)
+
     def test_wrong_release_never_solves(self):
         adapter = self.setup_worker()
         pipe = Pipe([{"action": "prepare"}, {"action": "solve", "nonce": "a"*32},
@@ -181,12 +192,12 @@ class ControlledWorker:
             if not self.job.exited.wait(3):
                 raise AssertionError("actual host deadline timer did not fire")
             raise EOFError("controlled stop")
-        call_start = time.time_ns()
-        call_start_mono = time.monotonic_ns()
-        if self.scope["case_id"] == "P044":
-            time.sleep(.01)
-        returned({"phase": "call_return", "call_start_ns": call_start, "call_start_mono_ns": call_start_mono, "call_end_ns": time.time_ns(),
-                  "call_end_mono_ns": time.monotonic_ns()})
+        from server.pc10_comsol_worker import measured_call
+        observation = {}
+        with measured_call(observation):
+            if self.scope["case_id"] == "P044":
+                time.sleep(.01)
+        returned(observation)
 
     def save_and_close(self, record):
         from server.pc10_native_policy import sha_file
@@ -553,7 +564,7 @@ class EntryIntegration(unittest.TestCase):
             import time
             arm({"phase":"ready"})
             started({"at_ns": time.time_ns()})
-            returned({"call_end_ns":time.time_ns(), "call_end_mono_ns":time.monotonic_ns()})
+            returned({"call_end_ns":time.time_ns(), "call_end_mono_ns":time.perf_counter_ns()})
         with patch.object(ControlledWorker, "solve_once", early):
             result = self.entry.run(self.policy)
         self.assertEqual(result["status"], "FIXTURE_NOT_COMPLETE")
