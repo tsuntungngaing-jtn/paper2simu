@@ -125,7 +125,10 @@ def test_anchored_cross_thread_real_identity_mapping(tmp_path):
         verify()
 
 
-def test_isolated_candidate_matches_only_fresh_separate_identity(tmp_path):
+def test_isolated_candidate_matches_only_fresh_separate_identity(tmp_path, monkeypatch):
+    # Exercise the archived round-11 contract with its matching runtime.
+    import server
+    monkeypatch.setattr(server, "__version__", "0.6.4-dev")
     import hashlib
     from server.deployment_identity import verify_isolated_candidate,REQUIRED
     p=tmp_path/"source"

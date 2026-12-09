@@ -4,13 +4,22 @@ from pathlib import Path
 import re
 
 REQUIRED = {"skill", "runtime", "roles", "prompt", "provider", "adapter", "schema"}
+ARCHIVED_VERSIONS = {"0.6.3", "0.6.4-dev"}
+COMPONENT_BINDINGS = (
+    ("runtime", "runtime_module_path", "runtime_source_sha256"),
+    ("skill", "skill_path", "skill_sha256"),
+    ("worker", "worker_module_path", "worker_sha256"),
+    ("adapter", "adapter_module_path", "adapter_sha256"),
+)
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 
 
 def verify(manifest, root, observed_commit):
     """Never grants execution. Expected inventory must be independently approved."""
     root = Path(root).resolve(strict=True)
-    if manifest.get("display_version") not in {"0.6.3", "0.6.4-dev"}:
+    from . import __version__
+    release = manifest.get("display_version")
+    if release != __version__ and release not in ARCHIVED_VERSIONS:
         raise ValueError("wrong version")
     expected = manifest.get("commit")
     if not isinstance(expected,str) or not re.fullmatch(r"[0-9a-f]{40}", expected):
@@ -18,7 +27,8 @@ def verify(manifest, root, observed_commit):
     if observed_commit != expected:
         return {"status":"COMMIT_MISMATCH", "native_execution_authorized":False}
     groups = manifest.get("groups")
-    if not isinstance(groups, dict) or set(groups) != REQUIRED:
+    required = REQUIRED if release in ARCHIVED_VERSIONS else REQUIRED | {"worker"}
+    if not isinstance(groups, dict) or set(groups) != required:
         raise ValueError("incomplete inventory")
     mismatches = []
     for group, entries in groups.items():
@@ -51,7 +61,11 @@ def verify_live(manifest, root, observed_commit, observation, *, authority):
     keys = ("runtime_id", "runtime_source_sha256", "paper2simu_version",
             "provider", "transport", "solver_build", "execution_contract",
             "role_bundle_sha256", "skill_sha256")
-    if (manifest.get("display_version") != "0.6.4-dev"
+    current_format = __version__ not in ARCHIVED_VERSIONS
+    if current_format:
+        keys += ("skill_version", "worker_version", "adapter_version", "python_executable", "endpoint_id")
+        keys += tuple(key for _, path_key, digest_key in COMPONENT_BINDINGS for key in (path_key, digest_key))
+    if (manifest.get("display_version") != __version__
             or not isinstance(expected, dict)
             or any(not isinstance(expected.get(k), str) or not expected[k].strip() for k in keys)
             or expected["paper2simu_version"] != __version__):
@@ -65,6 +79,14 @@ def verify_live(manifest, root, observed_commit, observation, *, authority):
         return disk
     if not isinstance(observation, dict) or any(observation.get(k) != expected[k] for k in keys):
         return {"status": "LIVE_RUNTIME_MISMATCH", "native_execution_authorized": False}
+    if current_format:
+        for group, path_key, digest_key in COMPONENT_BINDINGS:
+            observed_path = Path(observation[path_key])
+            entries = manifest["groups"][group]
+            if not observed_path.is_absolute() or not any(
+                    digest == observation[digest_key] and (Path(root) / name).resolve() == observed_path.resolve()
+                    for name, digest in entries.items()):
+                return {"status": "LIVE_RUNTIME_MISMATCH", "component": group, "native_execution_authorized": False}
     require_verified(authority, "round10_live_runtime_observation", observation)
     return {"status": "APPROVED_LIVE_BINDING_MATCH", "native_execution_authorized": False,
             "native_validation": "NOT_RUN"}
