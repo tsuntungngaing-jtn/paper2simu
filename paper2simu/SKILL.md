@@ -12,6 +12,19 @@ metadata:
 
 This is the canonical skill entrypoint. Root and ComsoFlent entries route here without additional acceptance policy. Preserve original attribution in NOTICE.md and LICENSE. This external agent harness is not an official solver product and does not install a Fluent connector.
 
+## Select the instruction source
+
+Select by the requested deliverable. A task may move to another row when its deliverable changes.
+
+| Deliverable | Start here |
+|---|---|
+| Reproduce a paper or populate its reproduction task card | [Reproduction task card](../prompts/paper-reproduction-task.md) |
+| Execute a specified solver operation or read a result | [Execution specification](#responsibility-boundary) |
+| Recover an interrupted operation | [Original operation and resource evidence](#operation-scoped-recovery) |
+| Develop, test or upgrade Paper2Simu | [Development workflow](../docs/trellis/development-workflow.md) |
+
+Use the instructions in the selected installed package. Apply a historical recovery procedure only to the matching operation and deployment contract. The host and resource owner remain authoritative for write permission and solver entitlement.
+
 ## Operation-scoped recovery
 
 Use adoption plan without receipts for ordinary resource planning. An unprivileged Windows process returns a diagnostic projection only. Protected evidence and registration retain the original authority checks. Bare native `identity` reports actual non-elevated process/deployment identity without resource admission; ordinary callers do not inspect protected policies. On the matching registered production deployment, an actual administrator may attach an existing protected management window via `attach-window --policy ... --window-receipt ... --approve`; this is not automatic renewal, and preserves original policy, clock and submission limits. Independently commissioned normal/stop tests use the registered fixture-only policy and existing supervised worker. Their allocation, approved models, bounds, complete resource membership, original history, ownership and release proof are specific to that grant. Never recast a production job as a fixture. Reconcile a lost production acknowledgement against the original operation and accumulated clock.

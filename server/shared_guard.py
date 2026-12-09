@@ -6,9 +6,7 @@ Unregistered installations are outside this coordination domain.
 import functools
 import hashlib
 import json
-import os
 from pathlib import Path
-import threading
 from uuid import uuid4
 
 from .coordination import Coordinator, CoordinationError
@@ -16,18 +14,6 @@ from .coordination import Coordinator, CoordinationError
 
 def blocked(error):
     return {'success': False, 'status': 'BLOCKED', 'error': str(error)}
-
-
-def configure(runtime):
-    runtime.tool_role = os.getenv('COMSOL_TOOL_ROLE', 'operator')
-    runtime.coordination_path = os.getenv('PAPER2SIMU_COORDINATION_DB')
-    runtime.resource_id = os.getenv('PAPER2SIMU_RESOURCE_ID')
-    runtime.executor_id = os.getenv('PAPER2SIMU_EXECUTOR_ID')
-    runtime.isolated_enabled = os.getenv('PAPER2SIMU_ALLOW_ISOLATED') == '1'
-    runtime.reconciliation_trust = os.getenv('PAPER2SIMU_RECONCILIATION_TRUST')
-    runtime.legacy_isolated_migration = os.getenv('PAPER2SIMU_LEGACY_ISOLATED_MIGRATION') == '1'
-    runtime.require_a04_gate = os.getenv('PAPER2SIMU_REQUIRE_A04_GATE') == '1'
-    runtime._native_context = threading.local()
 
 
 def coordination_configuration(runtime):
@@ -243,19 +229,19 @@ def released_history_for_case(root, job, claim, next_case_id, original_bytes, *,
             and req.get('request') == original['request'])
 
 
-def unresolved_queue_jobs(runtime, pending, next_case_id):
+def unresolved_queue_jobs(runtime, pending_rows, next_case_id):
     """Classify restored local jobs; the following reservation still checks all enrolled roots."""
     c = coordinator(runtime)
     if c is None:
-        return pending, {}
+        return [job["job_id"] for job in pending_rows], {}
     bound_case = c.case(next_case_id) if next_case_id else None
     with c.history_snapshot() as (roots, rows):
         receipts = history_receipts(runtime, c, roots)
         claims = {row['job_id']: row for row in rows}
         unresolved = []
         projected = {}
-        for jid in pending:
-            job = runtime.jobs[jid]
+        for job in pending_rows:
+            jid = job["job_id"]
             manifest = runtime.output_root / 'job-manifests' / (jid + '.json')
             if job.get('historical') and Path(jid).name == jid:
                 if manifest in receipts:

@@ -6,42 +6,16 @@ The canonical A04 supervisor must independently admit any write.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import re
-import stat
 from pathlib import Path
 
-from .native_first import digest
+from .native_artifact import checked_file, verify_stream
 
 JOURNAL_MODES = frozenset({"2d", "2ddp", "3d", "3ddp"})
 FIELD = re.compile(r"/results/[1-9]\d*/phase-[1-9]\d*/(?:faces|cells)/SV_[A-Z0-9_]+/[1-9]\d*")
 HDF_SIGNATURE = b"\x89HDF\r\n\x1a\n"
-
-
-def _checked_file(path, suffix, expected):
-    if not digest(expected):
-        raise ValueError("reviewed SHA-256 required")
-    path = Path(path)
-    if not path.is_absolute() or not path.name.lower().endswith(suffix):
-        raise ValueError("absolute file of the expected type required")
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
-        raise ValueError("regular file without a reparse point required")
-    if path.resolve(strict=True) != path:
-        raise ValueError("unresolved or linked parent path")
-    return path
-
-
-def _bound_read(handle, expected):
-    handle.seek(0)
-    h = hashlib.sha256()
-    for data in iter(lambda: handle.read(1024 * 1024), b""):
-        h.update(data)
-    handle.seek(0)
-    if h.hexdigest() != expected:
-        raise ValueError("reviewed artifact SHA-256 mismatch")
 
 
 def journal_binding(*, executable, executable_sha256, solver_build, journal, journal_sha256, run_dir, mode, cores):
@@ -50,17 +24,17 @@ def journal_binding(*, executable, executable_sha256, solver_build, journal, jou
         raise ValueError("explicit Fluent dimension/precision and 1-64 cores required")
     if not isinstance(solver_build, str) or not solver_build.strip():
         raise ValueError("reported solver build required")
-    executable = _checked_file(executable, "fluent.exe", executable_sha256)
+    executable = checked_file(executable, "fluent.exe", executable_sha256)
     if executable.name.lower() != "fluent.exe":
         raise ValueError("Fluent native executable required")
-    journal = _checked_file(journal, ".jou", journal_sha256)
+    journal = checked_file(journal, ".jou", journal_sha256)
     run_dir = Path(run_dir)
     if not run_dir.is_absolute() or run_dir != run_dir.resolve(strict=True) or journal.parent != run_dir:
         raise ValueError("reviewed Journal must be in the exact staged directory")
     with executable.open("rb") as f:
-        _bound_read(f, executable_sha256)
+        verify_stream(f, executable_sha256)
     with journal.open("rb") as f:
-        _bound_read(f, journal_sha256)
+        verify_stream(f, journal_sha256)
     return {
         "provider": "fluent_journal_batch", "status": "CANDIDATE",
         "cwd": str(run_dir),
@@ -101,8 +75,8 @@ def read_saved_scalar(*, case, data, manifest, field, start, count, units, inclu
         raise ValueError("explicit declared scalar units required")
     if type(include_values) is not bool:
         raise ValueError("include_values must be boolean")
-    case = _checked_file(case, ".cas.h5", manifest["case_sha256"])
-    data = _checked_file(data, ".dat.h5", manifest["data_sha256"])
+    case = checked_file(case, ".cas.h5", manifest["case_sha256"])
+    data = checked_file(data, ".dat.h5", manifest["data_sha256"])
     if case.samefile(data):
         raise ValueError("distinct case and data required")
     try:
@@ -111,7 +85,7 @@ def read_saved_scalar(*, case, data, manifest, field, start, count, units, inclu
         raise RuntimeError("h5py is required for saved-solution readback") from exc
     with case.open("rb") as cas, data.open("rb") as dat:
         for handle, sha in ((cas, manifest["case_sha256"]), (dat, manifest["data_sha256"])):
-            _bound_read(handle, sha)
+            verify_stream(handle, sha)
             if handle.read(8) != HDF_SIGNATURE:
                 raise ValueError("invalid HDF5 signature")
             handle.seek(0)
@@ -122,8 +96,8 @@ def read_saved_scalar(*, case, data, manifest, field, start, count, units, inclu
             values = source[start:start+count].tolist()
         if not all(math.isfinite(value) for value in values):
             raise ValueError("stored field interval contains non-finite values")
-        _bound_read(cas, manifest["case_sha256"])
-        _bound_read(dat, manifest["data_sha256"])
+        verify_stream(cas, manifest["case_sha256"])
+        verify_stream(dat, manifest["data_sha256"])
     result = {
         "provider": "fluent_saved_solution", "status": "READ_ONLY_OBSERVED",
         "case_sha256": manifest["case_sha256"], "data_sha256": manifest["data_sha256"],

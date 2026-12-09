@@ -17,7 +17,7 @@ def _host():
 
 def _birth(pid):
     if os.name == "nt":
-        from .isolated_batch import process_identity
+        from .windows_job import process_identity
         return process_identity(pid)
     try:
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()

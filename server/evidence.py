@@ -1,6 +1,7 @@
 """Evidence records with origin/certainty kept distinct. No certainty laundering."""
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
 import uuid
@@ -104,22 +105,26 @@ class EvidenceLedger:
             "revision": 1,
             "decision": None,
         }
-        self._records[evidence_id] = record
+        self._records[evidence_id] = deepcopy(record)
         self._by_quantity.setdefault(quantity_id, []).append(evidence_id)
-        return dict(record)
+        return record
 
     def get(self, evidence_id: str) -> dict:
-        return dict(self._records[evidence_id])
+        return deepcopy(self._records[evidence_id])
 
     def all(self) -> list[dict]:
-        return [dict(r) for r in self._records.values()]
+        return deepcopy(list(self._records.values()))
 
     @classmethod
     def from_records(cls, records: list[dict] | None):
         ledger = cls()
         for rec in records or []:
-            copied = dict(rec)
+            copied = deepcopy(rec)
             evidence_id = copied["evidence_id"]
+            if evidence_id in ledger._records:
+                if ledger._records[evidence_id] != copied:
+                    raise ValueError(f"Conflicting evidence records for {evidence_id}")
+                continue
             ledger._records[evidence_id] = copied
             ledger._by_quantity.setdefault(copied["quantity_id"], []).append(evidence_id)
         return ledger
@@ -132,7 +137,7 @@ class EvidenceLedger:
             raise PromotionError("Cannot promote inferred to reported")
         rec["origin"] = new_origin
         rec["revision"] += 1
-        return dict(rec)
+        return deepcopy(rec)
 
     def apply_user_decision(
         self,
@@ -147,22 +152,22 @@ class EvidenceLedger:
         rec["decision"] = decision
         rec["user_action"] = action
         if action == "supply_value":
-            rec["value"] = value
+            rec["value"] = deepcopy(value)
             rec["unit"] = unit or rec.get("unit")
             rec["origin"] = origin or "user_supplied"
             rec["status"] = "active"
         rec["revision"] += 1
-        return dict(rec)
+        return deepcopy(rec)
 
     def conflicts(self, quantity_id: str) -> dict:
         ids = self._by_quantity.get(quantity_id, [])
         records = [self._records[i] for i in ids]
-        values = [
-            (r["value"], r["origin"], r["source_type"], r["source_location"])
-            for r in records
-        ]
-        unique = {(v[0], v[2]) for v in values}
-        status = "conflict" if len(unique) > 1 else "ok"
+        status = "ok"
+        if records:
+            first = records[0]
+            if any(r["value"] != first["value"] or r["source_type"] != first["source_type"]
+                   for r in records[1:]):
+                status = "conflict"
         candidates = [
             {
                 "value": r["value"],
@@ -179,7 +184,7 @@ class EvidenceLedger:
         return {
             "quantity_id": quantity_id,
             "status": status,
-            "candidate_values": candidates,
+            "candidate_values": deepcopy(candidates),
         }
 
     @staticmethod

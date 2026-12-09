@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from .comsol_native_provider import TAG
-from .fluent_native_provider import _bound_read, _checked_file
+from .native_artifact import checked_file, verify_stream
 
 
 class HeldComsolSolve:
@@ -17,7 +17,7 @@ class HeldComsolSolve:
 
     def __init__(self, client, *, model_path, mph_sha256, study_tag, output_root, result_path):
         self.client = client
-        self.source = _checked_file(model_path, ".mph", mph_sha256)
+        self.source = checked_file(model_path, ".mph", mph_sha256)
         self.sha256 = mph_sha256
         if not isinstance(study_tag, str) or not TAG.fullmatch(study_tag):
             raise ValueError("expected explicit study tag")
@@ -35,9 +35,9 @@ class HeldComsolSolve:
             raise RuntimeError("fresh dedicated standalone worker required")
         self.state = "preparing"
         with self.source.open("rb") as stream:
-            _bound_read(stream, self.sha256)
+            verify_stream(stream, self.sha256)
             self.model = self.client.load(str(self.source))
-            _bound_read(stream, self.sha256)
+            verify_stream(stream, self.sha256)
         api = self.model.java
         study = api.study(self.study_tag)
         tags = list(study.getSolverSequences("SolverSequence"))

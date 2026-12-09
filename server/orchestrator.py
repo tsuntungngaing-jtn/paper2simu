@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from typing import Any
-import math
 import copy
 
+from .acceptance_contract import LAYER_ORDER, compare_observations, validate_acceptance
 from .contracts import aggregate
 from .decisions import DecisionGate
 from .evidence import EvidenceLedger
@@ -13,42 +13,19 @@ from . import autonomous_exploration as exploration
 from .calibration import CalibrationLedger
 from .scientific_validity import evaluate_scientific_validity
 
-LAYER_ORDER = ('api', 'geometry', 'selection', 'physics', 'numerical', 'scientific', 'reopen')
-
 
 class ClosedLoopController:
-    def __init__(self, root, budgets: dict | None = None):
-        extra = {}
-        if budgets:
-            extra.update(budgets)
+    def __init__(self, root, budgets: dict | None = None, *, decision_gate: DecisionGate | None = None):
         self.store = WorkflowStore(root)
-        self._evidence: dict[str, EvidenceLedger] = {}
-        self._specs: dict[str, dict] = {}
-        self._gate = DecisionGate()
-        self._default_budgets = extra
-        self._hydrate()
-
-    def _hydrate(self):
-        for case_id, case in self.store._cases.items():
-            self._specs[case_id] = dict(case.get('spec') or {})
-            self._evidence[case_id] = EvidenceLedger.from_records(case.get('evidence_records') or [])
-
-    def _flush_evidence(self, case_id: str):
-        case = self.store.get(case_id)
-        case['evidence_records'] = self._evidence[case_id].all()
-        case['spec'] = self._specs.get(case_id, case.get('spec') or {})
-        self.store.save(case)
+        self._gate = DecisionGate() if decision_gate is None else decision_gate
+        self._default_budgets = dict(budgets or {})
 
     def start(self, case_id: str, spec: dict | None = None) -> dict:
-        extra = dict(self._default_budgets)
         spec = copy.deepcopy(spec or {})
-        self._validate_acceptance(spec.get('acceptance_spec'))
+        validate_acceptance(spec.get('acceptance_spec'))
         explore = exploration.enabled(spec)
-        if case_id in self.store._cases:
-            raise ValueError("original case exists; resume without resetting budgets")
-        case = self.store.create(case_id, **extra)
-        self._specs[case_id] = spec
-        self._evidence[case_id] = EvidenceLedger()
+        if self.store.contains(case_id):
+            raise ValueError('original case exists; resume without resetting budgets')
         missing = spec.get('missing_information') or []
         decisions = []
         for item in missing:
@@ -65,18 +42,13 @@ class ClosedLoopController:
                                consequence_if_unresolved='Only dependent candidate/claim blocked',
                                next_action='A01/A02/A03/A09 propose bounded evidence-labeled candidates')
                 decisions.append(req)
-        case = self.store.get(case_id)
-        case['pending_decisions'] = decisions
-        case['spec'] = spec
-        case['initial_spec'] = copy.deepcopy(spec)
-        case['evidence_records'] = self._evidence[case_id].all()
-        self.store.save(case)
-        if not self.admit(case_id, spec.get('current_task', 'solve'))['success']:
-            if not explore or any(d['requires_user'] for d in decisions
-                                  if spec.get('current_task', 'solve') in d['affected_tasks']):
-                return self.store.transition(case_id, 'WAITING_FOR_USER')
-            return self.store.transition(case_id, 'EVIDENCE_INTAKE')
-        return self.store.transition(case_id, 'EVIDENCE_INTAKE')
+        task = spec.get('current_task', 'solve')
+        case = dict(self._default_budgets, spec=spec, initial_spec=copy.deepcopy(spec),
+                    pending_decisions=decisions, evidence_records=[])
+        blocked = not self._admit_case(case, task)['success']
+        needs_user = any(d['requires_user'] for d in decisions if task in d['affected_tasks'])
+        case['workflow_state'] = 'WAITING_FOR_USER' if blocked and (not explore or needs_user) else 'EVIDENCE_INTAKE'
+        return self.store.create(case_id, **case)
 
     def resume(self, case_id: str, spec: dict) -> dict:
         """Resume exactly the original contract; do not reinitialize the case."""
@@ -90,15 +62,18 @@ class ClosedLoopController:
         return self.store.get(case_id)
 
     def evidence(self, case_id: str) -> list[dict]:
-        return self._evidence[case_id].all()
+        return self.store.get(case_id).get('evidence_records', [])
 
     def pending_decisions(self, case_id: str) -> list[dict]:
         return list(self.store.get(case_id).get('pending_decisions') or [])
 
     def admit(self, case_id: str, task: str) -> dict:
-        spec = self._specs.get(case_id) or self.store.get(case_id).get('spec') or {}
+        return self._admit_case(self.store.get(case_id), task)
+
+    @staticmethod
+    def _admit_case(case: dict, task: str) -> dict:
+        spec = case.get('spec') or {}
         if exploration.enabled(spec):
-            case = self.store.get(case_id)
             candidate = next((x for x in case.get('exploration_candidates', [])
                               if x['candidate_id'] == case.get('active_exploration_candidate')), None)
             return exploration.admission(spec, task, candidate)
@@ -111,7 +86,7 @@ class ClosedLoopController:
 
     def propose_exploration(self, case_id: str, assignments: list[dict]) -> dict:
         case = self.store.get(case_id)
-        spec = self._specs[case_id]
+        spec = case['spec']
         proposal = exploration.validate_candidate(spec, copy.deepcopy(assignments))
         candidates = list(case.get('exploration_candidates', []))
         prior = next((x for x in candidates if x['candidate_id'] == proposal['candidate_id']), None)
@@ -134,7 +109,7 @@ class ClosedLoopController:
                           if x['candidate_id'] == candidate_id), None)
         if candidate is None:
             raise ValueError("unknown original candidate")
-        exploration.validate_candidate(self._specs[case_id], candidate['assignments'])
+        exploration.validate_candidate(case['spec'], candidate['assignments'])
         if case.get('active_exploration_candidate') != candidate_id:
             case['active_exploration_candidate'] = candidate_id
             case['spec_revision'] += 1
@@ -147,7 +122,7 @@ class ClosedLoopController:
                 'decision': 'autonomous_candidate_not_user_confirmed'}]
             self.store.save(case)
         return {**candidate, 'spec_revision': case['spec_revision'],
-                'dependency_admission': self.admit(case_id, self._specs[case_id].get('current_task', 'solve'))}
+                'dependency_admission': self.admit(case_id, case['spec'].get('current_task', 'solve'))}
 
     def record_calibration_fit(self, case_id, *, parameter_id, value, unit, target_claim_id,
                                method, run_id, data_ids, bounds=None):
@@ -196,16 +171,16 @@ class ClosedLoopController:
         if payload.get('value') is None:
             raise ValueError('A supplied value is required to resolve missing information')
         origin = payload.get('origin') or ('library' if action == 'select_candidate' else 'user_supplied')
-        rec = self._evidence[case_id].add(
+        ledger = EvidenceLedger.from_records(case.get('evidence_records') or [])
+        rec = ledger.add(
             quantity_id=(matched[0].get('quantity_id') if matched else 'user'),
             value=payload.get('value'), unit=payload.get('unit'),
             origin=origin, certainty=payload.get('certainty') or 'user_confirmed',
             source_type='user', affects=matched[0].get('affected_tasks') if matched else [])
-        if action in ('select_candidate', 'approve_assumption', 'supply_value'):
-            rec = self._evidence[case_id].apply_user_decision(
-                rec['evidence_id'], action=action, decision='user_approved',
-                value=payload.get('value'), unit=payload.get('unit'), origin=origin)
-        for item in self._specs[case_id].get('missing_information') or []:
+        rec = ledger.apply_user_decision(
+            rec['evidence_id'], action=action, decision='user_approved',
+            value=payload.get('value'), unit=payload.get('unit'), origin=origin)
+        for item in case['spec'].get('missing_information') or []:
             if (item.get('quantity_id') or item['description']) == matched[0]['quantity_id']:
                 item['resolved'] = True
         case.pop('acceptance_result', None)
@@ -215,14 +190,10 @@ class ClosedLoopController:
         case['spec_revision'] = int(case['spec_revision']) + 1
         case['evidence_revision'] = int(case['evidence_revision']) + 1
         case['budgets']['user_question_count'] += 1
-        case['evidence_records'] = self._evidence[case_id].all()
-        case['spec'] = self._specs.get(case_id) or case.get('spec') or {}
+        case['evidence_records'] = ledger.all()
+        if case['workflow_state'] == 'WAITING_FOR_USER' and self._admit_case(case, case['spec'].get('current_task', 'solve'))['success']:
+            case['workflow_state'] = 'SPEC_COMPILATION'
         self.store.save(case)
-        if case['workflow_state'] == 'WAITING_FOR_USER' and self.admit(case_id, case['spec'].get('current_task', 'solve'))['success']:
-            self.store.transition(case_id, 'SPEC_COMPILATION')
-            flushed = self.store.get(case_id)
-            flushed['evidence_records'] = self._evidence[case_id].all()
-            self.store.save(flushed)
         return rec
 
     def mutate_model(self, case_id: str, kind: str, note: str = '') -> dict:
@@ -452,31 +423,6 @@ class ClosedLoopController:
         }
 
     @staticmethod
-    def _validate_acceptance(spec):
-        if spec is None:
-            return
-        if not isinstance(spec, dict) or not isinstance(spec.get('criteria'), list) or not spec['criteria']:
-            raise ValueError('acceptance_spec requires nonempty criteria')
-        required = spec.get('required_checks', [])
-        if not isinstance(required, list) or any(name not in LAYER_ORDER for name in required):
-            raise ValueError('required_checks must name supported validation layers')
-        ids = set()
-        for criterion in spec['criteria']:
-            if not isinstance(criterion, dict) or not isinstance(criterion.get('id'), str) or not criterion['id'] or criterion['id'] in ids:
-                raise ValueError('Criteria require unique IDs')
-            ids.add(criterion['id'])
-            if criterion.get('metric') not in ('relative_error', 'absolute_error'):
-                raise ValueError('Explicit relative_error or absolute_error metric required')
-            for key in ('reference', 'tolerance'):
-                value = criterion.get(key)
-                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-                    raise ValueError('Finite reference and tolerance required')
-            if criterion['tolerance'] < 0 or (criterion['metric'] == 'relative_error' and criterion['reference'] == 0):
-                raise ValueError('Invalid tolerance or zero relative-error reference')
-            if not isinstance(criterion.get('unit'), str) or not criterion['unit'].strip():
-                raise ValueError('Explicit unit required; use 1 for dimensionless values')
-
-    @staticmethod
     def _current_check_status(case):
         result = case.get('last_validation')
         if not result:
@@ -507,27 +453,7 @@ class ClosedLoopController:
                 or spec_revision != case['spec_revision'] or run.get('model_revision') != model_revision
                 or run.get('spec_revision') != spec_revision):
             return {'status': 'STALE', 'criteria': []}
-        checks = []
-        for criterion in contract['criteria']:
-            obs = observations.get(criterion['id'])
-            check = {'id': criterion['id'], 'status': 'NOT_RUN', 'criterion': criterion,
-                     'evidence_authentication': 'caller_supplied_unverified'}
-            if obs is not None:
-                value = obs.get('value') if isinstance(obs, dict) else None
-                if (isinstance(value, bool) or not isinstance(value, (int, float))
-                        or not math.isfinite(value) or obs.get('unit') != criterion['unit']):
-                    check['status'] = 'FAIL'
-                    check['reason'] = 'Invalid value or mismatched unit'
-                else:
-                    error = abs(value - criterion['reference'])
-                    if criterion['metric'] == 'relative_error':
-                        error /= abs(criterion['reference'])
-                    check.update(status='PASS' if error < criterion['tolerance'] else 'FAIL',
-                                 error=error, observation=obs)
-            checks.append(check)
-        status = aggregate([{**c, 'required': True} for c in checks])
-        if run.get('status') not in ('PASS', 'COMPLETED', 'SUCCESS'):
-            status = 'BLOCKED'
+        checks, status = compare_observations(contract, observations, run.get('status'))
         numeric_status = status
         candidate = next((x for x in case.get('exploration_candidates', [])
                           if x['candidate_id'] == run.get('exploration_candidate')), None)

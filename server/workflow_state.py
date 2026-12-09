@@ -60,6 +60,8 @@ class WorkflowStore:
     def _load_all(self):
         for path in self.root.glob('*.json'):
             data = json.loads(path.read_text(encoding='utf-8'))
+            if path.name != self._path(data['case_id']).name:
+                raise INVALID(f'Workflow case identity differs from journal filename: {path.name}')
             self._cases[data['case_id']] = data
 
     def _write(self, case: dict):
@@ -77,8 +79,11 @@ class WorkflowStore:
             if os.path.exists(name):
                 os.unlink(name)
 
+    def contains(self, case_id: str) -> bool:
+        return case_id in self._cases or self._path(case_id).exists()
+
     def create(self, case_id: str, **extra) -> dict:
-        if case_id in self._cases or self._path(case_id).exists():
+        if self.contains(case_id):
             raise INVALID('Original case exists; resume without resetting budgets')
         case = {
             'case_id': case_id, 'workflow_state': 'NEW', 'evidence_revision': 1,
