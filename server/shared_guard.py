@@ -18,6 +18,16 @@ def blocked(error):
     return {'success': False, 'status': 'BLOCKED', 'error': str(error)}
 
 
+class UnresolvedPendingHistory(CoordinationError):
+    def __init__(self, pending):
+        super().__init__('UNRESOLVED_RECOVERY_JOBS')
+        self.pending = pending
+
+    def response(self):
+        return dict(blocked(self), recovery_pending=self.pending,
+                    next_step='Check original job and resource evidence through the existing recovery path.')
+
+
 def configure(runtime):
     runtime.tool_role = os.getenv('COMSOL_TOOL_ROLE', 'operator')
     runtime.coordination_path = os.getenv('PAPER2SIMU_COORDINATION_DB')
@@ -212,6 +222,77 @@ def ordinary_local_recovery_enabled(runtime):
             and not getattr(runtime, 'legacy_isolated_migration', False))
 
 
+def _released_terminal_for_other_case(root, job, claim, next_case_id):
+    """Use the existing terminal release without clearing the history row."""
+    case = job.get('task_case_id')
+    operation = job.get('operation_id')
+    if (not isinstance(next_case_id, str) or not next_case_id.strip()
+            or not isinstance(case, str) or not case.strip() or case == next_case_id
+            or not isinstance(operation, str) or not operation.strip()
+            or not claim or claim['kind'] != 'shared_job' or not claim['released']
+            or claim['state'] not in {'running', 'stopping'}):
+        return False
+    proof = claim['proof'] or {}
+    evidence = proof.get('evidence')
+    if (proof.get('native_stopped') is not True or 'never_started' in proof
+            or not ((isinstance(evidence, str) and evidence.strip())
+                    or (isinstance(evidence, dict) and evidence))):
+        return False
+
+    jid = job['job_id']
+    if not isinstance(jid, str) or not jid or Path(jid).name != jid:
+        return False
+    original = json.loads((root / 'job-manifests' / (jid + '.json')).read_bytes())
+    fields = ('job_id', 'operation_id', 'runtime_id', 'coordination_job_id',
+              'task_case_id', 'request')
+    if (not isinstance(original, dict)
+            or any(original.get(key) != job.get(key) for key in fields)
+            or original.get('status') != job.get('previous_status', 'recovery_pending')
+            or not isinstance(original.get('request'), dict)):
+        return False
+
+    request = claim['request']
+    return (claim['owner'] == original['runtime_id']
+            and claim['operation_id'] == operation
+            and request.get('native_job_id') == jid
+            and Path(request.get('output_root', '')) == root
+            and request.get('task_case_id') == case
+            and request.get('request') == original['request'])
+
+
+def unresolved_pending_history(runtime, pending, next_case_id):
+    """Determine which Runtime projections still need evidence for this case.
+
+    Admission still reserves through the Coordinator under its write lock.
+    No pending status, manifest, receipt, or release row is changed here.
+    """
+    c = coordinator(runtime)
+    if c is None:
+        return pending
+    with c.history_snapshot() as (roots, rows):
+        receipts = history_receipts(runtime, c, roots)
+        return _pending_in_resource(runtime, pending, next_case_id, roots, rows, receipts)
+
+
+def _pending_in_resource(runtime, pending, next_case_id, roots, rows, receipts):
+    root = runtime.output_root
+    if root not in roots:
+        return pending
+    claims = {row['job_id']: row for row in rows}
+    ordinary = ordinary_local_recovery_enabled(runtime)
+    unresolved = []
+    for jid in pending:
+        job = runtime.jobs[jid]
+        if job.get('historical'):
+            if root / 'job-manifests' / (jid + '.json') in receipts:
+                continue
+            if (ordinary and _released_terminal_for_other_case(
+                    root, job, claims.get(job.get('coordination_job_id')), next_case_id)):
+                continue
+        unresolved.append(jid)
+    return unresolved
+
+
 def recover_local_reserved(runtime, c=None):
     """Recover only pre-native ordinary shared claims with OS exit evidence.
 
@@ -254,13 +335,15 @@ def recover_local_reserved(runtime, c=None):
             continue
 
 
-def reserve(runtime, operation_id, request, kind):
+def reserve(runtime, operation_id, request, kind, *, pending_history=()):
     if getattr(runtime, 'require_a04_gate', False):
         raise CoordinationError('A04_SCOPED_ENDPOINT_REQUIRED')
     if runtime.tool_role != 'operator':
         raise CoordinationError('ROLE_FORBIDDEN')
     c = coordinator(runtime, enroll=True)
     if c is None:
+        if pending_history:
+            raise UnresolvedPendingHistory(pending_history)
         return None
     recover_local_reserved(runtime, c)
     if kind in {'shared_job', 'shared_call'} and ordinary_local_recovery_enabled(runtime):
@@ -272,6 +355,11 @@ def reserve(runtime, operation_id, request, kind):
     def admission(roots, jobs):
         receipts = history_receipts(runtime, c, roots)
         legacy = legacy_receipts(runtime, c, roots)
+        if pending_history:
+            unresolved = _pending_in_resource(
+                runtime, pending_history, request.get('task_case_id'), roots, jobs, receipts)
+            if unresolved:
+                raise UnresolvedPendingHistory(unresolved)
         check_history(roots, jobs, operation_id, receipts, legacy)
         if kind != 'shared_call':
             budget = runtime._submission_budget(len(runtime._active_jobs()), coordinated_jobs=jobs, receipts=receipts, legacy_receipts=legacy)

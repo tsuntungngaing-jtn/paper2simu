@@ -443,21 +443,15 @@ class Runtime:
                         'reason': reasons[0], 'submission_budget': budget, 'runtime_id': self.runtime_id,
                         'retryable': reasons == ['ACTIVE_JOB_LIMIT_REACHED'], 'inflight_cancelled': False,
                         'next_step': ' '.join(actions[reason] for reason in reasons)}
-            self._resolve_never_started_history()
             pending = [j['job_id'] for j in self.jobs.values() if j['status'] == 'recovery_pending']
-            if pending and self.reconciliation_trust:
+            if pending:
                 try:
-                    from .historical_ledger import verified_history
-                    c = shared_guard.coordinator(self, required=True)
-                    with c.history_snapshot() as (roots, _jobs):
-                        receipts = verified_history(c, roots, self.reconciliation_trust)
-                    pending = [jid for jid in pending if not self.jobs[jid].get('historical')
-                               or self.output_root / 'job-manifests' / (jid + '.json') not in receipts]
+                    unresolved = shared_guard.unresolved_pending_history(
+                        self, pending, job.get('task_case_id'))
                 except (ValueError, OSError) as error:
                     return shared_guard.blocked(error)
-            if pending:
-                return {'success': False, 'status': 'BLOCKED', 'error': 'UNRESOLVED_RECOVERY_JOBS',
-                        'recovery_pending': pending, 'next_step': 'Reconcile original native jobs with the authorized local operator before new work.'}
+                if unresolved:
+                    return shared_guard.UnresolvedPendingHistory(unresolved).response()
             try:
                 gate = shared_guard.case_admission(self, job.get('task_case_id'))
                 if not gate['allowed']:
@@ -475,13 +469,16 @@ class Runtime:
                         return shared_guard.blocked('OPERATION_ID_CONFLICT')
                     return {'success':True, 'job_id':prior['request']['native_job_id'],
                             'status':prior['state'], 'existing_job':True, 'poll_tool':'comsol_job_status'}
-                claim = shared_guard.reserve(self, operation_id or 'job-'+job_id, request, 'shared_job')
+                claim = shared_guard.reserve(self, operation_id or 'job-'+job_id, request,
+                                             'shared_job', pending_history=pending)
                 if claim and claim.get('existing'):
                     return {'success': True, 'job_id': claim['job_id'], 'status': claim['state'],
                             'operation_id': operation_id, 'existing_job': True,
                             'poll_tool': 'comsol_job_status'}
                 if claim:
                     job['coordination_job_id'] = claim['job_id']
+            except shared_guard.UnresolvedPendingHistory as error:
+                return error.response()
             except (OSError, ValueError) as error:
                 return shared_guard.blocked(error)
             self.jobs[job_id] = job
