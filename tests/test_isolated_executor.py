@@ -308,9 +308,9 @@ def test_independent_deadline_guard_terminates_during_blocked_monitor(supervisor
     def blocked_get(*, job_id):
         snapshot = original_get(job_id=job_id)
         if snapshot["state"] == "running" and not native.terminated:
-            assert timers[0].seconds == 50
-            time.wall = 150
-            time.monotonic = 50
+            assert timers[0].seconds == 50 - isolated_worker.STOP_CONFIRM_SECONDS
+            time.wall = 100 + timers[0].seconds
+            time.monotonic = timers[0].seconds
             timers[0].callback()
             assert native.terminated
         return snapshot
