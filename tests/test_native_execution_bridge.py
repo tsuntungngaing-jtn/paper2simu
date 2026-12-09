@@ -242,10 +242,22 @@ class NativeBridgeTests(unittest.TestCase):
         for solver, ticks in (("comsol", 17), ("fluent", 23)):
             scope = self.scope(solver, solver)
             target = self.out / (solver + ".txt")
-            def solve():
-                self.now += ticks * NS
-            def save():
-                target.write_text(str(ticks), encoding="utf8")
+            if solver == "comsol":
+                def solve():
+                    self.now += ticks * NS
+                def save():
+                    target.write_text(str(ticks), encoding="utf8")
+            else:
+                import subprocess
+                import sys
+                def solve():
+                    nonlocal output
+                    output = subprocess.check_output([sys.executable, "-c",
+                        "import sys; print(sys.argv[1], end='')", str(ticks)], timeout=10)
+                    self.now += ticks * NS
+                def save():
+                    target.write_bytes(output)
+            output = b""
             adapter = SimpleNamespace(route=scope["route"], prepare_held=lambda: None,
                 solve_once=solve, save_and_close=save)
             execute_enrolled(self.new_bridge(),scope,native_run_id=solver,
