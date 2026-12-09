@@ -270,6 +270,8 @@ def _read_result(c,clock,trial,candidate_id,authority,sid,protect,*,finish_relea
     path=protect(trial["summary_path"],sid)
     raw=path.read_bytes(); sha=hashlib.sha256(raw).hexdigest()
     data=json.loads(raw)
+    require(isinstance(data,dict) and isinstance(data.get("saved"),dict),
+            "original protected summary required")
     if row["released"]:
         proof=row["proof"]["evidence"]
     else:
