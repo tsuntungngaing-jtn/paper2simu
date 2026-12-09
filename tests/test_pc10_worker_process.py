@@ -4,12 +4,13 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
 from types import SimpleNamespace
 
-from server.pc10_comsol_host import OwnedComsolWorker
+from server.pc10_comsol_host import OwnedComsolWorker, ReturnedSolverError
 from server.pc10_comsol_worker import serve
 
 
@@ -111,12 +112,14 @@ class WorkerProcess(unittest.TestCase):
                 worker.start()
                 child_pipe.close()
                 try:
-                    host = OwnedComsolWorker.__new__(OwnedComsolWorker)
+                    host = OwnedComsolWorker(python=sys.executable,
+                        scope={"operation_id": "fixture-op", "model_sha256": "a"*64,
+                               "output_root": directory},
+                        row={"operation_id": "fixture-op"}, run_id="fixture-run",
+                        preparation={"mph_sha256": "a"*64, "output_root": directory},
+                        recheck=lambda: None)
                     host.connection = host_pipe
-                    host.job = SimpleNamespace(pid=worker.pid, active=worker.is_alive)
-                    host.recheck = lambda: None
-                    host.events = []
-                    host.call_return = None
+                    host.job = ProcessHandle(worker)
                     host._send({"action": "prepare"})
                     record = lambda kind, payload: None
                     self.assertTrue(host._ok(host._receive("prepare", record))["held"])
@@ -129,10 +132,13 @@ class WorkerProcess(unittest.TestCase):
                         with self.assertRaises((EOFError, OSError)):
                             dispatch()
                         self.assertEqual(phases, ["arm", "start"])
+                        self.assertIsNone(host.call_return)
                     elif scenario == "solve_error":
-                        with self.assertRaisesRegex(RuntimeError, "controlled numerical error"):
+                        with self.assertRaisesRegex(ReturnedSolverError, "controlled numerical error"):
                             dispatch()
                         self.assertEqual(phases, ["arm", "start", "return"])
+                        self.assertEqual(host.call_return["phase"], "call_return")
+                        self.assertIs(host.call_return["ok"], False)
                     else:
                         dispatch()
                         self.assertEqual(phases, ["arm", "start", "return"])
