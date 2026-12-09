@@ -88,3 +88,21 @@ native clock, produce missing provenance, renew an expired authorization,
 or claim a completed result. The ordinary unprivileged Runtime/isolated
 MCP historical path is unchanged. Existing signed recovery and real
 scientific review are preserved. No site deployment is implied.
+
+
+### Existing release and terminal-commit replay
+
+The ordinary Runtime may consume an exact already released shared-job
+Coordinator row for a different identified case instead of demanding
+a new signed receipt merely because the original manifest restores as
+recovery_pending. The manifest remains historical; original submission
+count and subsequent normal admission, resource checks and case budget
+are unchanged. This is not a release of an active claim.
+
+The strict case cycle can complete a lost final Coordinator release if
+its original normal reserve/start/end/terminal events are already
+authenticated and the protected original summary binds the exact owned
+terminal proof and reopened artifacts. It uses the original verifier
+and original claim; no separate recovery packet is required for this
+already-settled fact. This does not settle a missing start/end/terminal,
+authorize replay of a native operation, or produce missing provenance.
