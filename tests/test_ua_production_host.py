@@ -184,6 +184,18 @@ class ProductionComposition(TestCase):
 
     def verify(self,kind,payload):
         self.authority_checks.append(kind)
+        if kind=="native_solve_terminal" and getattr(self,"deny_terminal",False):
+            return False
+        if kind=="ua_original_native_result" and "save_failure" in payload["summary"]:
+            summary=payload["summary"]
+            owned=summary["owned_terminal"]
+            terminal=payload["terminal"]
+            return (summary["saved"] is None and summary["observations"]=={}
+                    and summary["artifacts"]==[] and owned["exit_code"]==1
+                    and owned["active_processes"]==0
+                    and terminal["owned_evidence_sha256"]==owned["evidence_sha256"]
+                    and payload["phases"]["terminal"]["evidence_sha256"]==
+                        terminal["evidence_sha256"]==payload["reference"]["sha256"])
         if self.commissioning_ref is not None:
             from server.ua_commissioning_authority import KINDS as FIXED
             if kind in FIXED:
@@ -429,19 +441,63 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.execute(launch=True,without_launchers=True),recovered)
         self.assertNotIn("native_solve_terminal_reconciliation",self.authority_checks)
 
-    def test_lost_release_replay_requires_more_than_solver_return(self):
-        with self.assertRaisesRegex(OSError,"controlled save failure after solver returned"):
-            self.execute(launch=True,save_error=True)
+    def test_save_failure_with_proven_exit_settles_and_archives_without_qoi(self):
+        completed=self.execute(launch=True,save_error=True)
+        self.assertEqual(completed["status"],"APPROVED_CASES_SETTLED_WITH_FAILURE")
+        self.assertEqual(completed["failed_cases"],["case"])
         row=self.c.get(operation_id="op")
-        self.assertFalse(row["released"])
+        self.assertTrue(row["released"])
         self.assertEqual(self.workers[0].job.active(),0)
-        self.assertEqual(set(self.clock.attempt("op")[1]),{"reserve","start","end"})
-        self.assertFalse(self.summary.exists())
-        self.assertEqual(self.execute(launch=True,without_launchers=True)["status"],
-                         "HOLD_ORIGINAL_NATIVE_OPERATION")
+        self.assertEqual(set(self.clock.attempt("op")[1]),{"reserve","start","end","terminal"})
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
+        summary=json.loads(self.summary.read_bytes())
+        self.assertEqual(summary["save_failure"]["type"],"OSError")
+        self.assertEqual(summary["observations"],{})
+        self.assertEqual(summary["artifacts"],[])
+        self.assertEqual(self.execute(launch=True,without_launchers=True),completed)
+        state=ClosedLoopController(self.cases).state("case")
+        archived=state["native_candidate_archive"]["op"]
+        self.assertEqual(state["budgets"]["solve_count"],1)
+        self.assertEqual(archived["run"]["status"],"FAIL")
+        self.assertEqual(archived["comparison"]["numeric_comparison_status"],"BLOCKED")
+        self.assertTrue(all(item["status"]=="NOT_RUN" for item in archived["comparison"]["criteria"]))
+        self.assertEqual(state["ua_cycle_final"]["scientific_status"],"NOT_PASS")
+        from server.ua_case_cycle import inspect_original_case_cycle
+        history=inspect_original_case_cycle(self.project,runtime=self.runtime,
+            authority=self.authority,administrator_sid=self.admin,now_ns=lambda:self.now,
+            protect=lambda path,sid:Path(path))
+        entry=history["cases"][0]["operations"][0]
+        self.assertEqual(entry["status"],"ORIGINAL_SAVE_FAILURE_READ_BACK")
+        self.assertEqual(entry["numeric_comparison_status"],"BLOCKED")
         self.assertEqual(self.c.get(operation_id="op"),row)
         self.assertEqual(len(self.workers),1)
         self.assertEqual(self.gateway_opened,["A05","A07"])
+
+    def test_save_failure_terminal_denial_retains_original_claim(self):
+        self.deny_terminal=True
+        with self.assertRaisesRegex(ValueError,"native_solve_terminal"):
+            self.execute(launch=True,save_error=True)
+        self.assertFalse(self.c.get(operation_id="op")["released"])
+        self.assertEqual(set(self.clock.attempt("op")[1]),{"reserve","start","end"})
+        self.assertEqual(self.execute(launch=True,without_launchers=True)["status"],
+                         "HOLD_ORIGINAL_NATIVE_OPERATION")
+        self.assertEqual(len(self.workers),1)
+
+    def test_save_failure_terminal_release_write_can_replay_without_new_launch(self):
+        with patch.object(Coordinator,"release",side_effect=OSError("controlled failure release write")):
+            with self.assertRaisesRegex(OSError,"controlled failure release write"):
+                self.execute(launch=True,save_error=True)
+        row=self.c.get(operation_id="op")
+        self.assertFalse(row["released"])
+        self.assertEqual(self.clock.status()["pending_operations"],[])
+        original=self.summary.read_bytes()
+        completed=self.execute(launch=True,without_launchers=True)
+        self.assertEqual(completed["status"],"APPROVED_CASES_SETTLED_WITH_FAILURE")
+        self.assertEqual(self.c.get(operation_id="op")["job_id"],row["job_id"])
+        self.assertTrue(self.c.get(operation_id="op")["released"])
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
+        self.assertEqual(self.summary.read_bytes(),original)
+        self.assertEqual(len(self.workers),1)
 
     def test_retained_clock_observer_chronology_rejected_on_resume(self):
         result=self.execute(launch=True)
@@ -558,6 +614,12 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.c.inspect(),[])
 
     def test_signed_appendable_project_grant_before_gateway_start(self):
+        self.check_signed_appendable_project()
+
+    def test_next_approved_candidate_runs_on_same_clock_after_save_failure(self):
+        self.check_signed_appendable_project(first_save_error=True)
+
+    def check_signed_appendable_project(self,*,first_save_error=False):
         from server.ua_case_cycle import APPEND_SCHEMA, project_grant, project_sha256
         from server.dynamic_evidence import stage
         index_root=self.root/"project-evidence";index_root.mkdir()
@@ -726,7 +788,8 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.gateway_opened,[])
         self.assertEqual(self.c.inspect(),[])
         self.deny_live_project=False
-        self.assertEqual(self.execute(launch=True)["status"],"AWAITING_APPROVED_CANDIDATES")
+        self.assertEqual(self.execute(launch=True,save_error=first_save_error)["status"],
+                         "AWAITING_APPROVED_CANDIDATES")
         self.assertEqual(self.gateway_opened,["A05","A07"])
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
         self.assertNotIn("ua_project_grant_trust_enrollment",self.authority_checks)
@@ -780,7 +843,8 @@ class ProductionComposition(TestCase):
         policy=self.write("policy-2.json",self.policy)
         second=dict(scope=self.scope,capability=self.cap,native_run_id="run-2",
             assignments=[dict(trial["assignments"][0],value=90,
-                basis="controlled follow-up of original reopened result",
+                basis=("controlled follow-up of protected failure evidence" if first_save_error
+                       else "controlled follow-up of original reopened result"),
                 evidence_refs=["sha256:"+sha_file(self.summary)])],
             summary_path=str(self.root/"summary-2.json"))
         op=json.loads(json.dumps(self.config["operations"]["op"]))
@@ -810,7 +874,9 @@ class ProductionComposition(TestCase):
         self.assertEqual(project_sha256(self.project),stable_project)
         install()
         self.assertEqual(c_path.read_bytes(),original_commissioning)
-        self.assertEqual(self.execute(launch=True)["status"],"APPROVED_CASES_COMPLETED")
+        final_status=("APPROVED_CASES_SETTLED_WITH_FAILURE" if first_save_error
+                      else "APPROVED_CASES_COMPLETED")
+        self.assertEqual(self.execute(launch=True)["status"],final_status)
         self.assertEqual(c_path.read_bytes(),original_commissioning)
         self.assertIn("native_clock_event",{c["kind"] for c in signed_calls})
         self.assertIn("ua_native_independent_review_record",{c["kind"] for c in signed_calls})
@@ -818,6 +884,9 @@ class ProductionComposition(TestCase):
         resumed=ClosedLoopController(self.cases).state("case")
         self.assertEqual(resumed["native_candidate_bindings"]["op"],old_state["native_candidate_bindings"]["op"])
         self.assertEqual(resumed["native_candidate_archive"]["op"],old_state["native_candidate_archive"]["op"])
+        self.assertEqual(resumed["native_candidate_archive"]["op"]["run"]["status"],
+                         "FAIL" if first_save_error else "COMPLETED")
+        self.assertEqual(resumed["native_candidate_archive"]["op-2"]["run"]["status"],"COMPLETED")
         self.assertEqual(resumed["budgets"]["solve_count"],2)
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],80*NS)
         self.assertEqual(self.clock.status()["remaining_settled_ns"],14320*NS)
@@ -832,7 +901,7 @@ class ProductionComposition(TestCase):
         self.assertIn("index_delta_approval",self.authority_checks)
         for role,g in self.gateways.items():
             self.assertTrue(g.verify_receipt(old_receipts[role]))
-        self.assertEqual(self.execute()["status"],"APPROVED_CASES_COMPLETED")
+        self.assertEqual(self.execute()["status"],final_status)
         self.assertEqual(len(self.workers),2)
         self.assertEqual(len(self.started_calls),4)
 
