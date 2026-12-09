@@ -243,12 +243,18 @@ def _read_never_started(c,clock,trial,row,authority):
     return result
 
 
-def _read_result(c,clock,trial,candidate_id,authority,sid,protect):
-    """Use only a released original claim, authenticated phase history and
-    protected result bytes bound to terminal evidence. No callback result labels."""
+def _read_result(c,clock,trial,candidate_id,authority,sid,protect,*,finish_release=False):
+    """Consume authenticated original phase/result evidence.
+
+    Normally read an already released claim. A trusted executing host may
+    finish the original release after a crash *after* the normal terminal
+    clock append. This is not reconciliation of an absent phase, an
+    inferred stop, a fresh approval, or a new native launch.
+    """
     s=trial["scope"]; oid=s["operation_id"]; run=trial["native_run_id"]
     row=c.get(operation_id=oid)
-    require(row is not None and row["kind"]=="native_solve" and row["released"],
+    require(row is not None and row["kind"]=="native_solve"
+            and (row["released"] or (finish_release and row["state"] in {"running","stopping"})),
             "original native claim unresolved")
     req=row["request"]
     contract,phases=clock.attempt(oid)
@@ -263,12 +269,29 @@ def _read_result(c,clock,trial,candidate_id,authority,sid,protect):
             "original strict claim and native phase history differ")
     path=protect(trial["summary_path"],sid)
     raw=path.read_bytes(); sha=hashlib.sha256(raw).hexdigest()
-    proof=row["proof"]["evidence"]
+    data=json.loads(raw)
+    if row["released"]:
+        proof=row["proof"]["evidence"]
+    else:
+        # Exactly reconstruct the normal adapter proof, from the existing
+        # immutable summary bound by the independently verified terminal event.
+        # Never construct a proof from a boot time or an absent output.
+        owned=data.get("saved",{}).get("owned_terminal",{})
+        fields={"job_id","operation_id","native_run_id","pid","created_at","active_processes",
+                "stop_requested_ns","exit_observed_ns","exit_code","evidence_sha256"}
+        require(isinstance(owned,dict) and set(owned)==fields
+                and owned["operation_id"]==oid and type(owned["active_processes"]) is int
+                and owned["active_processes"]==0 and type(owned["exit_code"]) is int
+                and owned["exit_code"]==0 and owned["stop_requested_ns"] is None
+                and owned["exit_observed_ns"]==phases["terminal"]["at_ns"]
+                and content_digest({k:v for k,v in owned.items() if k!="evidence_sha256"})
+                    ==owned["evidence_sha256"],
+                "original normal owned terminal proof required")
+        proof=dict(owned,owned_evidence_sha256=owned["evidence_sha256"],evidence_sha256=sha)
     require(proof["job_id"]==row["job_id"] and proof["native_run_id"]==run
             and proof["active_processes"]==0 and proof["evidence_sha256"]==sha
             and phases["terminal"]["evidence_sha256"]==sha,
             "terminal evidence does not bind protected summary")
-    data=json.loads(raw)
     require(isinstance(data,dict) and set(data)=={"case_id","operation_id","native_run_id",
             "model_sha256","candidate_id","artifacts","saved","observations"}
             and (data["case_id"],data["operation_id"],data["native_run_id"],data["model_sha256"],data["candidate_id"])
@@ -289,6 +312,12 @@ def _read_result(c,clock,trial,candidate_id,authority,sid,protect):
     ref={"path":str(path),"sha256":sha}
     require_verified(authority,"ua_original_native_result",{"scope":s,"summary":data,"reference":ref,
                      "original_request":req,"terminal":proof,"phases":phases})
+    if not row["released"]:
+        # The same terminal verification already required by finalize(), not a
+        # new reconciliation grant or administrator signature. Read the clock
+        # and retained normal proof before releasing the original claim only.
+        require_verified(authority,"native_solve_terminal",{"scope":s,"proof":proof})
+        c.release(row["job_id"],row["owner"],{"native_stopped":True,"evidence":proof})
     # Per-operation clock evidence is stable even after subsequent case trials.
     result=dict(operation=s,operation_id=oid,native_run_id=run,resource_id=c.resource_id,
                 job_id=row["job_id"],status="OBSERVATION_COMPLETE",artifacts=data["artifacts"],
@@ -472,7 +501,13 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
             if row is not None:
                 require(old is not None,"original claim lacks original case binding")
                 if not row["released"]:
-                    return dict(status="HOLD_ORIGINAL_NATIVE_OPERATION",case_id=cid,operation_id=oid,completed=completed)
+                    _,retained=clock.attempt(oid)
+                    if (row["kind"]=="native_solve" and row["state"] in {"running","stopping"}
+                            and set(retained or {})=={"reserve","start","end","terminal"}
+                            and Path(trial["summary_path"]).is_file()):
+                        _read_result(c,clock,trial,candidate_id,authority,state_sid,protect,finish_release=True)
+                    else:
+                        return dict(status="HOLD_ORIGINAL_NATIVE_OPERATION",case_id=cid,operation_id=oid,completed=completed)
             else:
                 require(archived is None and run not in state["runs"],"original claim missing for recorded run")
                 view=clock.status()
