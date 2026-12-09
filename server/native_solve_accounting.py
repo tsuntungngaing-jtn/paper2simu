@@ -40,13 +40,15 @@ def project(*, case_id, budget_seconds, intervals, inventory_complete):
         raise ValueError("explicit history coverage and interval list required")
     seen, runs, closed, open_ids = {}, {}, [], []
     for row in intervals:
-        if not isinstance(row, dict) or set(row) != FIELDS or row["case_id"] != case_id:
+        if not isinstance(row, dict) or set(row) not in (FIELDS, FIELDS | {'elapsed_mono_ns'}) or row["case_id"] != case_id:
             raise ValueError("exact interval fields for the same physical case required")
         if not all(_ident(row[k]) for k in ("operation_id","native_run_id","interval_id")):
             raise ValueError("original interval identity required")
         if not _timestamp(row["start_ns"]) or not _digest(row["start_evidence_sha256"]):
             raise ValueError("native solve start evidence required")
         end = row["end_ns"]
+        if "elapsed_mono_ns" in row and (end is None or not _timestamp(row["elapsed_mono_ns"])):
+            raise ValueError("verified closed monotonic interval required")
         if end is None:
             if row["end_evidence_sha256"] is not None:
                 raise ValueError("unsettled interval must not assert terminal evidence")
@@ -63,13 +65,13 @@ def project(*, case_id, budget_seconds, intervals, inventory_complete):
         if end is None:
             open_ids.append(list(key))
         else:
-            closed.append((row["start_ns"], end))
+            closed.append((row["start_ns"], end, row.get("elapsed_mono_ns", end-row["start_ns"])))
     closed.sort()
     if any(a[1] > b[0] for a,b in zip(closed,closed[1:])):
         raise ValueError("overlapping native solve intervals require reconciliation")
     # An unresolved run is never treated as stopped by timeout or disconnect.
     # Only settled durations are included in the lower bound.
-    elapsed = sum(b-a for a,b in closed)
+    elapsed = sum(duration for _, _, duration in closed)
     budget_ns = budget_seconds * NS
     settled = inventory_complete and not open_ids
     remaining = max(0,budget_ns-elapsed)
