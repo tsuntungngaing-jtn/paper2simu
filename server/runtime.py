@@ -97,6 +97,7 @@ class Runtime:
         # A deployed task may require the clock even before a case is created.
         self.case_clock_required = os.getenv('PAPER2SIMU_REQUIRE_CASE_CLOCK') == '1'
         shared_guard.configure(self)
+        self._resolve_never_started_history()
 
     def submit_isolated(self, input_file, study_tag, operation_id, deadline_at_unix,
                         task_case_id, verification, cores=4):
@@ -128,6 +129,54 @@ class Runtime:
             except Exception as error:
                 self.journal_errors.append({'path':str(path), 'error':str(error)})
 
+    def _resolve_never_started_history(self):
+        """Project an immutable, already released pre-launch claim into job state.
+
+        This does not release a claim, change a manifest, reset a clock, or
+        replace a configured historical reconciliation policy.
+        """
+        if (self.reconciliation_trust or self.legacy_isolated_migration
+                or self.require_a04_gate):
+            return
+        pending = [j for j in self.jobs.values()
+                   if j.get('historical') and j.get('status') == 'recovery_pending'
+                   and j.get('previous_status') == 'queued'
+                   and j.get('coordination_job_id')]
+        if not pending:
+            return
+        try:
+            c = shared_guard.coordinator(self)
+            if c is None:
+                return
+            with c.history_snapshot() as (roots, rows):
+                if self.output_root not in roots:
+                    return
+                claims = {row['job_id']: row for row in rows}
+                for job in pending:
+                    claim = claims.get(job['coordination_job_id'])
+                    if not claim or not claim['released'] or claim['state'] != 'reserved':
+                        continue
+                    proof = claim.get('proof') or {}
+                    expected = {
+                        'request': job.get('request'),
+                        'task_case_id': job.get('task_case_id'),
+                        'output_root': str(self.output_root),
+                        'native_job_id': job['job_id'],
+                    }
+                    op = job.get('operation_id')
+                    if (op in self.ambiguous_operations or claim['kind'] != 'shared_job'
+                            or claim['owner'] != job.get('runtime_id')
+                            or claim['operation_id'] != (op or 'job-'+job['job_id'])
+                            or claim['request'] != expected
+                            or proof.get('never_started') is not True
+                            or 'native_stopped' in proof):
+                        continue
+                    job.update(status='cancelled', recovery_state='VERIFIED_NEVER_STARTED',
+                               recovery_note='Original reserved claim was released before launch; manifest retained.')
+        except (ValueError, OSError):
+            # No positive evidence: leave the original gate in force.
+            return
+
     def _persist(self, job_id):
         # Called with self.lock held. Atomic replacement prevents torn manifests.
         directory = inside(self.output_root, 'job-manifests')
@@ -141,11 +190,18 @@ class Runtime:
         with self.lock:
             try:
                 job = self.jobs[job_id]
-                if self.futures.get(job_id) and self.futures[job_id].cancelled() and job.get('coordination_job_id'):
-                    c = shared_guard.coordinator(self)
-                    c.release(job['coordination_job_id'], self.runtime_id,
-                              {'never_started': True, 'evidence': 'Future cancelled before worker entry'})
-                self._persist(job_id)
+                if self.futures.get(job_id) and self.futures[job_id].cancelled():
+                    job.update(status='cancelled', completed_at=time.time(),
+                               recovery_state='VERIFIED_NEVER_STARTED')
+                    # Persist the cancellation before releasing. A crash after
+                    # release must not leave a queued projection by design.
+                    self._persist(job_id)
+                    if job.get('coordination_job_id'):
+                        c = shared_guard.coordinator(self)
+                        c.release(job['coordination_job_id'], self.runtime_id,
+                                  {'never_started': True, 'evidence': 'Future cancelled before worker entry'})
+                else:
+                    self._persist(job_id)
             except Exception as error:
                 self.jobs[job_id]['persistence_error'] = str(error)
 
@@ -372,6 +428,7 @@ class Runtime:
                         'reason': reasons[0], 'submission_budget': budget, 'runtime_id': self.runtime_id,
                         'retryable': reasons == ['ACTIVE_JOB_LIMIT_REACHED'], 'inflight_cancelled': False,
                         'next_step': ' '.join(actions[reason] for reason in reasons)}
+            self._resolve_never_started_history()
             pending = [j['job_id'] for j in self.jobs.values() if j['status'] == 'recovery_pending']
             if pending and self.reconciliation_trust:
                 try:
@@ -417,8 +474,19 @@ class Runtime:
                 self._persist(job_id)
             except (OSError, ValueError) as error:
                 del self.jobs[job_id]
+                # No worker has been submitted. Release only our own reserved
+                # claim, retaining the original operation and release event.
+                release_error = None
+                if claim:
+                    try:
+                        c.release(claim['job_id'], self.runtime_id,
+                                  {'never_started': True,
+                                   'evidence': 'Manifest persistence failed before executor submission'})
+                    except (ValueError, OSError) as exc:
+                        release_error = str(exc)
                 return {'success': False, 'status': 'BLOCKED', 'error': 'JOB_JOURNAL_WRITE_FAILED',
-                        'detail': str(error), 'next_step': 'Restore write access to the output root before submitting.'}
+                        'detail': str(error), 'claim_release_error': release_error,
+                        'next_step': 'Restore write access to the output root before submitting.'}
             if operation_id:
                 self.operations[operation_id] = job_id
             try:

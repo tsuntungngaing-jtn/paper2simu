@@ -1,11 +1,13 @@
 """Regression for actual queue entry point, no native COMSOL needed."""
 import os
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 from server.runtime import Runtime
 from server.case_clock import CaseClock
+from server.coordination import Coordinator, initialize
 
 class RuntimeRecoveryGateTests(unittest.TestCase):
     def setUp(self):
@@ -43,4 +45,78 @@ class RuntimeRecoveryGateTests(unittest.TestCase):
         CaseClock(self.r.case_clock_path).start("case",14400,1800,9000,900,False)
         j=self.job();j["task_case_id"]=None
         self.assertEqual(self.r._queue_job(j,lambda:None)["error"],"CASE_CLOCK_ID_MISMATCH")
+    def coordinated(self):
+        root = self.root.resolve()
+        path = root / "coordination.sqlite"
+        initialize(path, "test-solver", roots=[root])
+        env = patch.dict(os.environ, {
+            "PAPER2SIMU_COORDINATION_DB": str(path),
+            "PAPER2SIMU_RESOURCE_ID": "test-solver",
+            "PAPER2SIMU_RECONCILIATION_TRUST": "",
+            "PAPER2SIMU_LEGACY_ISOLATED_MIGRATION": "0",
+            "PAPER2SIMU_REQUIRE_A04_GATE": "0",
+            "COMSOL_TOOL_ROLE": "operator",
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        return root, Coordinator(path, "test-solver")
+
+    def test_manifest_failure_releases_only_prelaunch_claim(self):
+        root, c = self.coordinated()
+        r = Runtime(output_root=root)
+        self.addCleanup(r.executor.shutdown)
+        with patch.object(r, "_persist", side_effect=OSError("injected disk failure")):
+            result = r._queue_job(self.job(), lambda: self.fail("native called"))
+        self.assertEqual(result["error"], "JOB_JOURNAL_WRITE_FAILED")
+        self.assertIsNone(result["claim_release_error"])
+        original = c.get(operation_id="new-op")
+        self.assertTrue(original["released"])
+        self.assertEqual(original["state"], "reserved")
+        self.assertTrue(original["proof"]["never_started"])
+        self.assertFalse(r.futures)
+        self.assertTrue(c.reserve("next", {}, "next-owner", "shared_call"))
+
+    def test_released_queued_history_recovers_without_rewriting_original(self):
+        root, c = self.coordinated()
+        j = self.job()
+        request = {"request": j["request"], "task_case_id": j["task_case_id"],
+                   "output_root": str(root), "native_job_id": j["job_id"]}
+        claim = c.reserve(j["operation_id"], request, "old-runtime", "shared_job")
+        j.update(runtime_id="old-runtime", coordination_job_id=claim["job_id"])
+        directory = root / "job-manifests"
+        directory.mkdir()
+        manifest = directory / "new.json"
+        manifest.write_text(json.dumps(j), encoding="utf-8")
+        original = manifest.read_bytes()
+        pending = Runtime(output_root=root)
+        self.addCleanup(pending.executor.shutdown)
+        self.assertEqual(pending.jobs["new"]["status"], "recovery_pending")
+        c.release(claim["job_id"], "old-runtime", {"never_started": True})
+        for _ in range(2):
+            restored = Runtime(output_root=root)
+            self.addCleanup(restored.executor.shutdown)
+            self.assertEqual(restored.jobs["new"]["status"], "cancelled")
+            self.assertEqual(restored.jobs["new"]["recovery_state"], "VERIFIED_NEVER_STARTED")
+            self.assertEqual(manifest.read_bytes(), original)
+        with patch.dict(os.environ, {"PAPER2SIMU_RECONCILIATION_TRUST": "strict-policy"}):
+            strict = Runtime(output_root=root)
+            self.addCleanup(strict.executor.shutdown)
+            self.assertEqual(strict.jobs["new"]["status"], "recovery_pending")
+
+    def test_misbound_prelaunch_release_does_not_clear_recovery(self):
+        root, c = self.coordinated()
+        j = self.job()
+        claim = c.reserve(j["operation_id"], {
+            "request": j["request"], "task_case_id": j["task_case_id"],
+            "output_root": str(root), "native_job_id": "different-job"},
+            "old-runtime", "shared_job")
+        c.release(claim["job_id"], "old-runtime", {"never_started": True})
+        j.update(runtime_id="old-runtime", coordination_job_id=claim["job_id"])
+        directory = root / "job-manifests"
+        directory.mkdir()
+        (directory / "new.json").write_text(json.dumps(j), encoding="utf-8")
+        r = Runtime(output_root=root)
+        self.addCleanup(r.executor.shutdown)
+        self.assertEqual(r.jobs["new"]["status"], "recovery_pending")
+
 if __name__=="__main__": unittest.main()
