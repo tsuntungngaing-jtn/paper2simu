@@ -6,6 +6,10 @@ import time
 from uuid import uuid4
 
 
+class ReturnedSolverError(RuntimeError):
+    """Explicit failure of the original solver call after its return was observed."""
+
+
 class OwnedComsolWorker:
     route = "comsol_java_mph"
 
@@ -128,6 +132,8 @@ class OwnedComsolWorker:
             raise RuntimeError("original solver call return not observed")
         self.call_return = response
         returned(response)  # retain a real call end even on a solver exception
+        if response.get("phase") == "call_return" and response.get("ok") is False:
+            raise ReturnedSolverError("native worker error: " + str(response.get("error", response)))
         return self._ok(response)
 
     def save_and_close(self, record):

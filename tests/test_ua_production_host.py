@@ -186,12 +186,14 @@ class ProductionComposition(TestCase):
         self.authority_checks.append(kind)
         if kind=="native_solve_terminal" and getattr(self,"deny_terminal",False):
             return False
-        if kind=="ua_original_native_result" and "save_failure" in payload["summary"]:
+        if kind=="ua_original_native_result" and (
+                {"save_failure","solve_failure"} & payload["summary"].keys()):
             summary=payload["summary"]
             owned=summary["owned_terminal"]
             terminal=payload["terminal"]
+            expected_exit=124 if "solve_failure" in summary else 1
             return (summary["saved"] is None and summary["observations"]=={}
-                    and summary["artifacts"]==[] and owned["exit_code"]==1
+                    and summary["artifacts"]==[] and owned["exit_code"]==expected_exit
                     and owned["active_processes"]==0
                     and terminal["owned_evidence_sha256"]==owned["evidence_sha256"]
                     and payload["phases"]["terminal"]["evidence_sha256"]==
@@ -266,7 +268,7 @@ class ProductionComposition(TestCase):
                             outputs=[{"text":json.dumps(self.decisions[thread])}] if done else [])
         return ControlledProvider()
 
-    def execute(self,*,launch=False,without_launchers=False,save_error=False):
+    def execute(self,*,launch=False,without_launchers=False,save_error=False,solve_error=False):
         outer=self
         class Job:
             pid=101;created_at=1
@@ -308,8 +310,12 @@ class ProductionComposition(TestCase):
                     raise EOFError("controlled deadline, no native end")
                 outer.now+=40*NS
                 returned(dict(phase="call_return",nonce="nonce",call_start_ns=start,
-                              call_end_ns=outer.now,at_ns=outer.now))
+                              call_end_ns=outer.now,at_ns=outer.now,ok=not solve_error))
+                if solve_error:
+                    from server.pc10_comsol_host import ReturnedSolverError
+                    raise ReturnedSolverError("controlled failed solver return")
             def save_and_close(self,record):
+                outer.assertFalse(solve_error,"failed solver must not proceed to save")
                 if save_error:
                     self.job.count=0
                     self.job.code=1
@@ -481,6 +487,30 @@ class ProductionComposition(TestCase):
         self.assertEqual(set(self.clock.attempt("op")[1]),{"reserve","start","end"})
         self.assertEqual(self.execute(launch=True,without_launchers=True)["status"],
                          "HOLD_ORIGINAL_NATIVE_OPERATION")
+        self.assertEqual(len(self.workers),1)
+
+    def test_authenticated_failed_solver_return_settles_without_save(self):
+        completed=self.execute(launch=True,solve_error=True)
+        self.assertEqual(completed["status"],"APPROVED_CASES_SETTLED_WITH_FAILURE")
+        row=self.c.get(operation_id="op")
+        self.assertTrue(row["released"])
+        self.assertEqual(row["proof"]["evidence"]["exit_code"],124)
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
+        summary=json.loads(self.summary.read_bytes())
+        self.assertEqual(summary["solve_failure"]["type"],"ReturnedSolverError")
+        self.assertEqual(summary["observations"],{})
+        self.assertEqual(summary["artifacts"],[])
+        record=ClosedLoopController(self.cases).state("case")["native_candidate_archive"]["op"]
+        self.assertEqual(record["run"]["status"],"FAIL")
+        self.assertEqual(record["comparison"]["numeric_comparison_status"],"BLOCKED")
+        from server.ua_case_cycle import inspect_original_case_cycle
+        history=inspect_original_case_cycle(self.project,runtime=self.runtime,
+            authority=self.authority,administrator_sid=self.admin,now_ns=lambda:self.now,
+            protect=lambda path,sid:Path(path))
+        self.assertEqual(history["cases"][0]["operations"][0]["status"],
+                         "ORIGINAL_SOLVE_FAILURE_READ_BACK")
+        self.assertEqual(self.execute(launch=True,without_launchers=True),completed)
+        self.assertEqual(self.c.get(operation_id="op"),row)
         self.assertEqual(len(self.workers),1)
 
     def test_save_failure_terminal_release_write_can_replay_without_new_launch(self):

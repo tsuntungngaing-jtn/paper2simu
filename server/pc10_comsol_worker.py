@@ -153,9 +153,9 @@ def serve(pipe, prepare_model=prepare, save_model=save_reopen):
     evidence = {}
     try:
         while True:
+            evidence = {}
             req = receive(pipe)
             action = req.get("action")
-            evidence = {}
             if action == "exit" and set(req) == {"action"}:
                 reply(pipe, action)
                 return
@@ -185,16 +185,17 @@ def serve(pipe, prepare_model=prepare, save_model=save_reopen):
                 finally:
                     evidence["call_end_ns"] = time.time_ns()
                     evidence["call_end_mono_ns"] = time.monotonic_ns()
-                reply(pipe, action, phase="call_return", **evidence)
+                    evidence["phase"] = "call_return"
+                reply(pipe, action, **evidence)
                 expected = "save"
             elif action == "save":
                 if set(req) != {"action"}:
                     raise ValueError("unexpected save arguments")
                 reply(pipe, action, **save_model(adapter))
                 expected = "exit"
-    except EOFError:
-        return
     except Exception as exc:
+        if isinstance(exc, EOFError) and evidence.get("phase") != "call_return":
+            return
         reply(pipe, action, False, error_type=type(exc).__name__,
               error=str(exc)[:8192], **evidence)
         raise

@@ -273,22 +273,25 @@ def _read_result(c,clock,trial,candidate_id,authority,sid,protect,*,finish_relea
     require(isinstance(data,dict),"original protected summary required")
     require(phases["terminal"]["evidence_sha256"]==sha,
             "terminal evidence does not bind protected summary")
-    failed="save_failure" in data
+    failure_keys={"save_failure","solve_failure"} & data.keys()
+    require(len(failure_keys)<=1,"conflicting original failure summaries")
+    failure=next(iter(failure_keys),None)
+    failed=failure is not None
     expected={"case_id","operation_id","native_run_id","model_sha256",
               "candidate_id","artifacts","saved","observations"}
-    require(set(data)==(expected|{"save_failure","owned_terminal","evidence"} if failed else expected)
+    require(set(data)==(expected|{failure,"owned_terminal","evidence"} if failed else expected)
             and (data["case_id"],data["operation_id"],data["native_run_id"],
                  data["model_sha256"],data["candidate_id"])==
                  (s["case_id"],oid,run,s["model_sha256"],candidate_id),
             "original protected summary scope differs")
     if failed:
-        evidence=data["save_failure"]
+        evidence=data[failure]
         require(isinstance(evidence,dict) and set(evidence)=={"type","message"}
                 and all(isinstance(evidence[k],str) for k in evidence)
                 and bool(evidence["type"]) and data["saved"] is None
                 and data["artifacts"]==[] and data["observations"]=={}
                 and isinstance(data["evidence"],list) and bool(data["evidence"]),
-                "save failure cannot contain comparable results")
+                "failed execution cannot contain comparable results")
     else:
         require(isinstance(data["saved"],dict) and data["saved"].get("reopened_nonempty") is True
                 and isinstance(data["artifacts"],list) and bool(data["artifacts"])
@@ -311,7 +314,7 @@ def _read_result(c,clock,trial,candidate_id,authority,sid,protect,*,finish_relea
         if failed:
             require(stop is None or (type(stop) is int and
                     phases["end"]["at_ns"]<=stop<=owned["exit_observed_ns"]),
-                    "save failure stop must follow the original solver return")
+                    "failure stop must follow the original solver return")
         else:
             require(owned["exit_code"]==0 and stop is None,
                     "original normal owned terminal proof required")
@@ -345,7 +348,9 @@ def _read_result(c,clock,trial,candidate_id,authority,sid,protect,*,finish_relea
         c.release(row["job_id"],row["owner"],{"native_stopped":True,"evidence":proof})
     # Per-operation clock evidence is stable even after subsequent case trials.
     result=dict(operation=s,operation_id=oid,native_run_id=run,resource_id=c.resource_id,
-                job_id=row["job_id"],status="SAVE_FAILED" if failed else "OBSERVATION_COMPLETE",
+                job_id=row["job_id"],status=(
+                    "SOLVE_FAILED" if failure=="solve_failure" else
+                    "SAVE_FAILED" if failed else "OBSERVATION_COMPLETE"),
                 artifacts=data["artifacts"],
                 saved=data["saved"],terminal=proof,case_clock={
                     "contract_sha256":contract["contract_sha256"],
@@ -461,11 +466,12 @@ def inspect_original_case_cycle(project,*,runtime,authority,administrator_sid,
                     observations.append(dict(operation_id=oid,status="NEVER_STARTED_RECONCILED"))
                 else:
                     result,reference,values=_read_result(c,clock,trial,candidate["candidate_id"],authority,state_sid,protect)
-                    failed=result["status"]=="SAVE_FAILED"
+                    readback={"SAVE_FAILED":"ORIGINAL_SAVE_FAILURE_READ_BACK",
+                              "SOLVE_FAILED":"ORIGINAL_SOLVE_FAILURE_READ_BACK"}.get(result["status"])
                     checks,numeric=compare_observations(case["spec"]["acceptance_spec"],values,
-                                                        "FAIL" if failed else "COMPLETED")
+                                                        "FAIL" if readback else "COMPLETED")
                     observations.append(dict(operation_id=oid,
-                        status="ORIGINAL_SAVE_FAILURE_READ_BACK" if failed else "ORIGINAL_RESULT_READ_BACK",
+                        status=readback or "ORIGINAL_RESULT_READ_BACK",
                         summary=reference,criteria=checks,numeric_comparison_status=numeric,
                         final_scientific_pass=False))
         results.append(dict(case_id=cid,clock=clock.status(),operations=observations))

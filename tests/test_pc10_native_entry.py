@@ -72,6 +72,8 @@ class WorkerBarrier(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             serve(pipe, prepare_model=lambda req: adapter)
         self.assertFalse(pipe.sent[-1]["ok"])
+        self.assertEqual(pipe.sent[-1]["phase"], "call_return")
+        self.assertEqual(pipe.sent[-1]["nonce"], nonce)
         self.assertGreaterEqual(pipe.sent[-1]["call_end_ns"], pipe.sent[-1]["call_start_ns"])
 
 

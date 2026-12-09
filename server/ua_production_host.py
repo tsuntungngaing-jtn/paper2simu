@@ -19,7 +19,7 @@ from .autonomous_a04_review import KINDS, authorize_scope
 from .historical_evidence import canonical as encoded
 from .native_execution_bridge import NativeExecutionBridge
 from .native_solve_accounting import NS
-from .pc10_comsol_host import OwnedComsolWorker
+from .pc10_comsol_host import OwnedComsolWorker, ReturnedSolverError
 from .pc10_comsol_worker import PREPARE
 from .pc10_host_primitives import canonical, protected, sha_file, source_digest, read_ref
 from .pc10_native_entry import RunAudit
@@ -397,7 +397,7 @@ def verify_retained_clock_observation(path,payload,trial,contract_sha256,state_s
                 and isinstance(obs.get("nonce"),str) and bool(obs["nonce"]),
                 "original native end observation differs")
     elif phase=="terminal":
-        owned=(obs.get("owned_terminal") if "save_failure" in obs
+        owned=(obs.get("owned_terminal") if "save_failure" in obs or "solve_failure" in obs
                else obs.get("saved",{}).get("owned_terminal"))
         require(obs.get("case_id")==scope["case_id"] and obs.get("operation_id")==scope["operation_id"]
                 and obs.get("native_run_id")==trial["native_run_id"]
@@ -421,7 +421,7 @@ class _OwnedWorkerAdapter:
         self.peer=peer; self.state_sid=state_sid; self.phase_review=phase_review
         self.worker=None; self.bridge=None; self.audit=None; self.outer=None
         self.refs=[]; self.observations={}; self.stop_requested=False
-        self.saved=None; self.terminal=None; self.save_failure=None
+        self.saved=None; self.terminal=None; self.failure={}
 
     def record(self,kind,payload):
         ref=self.audit.record(kind,payload)
@@ -497,9 +497,23 @@ class _OwnedWorkerAdapter:
                     "actual original call start/end differs")
             self.observations["end"]=obs
             returned()
-        self.worker.solve_once(arm=ready,started=start,returned=end,record=self.record)
+        try:
+            self.worker.solve_once(arm=ready,started=start,returned=end,record=self.record)
+        except ReturnedSolverError as error:
+            observation=self.observations.get("end",{})
+            require(observation.get("phase")=="call_return" and observation.get("ok") is False,
+                    "explicit original failed solver return required")
+            self._record_failure("solve_failure",error)
+
+    def _record_failure(self,kind,error):
+        failure=dict(type=type(error).__name__,message=str(error)[:8192])
+        self.record(kind,failure)
+        self.failure={kind:failure}
+        self.bridge._stop()
 
     def save_and_close(self):
+        if self.failure:
+            return
         self.recheck()
         p=self.op["preparation"]
         try:
@@ -512,9 +526,7 @@ class _OwnedWorkerAdapter:
         except (OSError, EOFError, RuntimeError, ValueError) as error:
             # The bridge still requires its authenticated call end and the
             # original owned-process terminal proof before settling the clock.
-            self.save_failure=dict(type=type(error).__name__,message=str(error)[:8192])
-            self.record("save_failure",self.save_failure)
-            self.bridge._stop()
+            self._record_failure("save_failure",error)
         else:
             self.saved=saved
 
@@ -555,27 +567,27 @@ class _OwnedWorkerAdapter:
             self.worker.controller.owned_stop(job_id,run)
 
     def verify_terminal(self,scope,row,run):
-        require(self.save_failure is not None
+        require(self.failure
                 or (not self.stop_requested and self.saved is not None),
-                "original normal return or observed save failure required")
+                "original normal return or observed execution failure required")
         until=time.monotonic()+10
         while self.worker.job.active() and time.monotonic()<until:
             time.sleep(.01)
         proof=self.worker.controller.verify_terminal(scope,row,run)
         require(type(proof["exit_code"]) is int and type(proof["active_processes"]) is int
                 and proof["active_processes"]==0
-                and (self.save_failure is not None or proof["exit_code"]==0),
+                and (self.failure or proof["exit_code"]==0),
                 "actual owned terminal proof required")
-        if self.save_failure is not None and proof["stop_requested_ns"] is not None:
+        if self.failure and proof["stop_requested_ns"] is not None:
             require(self.observations["end"]["call_end_ns"]<=proof["stop_requested_ns"]
-                    <=proof["exit_observed_ns"],"save failure stop must follow the original solver return")
+                    <=proof["exit_observed_ns"],"failure stop must follow the original solver return")
         self.record("owned_terminal",proof)
         summary=dict(case_id=scope["case_id"],operation_id=scope["operation_id"],native_run_id=run,
                      model_sha256=scope["model_sha256"],
                      candidate_id=validate_candidate(self.case["spec"],self.trial["assignments"])["candidate_id"],
                      artifacts=[],observations={})
-        if self.save_failure is not None:
-            summary.update(saved=None,save_failure=self.save_failure,owned_terminal=proof,evidence=self.refs)
+        if self.failure:
+            summary.update(saved=None,owned_terminal=proof,evidence=self.refs,**self.failure)
         else:
             prep=self.op["preparation"]
             for key in ("result_path","progress_path"):
