@@ -190,12 +190,11 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
         raise CoordinationError('CURRENT_RESOURCE_ORIGINAL_MISSING_OR_MISBOUND')
 
 
-def released_history_for_other_case(root, job, claim, next_case_id, original_bytes):
+def released_history_for_case(root, job, claim, next_case_id, original_bytes, *, bound_case):
     """Read-only projection of an already settled resource claim.
 
     This does not adjudicate scientific results, release a claim, clear a
-    same-case budget, or authorize a launch. Only an exact original shared
-    job in a distinct, identified case is eligible. Unknown and unlinked
+    same-case budget, or authorize a launch. Same-case continuation requires an existing original clock binding. Unknown and unlinked
     legacy history still needs the original evidence-based recovery path.
     """
     if (not job.get('historical') or job.get('status') != 'recovery_pending'
@@ -205,7 +204,7 @@ def released_history_for_other_case(root, job, claim, next_case_id, original_byt
         return False
     case = job.get('task_case_id')
     op = job.get('operation_id')
-    if (not isinstance(case, str) or not case.strip() or case == next_case_id
+    if (not isinstance(case, str) or not case.strip() or (case == next_case_id and not bound_case)
             or not isinstance(op, str) or not op.strip()):
         return False
     proof = claim.get('proof')
@@ -248,6 +247,7 @@ def unresolved_queue_jobs(runtime, pending, next_case_id):
     c = coordinator(runtime)
     if c is None:
         return pending, {}
+    bound_case = bool(next_case_id and c.case(next_case_id))
     with c.history_snapshot() as (roots, rows):
         receipts = history_receipts(runtime, c, roots)
         claims = {row['job_id']: row for row in rows}
@@ -262,7 +262,7 @@ def unresolved_queue_jobs(runtime, pending, next_case_id):
                 claim = claims.get(job.get('coordination_job_id'))
                 if claim and claim.get('released') is True and manifest.is_file():
                     original = manifest.read_bytes()
-                    if released_history_for_other_case(runtime.output_root, job, claim, next_case_id, original):
+                    if released_history_for_case(runtime.output_root, job, claim, next_case_id, original, bound_case=bound_case):
                         projected[manifest] = hashlib.sha256(original).hexdigest()
                         continue
             unresolved.append(jid)
@@ -313,6 +313,49 @@ def reserve(runtime, operation_id, request, kind, *, projected=None):
             if not budget['can_submit']:
                 raise CoordinationError('SUBMISSION_BUDGET_EXHAUSTED: '+','.join(budget['block_reasons']))
     return c.reserve(operation_id, request, runtime.runtime_id, kind, check_history=admission)
+
+
+def recover_reserved_dispatch(runtime):
+    """A reserved fenced worker cannot enter native code before launching commits."""
+    if runtime.tool_role != 'operator' or runtime.require_a04_gate:
+        return
+    c = coordinator(runtime)
+    if c is None:
+        return
+    from .queue_owner import owner_exited
+    for claim in c.inspect():
+        req = claim['request']
+        if (claim['released'] or claim['state'] != 'reserved' or claim['kind'] != 'shared_job'
+                or req.get('output_root') != str(runtime.output_root)
+                or not owner_exited(req.get('dispatch_owner_v1'))):
+            continue
+        jid = req.get('native_job_id')
+        if not isinstance(jid, str) or Path(jid).name != jid:
+            continue
+        path = runtime.output_root / 'job-manifests' / (jid + '.json')
+        try:
+            original = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            original = None
+        if original is not None and (not isinstance(original, dict)
+                or original.get('status') != 'queued' or original.get('job_id') != jid
+                or original.get('runtime_id') != claim['owner']
+                or original.get('coordination_job_id') != claim['job_id']
+                or original.get('operation_id') not in (claim['operation_id'], None)
+                or original.get('request') != req.get('request')
+                or original.get('task_case_id') != req.get('task_case_id')):
+            continue
+        try:
+            abort_dispatch(c, claim, claim['owner'], 'verified local submitter exit before launching')
+        except CoordinationError:
+            if not c.get(job_id=claim['job_id'])['released']:
+                raise
+
+
+def abort_dispatch(coordinator, claim, owner, evidence):
+    """Only called by the original submitter while worker entry is fenced."""
+    if claim is not None:
+        coordinator.release(claim['job_id'], owner, {'never_started': True, 'evidence': evidence})
 
 
 def invoke(runtime, function, *args, claim=None, **kwargs):

@@ -310,6 +310,10 @@ class Runtime:
             if self.journal_errors:
                 return {'success': False, 'status': 'BLOCKED', 'error': 'OPERATION_JOURNAL_UNCERTAIN',
                         'operation_id': operation_id, 'next_step': 'Reconcile the unreadable job manifests first.'}
+            try:
+                shared_guard.recover_reserved_dispatch(self)
+            except (ValueError, OSError) as error:
+                return shared_guard.blocked(error)
             budget = self.submission_budget()
             if not budget['can_submit']:
                 reasons = budget['block_reasons']
@@ -349,8 +353,18 @@ class Runtime:
                     if prior['kind'] != 'shared_job' or any(prior['request'].get(k) != request[k]
                         for k in ('request', 'task_case_id', 'output_root')):
                         return shared_guard.blocked('OPERATION_ID_CONFLICT')
-                    return {'success':True, 'job_id':prior['request']['native_job_id'],
-                            'status':prior['state'], 'existing_job':True, 'poll_tool':'comsol_job_status'}
+                    if prior['released'] and (prior.get('proof') or {}).get('never_started') is True:
+                        return {'success': False, 'status': 'failed', 'existing_job': True,
+                                'job_id': prior['request']['native_job_id'], 'operation_id': operation_id,
+                                'error': 'ORIGINAL_JOB_NEVER_STARTED'}
+                    return {'success': False, 'job_id': prior['request']['native_job_id'],
+                            'status': 'recovery_pending', 'existing_job': True, 'operation_id': operation_id,
+                            'coordination_state': prior['state'], 'error': 'ORIGINAL_MANIFEST_UNAVAILABLE'}
+                if c:
+                    from .queue_owner import local_owner
+                    owner = local_owner()
+                    if owner:
+                        request['dispatch_owner_v1'] = owner
                 claim = shared_guard.reserve(self, operation_id or 'job-'+job_id, request, 'shared_job', projected=projected)
                 if claim and claim.get('existing'):
                     return {'success': True, 'job_id': claim['job_id'], 'status': claim['state'],
@@ -365,12 +379,24 @@ class Runtime:
                 self._persist(job_id)
             except (OSError, ValueError) as error:
                 del self.jobs[job_id]
+                try:
+                    shared_guard.abort_dispatch(c, claim, self.runtime_id, 'manifest publication failed before submit')
+                except (OSError, ValueError) as compensation_error:
+                    return dict(shared_guard.blocked('JOB_JOURNAL_WRITE_FAILED'), job_id=job_id,
+                                detail=str(error), release_unconfirmed=str(compensation_error))
                 return {'success': False, 'status': 'BLOCKED', 'error': 'JOB_JOURNAL_WRITE_FAILED',
                         'detail': str(error), 'next_step': 'Restore write access to the output root before submitting.'}
             if operation_id:
                 self.operations[operation_id] = job_id
+            dispatch_accepted = False
             try:
                 def coordinated_run():
+                    # submit() may enqueue a callable before raising. Serialize its
+                    # entry with the submitting thread's accept/reject decision.
+                    with self.lock:
+                        if not dispatch_accepted:
+                            return
+
                     def execute():
                         gate = shared_guard.case_admission(self, job.get('task_case_id'))
                         if not gate['allowed']:
@@ -384,13 +410,19 @@ class Runtime:
                         with self.lock:
                             self.jobs[job_id].update(status='recovery_pending', coordination_error=result)
                 future = self.executor.submit(coordinated_run)
-            except RuntimeError as error:
+                dispatch_accepted = True
+            except (RuntimeError, OSError) as error:
                 job.update(status='failed', error={'type': type(error).__name__, 'message': str(error)},
                            completed_at=time.time())
                 try:
                     self._persist(job_id)
                 except (OSError, ValueError) as persist_error:
                     job['persistence_error'] = str(persist_error)
+                try:
+                    shared_guard.abort_dispatch(c, claim, self.runtime_id, 'dispatch refused before worker entry')
+                except (OSError, ValueError) as compensation_error:
+                    return dict(shared_guard.blocked('JOB_SCHEDULING_FAILED'), job_id=job_id,
+                                release_unconfirmed=str(compensation_error))
                 return {'success': False, 'status': 'failed', 'error': 'JOB_SCHEDULING_FAILED', 'job_id': job_id}
             self.futures[job_id] = future
             if job.get('kind') == 'study':

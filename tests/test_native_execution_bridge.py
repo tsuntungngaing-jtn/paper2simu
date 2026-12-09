@@ -166,7 +166,7 @@ class NativeBridgeTests(unittest.TestCase):
         def lose_release(*args):
             if committed:
                 release(*args)
-            raise sqlite3.OperationalError("lost release transaction response")
+            raise shared_guard.CoordinationError("coordination ledger is unavailable or invalid") from sqlite3.OperationalError("lost release response")
         with patch.object(self.bridge.c, "release", side_effect=lose_release):
             result = self.bridge.finalize()
         self.assertFalse(result["resource_retained"])
