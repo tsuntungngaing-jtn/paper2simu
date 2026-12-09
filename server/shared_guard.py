@@ -188,6 +188,78 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
         raise CoordinationError('CURRENT_RESOURCE_ORIGINAL_MISSING_OR_MISBOUND')
 
 
+def released_history_for_other_case(root, job, claim, next_case_id):
+    """Read-only projection of an already settled resource claim.
+
+    This does not adjudicate scientific results, release a claim, clear a
+    same-case budget, or authorize a launch. Only an exact original shared
+    job in a distinct, identified case is eligible. Unknown and unlinked
+    legacy history still needs the original evidence-based recovery path.
+    """
+    if (not job.get('historical') or job.get('status') != 'recovery_pending'
+            or not isinstance(next_case_id, str) or not next_case_id.strip()
+            or not claim or claim.get('kind') != 'shared_job'
+            or claim.get('released') is not True):
+        return False
+    case = job.get('task_case_id')
+    op = job.get('operation_id')
+    if (not isinstance(case, str) or not case.strip() or case == next_case_id
+            or not isinstance(op, str) or not op.strip()):
+        return False
+    proof = claim.get('proof')
+    if not isinstance(proof, dict):
+        return False
+    evidence = proof.get('evidence')
+    terminal = (claim.get('state') in {'running', 'stopping'}
+                and proof.get('native_stopped') is True and 'never_started' not in proof
+                and ((isinstance(evidence, str) and bool(evidence.strip()))
+                     or (isinstance(evidence, dict) and bool(evidence))))
+    never_started = (claim.get('state') == 'reserved'
+                     and proof.get('never_started') is True and 'native_stopped' not in proof)
+    if not (terminal or never_started):
+        return False
+    jid = job['job_id']
+    if Path(jid).name != jid:
+        return False
+    original = json.loads((root / 'job-manifests' / (jid + '.json')).read_bytes())
+    fields = ('job_id', 'operation_id', 'runtime_id', 'coordination_job_id',
+              'task_case_id', 'request')
+    if (not isinstance(original, dict) or any(original.get(k) != job.get(k) for k in fields)
+            or original.get('status') != job.get('previous_status', 'recovery_pending')):
+        return False
+    if never_started and original.get('status') != 'queued':
+        # A legacy record claiming it ran contradicts never-started proof.
+        return False
+    req = claim['request']
+    return (claim['job_id'] == original['coordination_job_id']
+            and claim['owner'] == original['runtime_id']
+            and claim['operation_id'] == op
+            and req.get('native_job_id') == jid
+            and Path(req.get('output_root', '')) == root
+            and req.get('task_case_id') == case
+            and isinstance(original.get('request'), dict)
+            and req.get('request') == original['request'])
+
+
+def unresolved_queue_jobs(runtime, pending, next_case_id):
+    """Classify restored local jobs; the following reservation still checks all enrolled roots."""
+    c = coordinator(runtime)
+    if c is None:
+        return pending
+    with c.history_snapshot() as (roots, rows):
+        receipts = history_receipts(runtime, c, roots)
+        claims = {row['job_id']: row for row in rows}
+        unresolved = []
+        for jid in pending:
+            job = runtime.jobs[jid]
+            manifest = runtime.output_root / 'job-manifests' / (jid + '.json')
+            if job.get('historical') and (manifest in receipts or released_history_for_other_case(
+                    runtime.output_root, job, claims.get(job.get('coordination_job_id')), next_case_id)):
+                continue
+            unresolved.append(jid)
+        return unresolved
+
+
 def history_receipts(runtime, c, roots):
     if not runtime.reconciliation_trust:
         return {}
