@@ -4,6 +4,44 @@ import pytest
 from test_dt020_unattended_history import local_history, release_original, start_runtime
 
 
+def test_dead_reserved_submitter_does_not_stall_second_enrolled_root(local_history):
+    import json
+    import subprocess
+    import sys
+
+    root, coordinator, old, _, _ = local_history
+    release_original(coordinator, old, "terminal")
+    peer = root.parent / "peer"
+    peer.mkdir()
+    coordinator.register_root(peer)
+    script = """
+import json, sys
+from concurrent.futures import Future
+from unittest.mock import patch
+from server.runtime import Runtime
+runtime = Runtime(output_root=sys.argv[1])
+with patch.object(runtime.executor, 'submit', return_value=Future()):
+    print(json.dumps(runtime.submit_study('std1','m',operation_id='child-op',task_case_id='child-case')))
+"""
+    child = subprocess.run([sys.executable, "-c", script, str(root)],
+                           check=True, capture_output=True, text=True, timeout=30)
+    first = json.loads(child.stdout)
+    assert first["success"], first
+    original = root / "job-manifests" / (first["job_id"] + ".json")
+    raw = original.read_bytes()
+    assert not coordinator.get(operation_id="child-op")["released"]
+    calls = []
+    runtime = start_runtime(peer, calls)
+    try:
+        result = runtime.submit_study("std1","m",operation_id="peer-op",task_case_id="peer-case")
+        assert result["success"], result
+    finally:
+        runtime.executor.shutdown()
+    assert calls == ["std1"]
+    assert coordinator.get(operation_id="child-op")["proof"]["never_started"] is True
+    assert original.read_bytes() == raw
+
+
 @pytest.mark.parametrize("fault", ["write", "replace", "shutdown", "enqueue_then_raise"])
 def test_dispatch_refusal_releases_only_unstarted_claim(local_history, monkeypatch, fault):
     root, c, old_claim, path, _ = local_history

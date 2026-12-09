@@ -26,6 +26,28 @@ for table in ("contract","events"):
 def encoded(value):
     return json.dumps(value,sort_keys=True,separators=(",",":"),allow_nan=False)
 
+def observed_duration(observation):
+    """Only same-call samples from the original Worker share a monotonic epoch."""
+    first = observation.get("call_start_mono_ns")
+    last = observation.get("call_end_mono_ns")
+    if type(first) is not int or type(last) is not int or not 0 <= first <= last:
+        raise ValueError("original Worker monotonic call interval required")
+    return last - first
+
+
+def interval_start(start, end):
+    """Returned Workers measure entry after the pre-call acknowledgement."""
+    if end is not None and "elapsed_mono_ns" in end and (
+            "call_start_ns" not in end or type(end["elapsed_mono_ns"]) is not int or end["elapsed_mono_ns"] < 0):
+        raise ValueError("invalid measured Worker duration")
+    if end is None or "call_start_ns" not in end:
+        return start["at_ns"]
+    actual = end["call_start_ns"]
+    if type(actual) is not int or not start["at_ns"] <= actual <= end["at_ns"]:
+        raise ValueError("native call interval outside observed boundaries")
+    return actual
+
+
 class PersistentNativeClock:
     def __init__(self,path,authority,now_ns=time.time_ns,*,read_only=False):
         self.path=Path(path)
@@ -92,6 +114,8 @@ class PersistentNativeClock:
                      else {"end"} if set(prior)=={"reserve","start"}
                      else {"terminal"} if set(prior)=={"reserve","start","end"} else set())
             if phase not in allowed: raise ValueError("invalid persisted native phase")
+            if phase == "end":
+                interval_start(prior["start"], payload)
             prior[phase]=payload
         return contract,attempts
 
@@ -105,9 +129,12 @@ class PersistentNativeClock:
             if "start" in phases:
                 start=phases["start"]; end=phases.get("end")
                 intervals.append(dict(case_id=contract["case_id"],operation_id=op,
-                    native_run_id=reserve["native_run_id"],interval_id="1",start_ns=start["at_ns"],
-                    end_ns=end["at_ns"] if end else None,start_evidence_sha256=start["evidence_sha256"],
+                    native_run_id=reserve["native_run_id"],interval_id="1",start_ns=interval_start(start,end),
+                    end_ns=end["at_ns"] if end else None,start_evidence_sha256=(
+                        end["evidence_sha256"] if end and "call_start_ns" in end else start["evidence_sha256"]),
                     end_evidence_sha256=end["evidence_sha256"] if end else None))
+                if end and "elapsed_mono_ns" in end:
+                    intervals[-1]["elapsed_mono_ns"] = end["elapsed_mono_ns"]
         p=project(case_id=contract["case_id"],budget_seconds=contract["budget_seconds"],
                   intervals=intervals,inventory_complete=True)
         # A known reserve without a start is an unresolved submission, not idle.
@@ -143,7 +170,10 @@ class PersistentNativeClock:
         op=event.get("operation_id")
         common={"operation_id","native_run_id","at_ns","evidence_sha256"}
         required=common|({"provider","claim_id","owner","resource_id","case_id","grant_sha256"} if phase=="reserve" else set())
-        if (set(event)!=required or not all(isinstance(event[k],str) and event[k].strip() for k in required-{"at_ns"})
+        fields = set(event)
+        if phase == "end":
+            fields.difference_update(("call_start_ns","elapsed_mono_ns"))
+        if (fields!=required or not all(isinstance(event[k],str) and event[k].strip() for k in required-{"at_ns"})
                 or not digest(event["evidence_sha256"]) or type(event["at_ns"]) is not int
                 or not 0<=event["at_ns"]<=self.now_ns()):
             raise ValueError("exact authenticated native event required")
@@ -169,6 +199,8 @@ class PersistentNativeClock:
                 raise ValueError("original phase/run identity mismatch")
             if event["at_ns"]<max(e["at_ns"] for e in old.values()):
                 raise ValueError("native phase clock regressed")
+            if phase == "end":
+                interval_start(old["start"], event)
         require_verified(self.authority,"native_clock_event",{"contract_sha256":c["contract_sha256"],"phase":phase,"event":event})
         db.execute("INSERT INTO events(operation_id,phase,payload,sha256) VALUES (?,?,?,?)",
                    (op,phase,encoded(event),content_digest(event)))

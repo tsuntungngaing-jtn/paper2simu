@@ -118,7 +118,7 @@ class Runtime:
     def _restore_jobs(self):
         for path in (self.output_root / 'job-manifests').glob('*.json'):
             try:
-                job = json.loads(path.read_text(encoding='utf-8'))
+                job = shared_guard.read_history_record(path.read_bytes())
                 if job['job_id'] != path.stem:
                     raise ValueError('Job identity mismatch')
                 operation_id = job.get('operation_id')
