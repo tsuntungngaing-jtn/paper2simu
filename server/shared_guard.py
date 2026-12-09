@@ -234,6 +234,9 @@ def released_history_for_other_case(root, job, claim, next_case_id):
     if (not isinstance(original, dict) or any(original.get(k) != job.get(k) for k in fields)
             or original.get('status') != job.get('previous_status', 'recovery_pending')):
         return False
+    if never_started and original.get('status') != 'queued':
+        # A legacy record claiming it ran contradicts never-started proof.
+        return False
     req = claim['request']
     return (claim['job_id'] == original['coordination_job_id']
             and claim['owner'] == original['runtime_id']
