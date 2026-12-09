@@ -1,5 +1,6 @@
 """Controlled fixtures: no vendor process or actual OS authorization claimed."""
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -154,6 +155,31 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],90*NS)
         self.assertEqual(self.clock.status()["remaining_settled_ns"],150*NS)
         self.assertTrue(all(row["released"] for row in self.c.inspect()))
+    def check_lost_release(self, committed):
+        scope = self.scope()
+        self.bridge.reserve(scope, native_run_id="run1", capability_receipt=self.capability(scope))
+        self.bridge.begin_preparation()
+        self.bridge.before_native_solve()
+        self.now += NS
+        self.bridge.native_solve_ended()
+        release = self.bridge.c.release
+        def lose_release(*args):
+            if committed:
+                release(*args)
+            raise sqlite3.OperationalError("lost release transaction response")
+        with patch.object(self.bridge.c, "release", side_effect=lose_release):
+            result = self.bridge.finalize()
+        self.assertFalse(result["resource_retained"])
+        self.assertEqual(result["existing"], committed)
+        self.assertEqual(result["verified_elapsed_ns"], NS)
+        self.assertTrue(self.c.get(operation_id=scope["operation_id"])["released"])
+
+    def test_release_rolls_back_after_durable_terminal(self):
+        self.check_lost_release(False)
+
+    def test_release_committed_before_lost_response(self):
+        self.check_lost_release(True)
+
     def test_running_child_prevents_terminal_release(self):
         scope = self.scope()
         self.bridge.reserve(scope, native_run_id="run1", capability_receipt=self.capability(scope))

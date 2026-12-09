@@ -6,6 +6,7 @@ unverified solver launcher is installed here. Both solver families use the
 canonical Coordinator and persistent Native Clock. A lost event/host retains
 the original claim; no speculative release or replacement submission.
 """
+import sqlite3
 from threading import Lock, Timer
 import time
 from pathlib import Path
@@ -205,7 +206,17 @@ class NativeExecutionBridge:
         event=self.observe_phase("terminal",self._scope,self._run)
         if event["evidence_sha256"]!=proof["evidence_sha256"]: raise ValueError("terminal evidence mismatch")
         result=self.clock.append("terminal",event)
-        self.c.release(self._row["job_id"],self._row["owner"],{"native_stopped":True,"evidence":proof})
+        try:
+            self.c.release(self._row["job_id"], self._row["owner"],
+                           {"native_stopped": True, "evidence": proof})
+        except sqlite3.OperationalError:
+            # The transaction may have committed before its response was lost.
+            # Reconcile the original claim once, using fresh termination evidence.
+            proof = self.verify_terminal(self._scope, self._row, self._run)
+            result = reconcile_terminal(
+                runtime=self.runtime, clock=self.clock, authority=self.authority,
+                operation_id=self._scope["operation_id"], end_event=attempt["end"],
+                terminal_event=event, proof=proof)
         return dict(result,resource_retained=False,scientific_status="NOT_RUN",
                     stop_requested=self._stop_attempted)
 
