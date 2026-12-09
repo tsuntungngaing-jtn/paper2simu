@@ -38,7 +38,7 @@ def test_dispatch_refusal_releases_only_unstarted_claim(local_history, monkeypat
         again.executor.shutdown()
     assert calls == ["std1"]
 
-@pytest.mark.parametrize("point", ["before_manifest", "before_submit", "inside_native"])
+@pytest.mark.parametrize("point", ["before_manifest", "before_submit", "after_enqueue", "inside_native"])
 def test_owner_process_exit(local_history, point):
     import subprocess
     import sys
@@ -55,6 +55,12 @@ def crash(*args, **kwargs): os._exit(73)
 point=sys.argv[2]
 if point=='before_manifest': rt._persist=crash
 elif point=='before_submit': rt.executor.submit=crash
+elif point=='after_enqueue':
+    submit=rt.executor.submit
+    def enqueue_then_die(fn):
+        submit(fn)
+        crash()
+    rt.executor.submit=enqueue_then_die
 else: rt.manager.get_model(None).solve=crash
 rt.submit_study('std1','m',operation_id='interrupted',task_case_id='new-case')
 rt.executor.shutdown()
@@ -121,3 +127,23 @@ def test_callback_write_loss_does_not_relaunch_completed_job(local_history, monk
     finally:
         again.executor.shutdown()
     assert calls==["std1"]
+
+@pytest.mark.parametrize("owner_state", ["live", "legacy", "foreign"])
+def test_manifest_absence_is_not_exit_evidence(local_history,owner_state):
+    from server.queue_owner import local_owner
+    from server.shared_guard import recover_reserved_dispatch
+    root,c,old,_,_=local_history
+    release_original(c,old,"terminal")
+    request={"native_job_id":"absent","output_root":str(root)}
+    if owner_state!="legacy":
+        request["dispatch_owner_v1"]=local_owner()
+        assert request["dispatch_owner_v1"]
+        if owner_state=="foreign":
+            request["dispatch_owner_v1"]["host"]="other-machine"
+    row=c.reserve("absent",request,"original-runtime","shared_job")
+    rt=start_runtime(root,[])
+    try:
+        recover_reserved_dispatch(rt)
+        assert not c.get(job_id=row["job_id"])["released"]
+    finally:
+        rt.executor.shutdown()

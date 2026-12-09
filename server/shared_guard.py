@@ -333,15 +333,16 @@ def recover_reserved_dispatch(runtime):
         if not isinstance(jid, str) or Path(jid).name != jid:
             continue
         path = runtime.output_root / 'job-manifests' / (jid + '.json')
+        absent = object()
         try:
             original = json.loads(path.read_bytes())
         except FileNotFoundError:
-            original = None
-        if original is not None and (not isinstance(original, dict)
+            original = absent
+        if original is not absent and (not isinstance(original, dict)
                 or original.get('status') != 'queued' or original.get('job_id') != jid
                 or original.get('runtime_id') != claim['owner']
                 or original.get('coordination_job_id') != claim['job_id']
-                or original.get('operation_id') not in (claim['operation_id'], None)
+                or (original.get('operation_id') or 'job-' + jid) != claim['operation_id']
                 or original.get('request') != req.get('request')
                 or original.get('task_case_id') != req.get('task_case_id')):
             continue
