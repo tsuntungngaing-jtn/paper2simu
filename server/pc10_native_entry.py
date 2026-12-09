@@ -65,8 +65,8 @@ def open_domain(policy, *, read_only=False):
     def check(roots, rows, operation_id):
         require(set(roots) == set(policy.roots), "resource membership changed")
         from .current_resource_admission import current_records
-        current = current_records(policy, roots, operation_id)
         receipts = shared_guard.history_receipts(runtime, c, roots)
+        current = current_records(policy, roots, operation_id, signed_receipts=receipts)
         legacy = shared_guard.legacy_receipts(runtime, c, roots)
         shared_guard.check_history(roots, rows, operation_id, receipts, legacy,
                                    current_records=None if current is None else current["records"])

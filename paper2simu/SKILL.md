@@ -285,3 +285,31 @@ Use [the concrete registration recovery path](../docs/pc10-first-enrollment-reco
 
 ## R06–R10 deployment and enrollment lifecycle
 Read [actual registration lifecycle](../docs/pc10-registration-lifecycle-v066.md). Use the actual dedicated elevated interpreter's prepare-registration once, optionally writing a new private draft with --output-draft. Refresh the observable deployment triple together, preserve original draft and all scientific/authority fields, and handle all reported blockers rather than repeating first-error calls. Consume original protected enrollment and clock evidence; no guessed FIRST/RESTORE, no null history to zero. Use only actual applicable protected window authority; do not transfer old MCP tokens or extend a registered policy automatically. Use progress for separate original-case submission, native terminal, comparable result and strict numeric counts, never CI or numeric fit as independent scientific PASS. SRE companion methods at e445e919 are advisory. No new agent, approval layer or replacement ledger.
+
+
+## Unattended recovery precedence (DT-020)
+
+In AI_ONLY/UNATTENDED mode, ordinary deterministic recovery of an already
+authorized task requires no new human confirmation or administrator
+signature. Keep immutable history and distinguish scientific result validity,
+native lifecycle, resource ownership, and cumulative budget. Do not turn a
+historical failed result or stale recovery_pending label into a new universal
+approval requirement. Reuse original authenticated Coordinator release,
+original Clock and retained owned process evidence. For ordinary Runtime
+work, the exact settled shared claim of a distinct identified case may pass
+the redundant pending-history check; same/unknown case, active or unlinked
+claim remains held. The strict case cycle can finish a lost final release
+only from a complete authenticated normal terminal Clock and protected
+original summary and owned-process proof, with the existing independent
+verifier. It does not create an end timestamp, new native operation,
+scientific PASS or privilege. The /3 standing baseline policy remains
+limited to positively evidenced local-only other-case legacy history.
+
+If evidence is insufficient, isolate the actual implicated task/resource
+and gather original evidence automatically under the existing scope.
+Do not reset clocks or replace Coordinator, clear manifests, fabricate
+observations, or create signing agents. Only request a real administrator
+decision when new authorization or a genuine unresolved exception requires
+one. Retain optional independently signed exception handling. Scientific
+review remains independent AI review, not routine human resource clearance.
+No field completion is inferred from controlled tests or documentation.

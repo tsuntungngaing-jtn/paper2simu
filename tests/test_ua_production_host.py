@@ -390,6 +390,41 @@ class ProductionComposition(TestCase):
         self.assertEqual(len(self.workers),1)
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
 
+    def test_terminal_commit_survives_lost_release_without_new_review_or_solve(self):
+        # Inject failure at the real final Coordinator write, not at a mock
+        # case-cycle result. The authenticated native clock already committed.
+        with patch.object(Coordinator,"release",side_effect=OSError("controlled lost release")):
+            with self.assertRaisesRegex(OSError,"controlled lost release"):
+                self.execute(launch=True)
+        row=self.c.get(operation_id="op")
+        self.assertFalse(row["released"])
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
+        self.assertEqual(self.clock.status()["pending_operations"],[])
+        summary=Path(self.project["cases"][0]["trials"][0]["summary_path"])
+        original=summary.read_bytes()
+        summary.write_bytes(original+b" ")
+        with self.assertRaisesRegex(PermissionError,"terminal evidence does not bind protected summary"):
+            self.execute(launch=True,without_launchers=True)
+        self.assertFalse(self.c.get(operation_id="op")["released"])
+        summary.write_bytes(original)
+        # Use a fresh Runtime, retaining the exact original domain and clock.
+        self.runtime.executor.shutdown()
+        self.runtime=Runtime(output_root=self.out)
+        self.addCleanup(self.runtime.executor.shutdown)
+        recovered=self.execute(launch=True,without_launchers=True)
+        self.assertEqual(recovered["status"],"APPROVED_CASES_COMPLETED")
+        after=self.c.get(operation_id="op")
+        self.assertEqual(after["job_id"],row["job_id"])
+        self.assertTrue(after["released"])
+        self.assertEqual(summary.read_bytes(),original)
+        self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
+        self.assertEqual(self.clock.status()["remaining_settled_ns"],14360*NS)
+        self.assertEqual(self.started_calls,["A05","A07"])
+        self.assertEqual(self.gateway_opened,["A05","A07"])
+        self.assertEqual(len(self.workers),1)
+        self.assertEqual(self.execute(launch=True,without_launchers=True),recovered)
+        self.assertNotIn("native_solve_terminal_reconciliation",self.authority_checks)
+
     def test_retained_clock_observer_chronology_rejected_on_resume(self):
         result=self.execute(launch=True)
         paths=list(self.clock_audit.glob("clock-*.json"))

@@ -42,7 +42,8 @@ class CurrentScope(TestCase):
         self.policy=SimpleNamespace(sid="test",receipt={"current_admission":self.scope},data={
             "execution_profile":"BASELINE_SINGLE_WRITER","strict_required":False,"review_requirement":"ADVISORY",
             "human_hold":False,"independent_veto":False,"host":"test","resource_id":"r","roots":[str(self.out)],
-            "fixtures":[],"production":{"operation_id":"new-op"},"clock_contract":{"case_id":"P044"}})
+            "fixtures":[],"production":{"operation_id":"new-op"},"clock_contract":{"case_id":"P044"},
+            "counted_job_ids":["old"],"historical_submission_count":1})
         self.live={"boot":datetime.fromtimestamp(1000,timezone.utc).isoformat(),
                    "processes":[{"ProcessId":999999,"Name":"System"}],
                    "services":[{"Name":"Legacy","State":"Stopped","StartMode":"Disabled"}],"tasks":[]}
@@ -145,3 +146,104 @@ class CurrentScope(TestCase):
         self.scope["records"][0]["origin"]=self.ref(self.origin)
         with self.assertRaises(PermissionError):
             self.verify()
+
+
+    def _enable_standing(self):
+        # Simulate an existing administrator-protected origin inventory.
+        # Neither the ledger nor the original manifest is rewritten.
+        directory = self.root / "original-provenance"
+        directory.mkdir()
+        self.original["status"] = "running"
+        self.original.pop("completed_at")
+        self.path.write_text(json.dumps(self.original))
+        self.scope.update(schema="current-resource-admission/3",
+                          origin_directory=str(directory), records=[])
+        association = directory / "old.json"
+        association.write_text(json.dumps({"manifest": self.ref(self.path),
+                                           "origin": self.ref(self.origin)}))
+        return association
+
+    def test_standing_reboot_admission_reopens_original_ledger_without_signatures(self):
+        self._enable_standing()
+        raw = self.path.read_bytes()
+        # An interrupted historical job is not safe simply because a new
+        # process exists. Its latest execution must precede the actual boot.
+        self.live["boot"] = datetime.fromtimestamp(99, timezone.utc).isoformat()
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.live["boot"] = datetime.fromtimestamp(1000, timezone.utc).isoformat()
+        # Reopen the same Coordinator after the simulated reboot. Admission
+        # consumes protected provenance and live observation, not a signature.
+        c = Coordinator(self.coordinator.path, "r")
+        records = self.verify()
+        self.assertEqual(records[self.path]["native_result"], "LOST_UNVERIFIED")
+        self.assertEqual(records[self.path]["historical_budget"], "UNCHANGED")
+        self.assertEqual(records[self.path]["scientific_status"], "UNVERIFIED")
+        row = c.reserve("new-op", {}, "writer", "native_fixture",
+                        check_history=lambda roots, rows: check_history(
+                            roots, rows, "new-op", current_records=self.verify()))
+        self.assertFalse(row["existing"])
+        self.assertEqual(self.path.read_bytes(), raw)
+        with self.assertRaisesRegex(CoordinationError, "already claimed"):
+            c.reserve("other", {}, "writer", "native_fixture")
+        self.assertTrue(c.get(job_id=row["job_id"])["operation_id"] == "new-op")
+
+    def test_standing_missing_origin_and_remote_stay_blocked(self):
+        association = self._enable_standing()
+        original = json.loads(association.read_bytes())
+        association.unlink()
+        with self.assertRaisesRegex(CoordinationError, "HISTORY_UNRESOLVED"):
+            check_history([self.out], [], "new-op", current_records=self.verify())
+        origin = json.loads(self.origin.read_bytes())
+        for site in ("REMOTE_UNKNOWN", "MIXED"):
+            origin["execution_site"] = site
+            self.origin.write_text(json.dumps(origin))
+            association.write_text(json.dumps({**original, "origin": self.ref(self.origin)}))
+            with self.assertRaises(PermissionError):
+                self.verify()
+
+    def test_standing_conflicting_original_and_active_claim_stay_blocked(self):
+        self._enable_standing()
+        verified = self.verify()
+        self.path.write_text(json.dumps({**self.original, "events": [{"time": 1001}]}))
+        with self.assertRaises(PermissionError):
+            self.verify()
+        with self.assertRaises(CoordinationError):
+            check_history([self.out], [], "new-op", current_records=verified)
+        self.path.write_text(json.dumps(self.original))
+        claim = self.coordinator.reserve("existing-op", {}, "writer", "native_solve")
+        with self.assertRaisesRegex(CoordinationError, "already claimed"):
+            self.coordinator.reserve("new-op", {}, "writer", "native_fixture",
+                check_history=lambda roots, rows: check_history(
+                    roots, rows, "new-op", current_records=self.verify()))
+        self.assertFalse(self.coordinator.get(job_id=claim["job_id"])["released"])
+
+    def test_standing_does_not_reinterpret_legacy_or_same_case(self):
+        association = self._enable_standing()
+        origin = json.loads(self.origin.read_bytes())
+        origin["case_id"] = "P044"
+        self.origin.write_text(json.dumps(origin))
+        original = json.loads(association.read_bytes())
+        association.write_text(json.dumps({**original, "origin": self.ref(self.origin)}))
+        with self.assertRaises(PermissionError):
+            self.verify()
+        origin["case_id"] = "oldcase"
+        self.origin.write_text(json.dumps(origin))
+        self.scope["records"] = [{**original, "origin": self.ref(self.origin)}]
+        self.scope["schema"] = "current-resource-admission/1"
+        del self.scope["origin_directory"]
+        with self.assertRaises(PermissionError):
+            self.verify()
+
+
+    def test_standing_cannot_erase_historical_submission_or_enter_strict_route(self):
+        self._enable_standing()
+        self.policy.data["counted_job_ids"] = []
+        with self.assertRaisesRegex(PermissionError, "cumulative budget"):
+            self.verify()
+        self.policy.data["counted_job_ids"] = ["old"]
+        with self.assertRaisesRegex(PermissionError, "protected baseline"):
+            observe_exclusive_scope(self.scope, resource_id="r", host="test",
+                roots=[str(self.out)], operation_ids=["new-op"], operation_id="new-op",
+                sid="test", idle=True, observer=lambda:self.live)
+        self.assertEqual(self.verify()[self.path]["historical_budget"], "UNCHANGED")
