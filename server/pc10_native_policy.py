@@ -184,6 +184,16 @@ class LocalPolicy:
                 path = self.audit / ("clock-" + content_digest(payload) + ".json")
                 try:
                     row = json.loads(protected(path, self.sid).read_bytes())
+                    event = payload["event"]
+                    observation = row.get("observation")
+                    if "call_start_ns" in event and not (
+                            payload["phase"] == "end" and isinstance(observation, dict)
+                            and observation.get("phase") == "call_return"
+                            and type(event["call_start_ns"]) is int
+                            and type(observation.get("call_start_ns")) is int
+                            and event["call_start_ns"] == observation["call_start_ns"]
+                            and event["at_ns"] == observation.get("call_end_ns")):
+                        return False
                     return (row.get("kind") == kind and row.get("payload") == payload
                             and row.get("host", {}).get("sid") == self.sid
                             and content_digest(row.get("observation")) == payload["event"]["evidence_sha256"])

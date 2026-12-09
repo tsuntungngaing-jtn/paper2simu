@@ -393,6 +393,8 @@ def verify_retained_clock_observation(path,payload,trial,contract_sha256,state_s
     elif phase=="end":
         require(obs.get("phase")=="call_return" and obs.get("call_end_ns")==event["at_ns"]
                 and type(obs.get("call_start_ns")) is int
+                and type(event.get("call_start_ns",obs["call_start_ns"])) is int
+                and event.get("call_start_ns",obs["call_start_ns"])==obs["call_start_ns"]
                 and 0<obs["call_start_ns"]<=event["at_ns"]<=obs.get("at_ns",0)
                 and isinstance(obs.get("nonce"),str) and bool(obs["nonce"]),
                 "original native end observation differs")
@@ -481,7 +483,7 @@ class _OwnedWorkerAdapter:
     def solve_once(self):
         raise PermissionError("direct unobserved worker call prohibited")
 
-    def solve_held(self,*,arm,started,returned):
+    def solve_held(self,*,arm,before_release,started,returned):
         def ready(obs):
             require(obs.get("phase")=="ready","actual worker held barrier required")
             self.record("held_barrier",obs)
@@ -498,7 +500,8 @@ class _OwnedWorkerAdapter:
             self.observations["end"]=obs
             returned()
         try:
-            self.worker.solve_once(arm=ready,started=start,returned=end,record=self.record)
+            self.worker.solve_once(arm=ready,before_release=before_release,
+                                   started=start,returned=end,record=self.record)
         except ReturnedSolverError as error:
             observation=self.observations.get("end",{})
             require(observation.get("phase")=="call_return" and observation.get("ok") is False,
@@ -539,8 +542,11 @@ class _OwnedWorkerAdapter:
         if phase!="terminal":
             require_verified(self.authority,"ua_native_observed_phase",{"scope":scope,"phase":phase,
                              "observation":obs,"phase_review":self.phase_review,"evidence":list(self.refs)})
-        return dict(operation_id=scope["operation_id"],native_run_id=run,at_ns=at,
-                    evidence_sha256=content_digest(obs))
+        event = dict(operation_id=scope["operation_id"],native_run_id=run,at_ns=at,
+                     evidence_sha256=content_digest(obs))
+        if phase == "end":
+            event["call_start_ns"] = obs["call_start_ns"]
+        return event
 
     def clock_record(self,phase,event,observation):
         observation=self.observations[phase] if observation is None else observation

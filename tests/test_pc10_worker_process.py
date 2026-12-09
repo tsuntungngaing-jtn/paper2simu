@@ -35,7 +35,9 @@ def child(pipe, scenario, result_path, hello=None):
 
     adapter = SimpleNamespace(
         client=SimpleNamespace(version="6.4", java=SimpleNamespace(getComsolVersion=lambda: "test-build")),
-        sequence=SimpleNamespace(tag=lambda: "sol1"), solve_once=solve)
+        sequence=SimpleNamespace(tag=lambda: "sol1", runAll=solve), state="held")
+    from server.comsol_held_solve import HeldComsolSolve
+    adapter.solve_once = HeldComsolSolve.solve_once.__get__(adapter)
 
     def save(_):
         if scenario == "save_error":
@@ -104,7 +106,7 @@ class LedgerTestWorker(OwnedComsolWorker):
 class WorkerProcess(unittest.TestCase):
     def test_actual_pipe_distinguishes_return_failure_and_missing_ack(self):
         ctx = multiprocessing.get_context("spawn")
-        for scenario in ("normal", "solve_error", "save_error", "crash"):
+        for scenario in ("normal", "solve_error", "save_error", "crash", "denied"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "controlled-result"
                 host_pipe, child_pipe = ctx.Pipe()
@@ -128,7 +130,22 @@ class WorkerProcess(unittest.TestCase):
                         host.solve_once(arm=lambda _: phases.append("arm"),
                                         started=lambda _: phases.append("start"),
                                         returned=lambda _: phases.append("return"), record=record)
-                    if scenario == "crash":
+                    if scenario == "denied":
+                        checks = []
+                        def recheck():
+                            checks.append(True)
+                            if len(checks) == 2:
+                                raise PermissionError("final observation denied")
+                        host.recheck = recheck
+                        with self.assertRaisesRegex(PermissionError, "final observation denied"):
+                            host.solve_once(arm=lambda _: phases.append("arm"),
+                                            before_release=lambda: phases.append("commit"),
+                                            started=lambda _: phases.append("start"),
+                                            returned=lambda _: phases.append("return"),record=record)
+                        self.assertEqual(checks, [True, True])
+                        self.assertEqual(phases, ["arm"])
+                        host_pipe.close()  # the real held peer sees EOF before release
+                    elif scenario == "crash":
                         with self.assertRaises((EOFError, OSError)):
                             dispatch()
                         self.assertEqual(phases, ["arm", "start"])

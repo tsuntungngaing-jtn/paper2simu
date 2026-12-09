@@ -32,6 +32,9 @@ class Pipe:
 class WorkerBarrier(unittest.TestCase):
     def setup_worker(self):
         adapter = Mock()
+        from server.comsol_held_solve import HeldComsolSolve
+        adapter.state = "held"
+        adapter.solve_once.side_effect = HeldComsolSolve.solve_once.__get__(adapter)
         adapter.client.version = "6.4"
         adapter.client.java.getComsolVersion.return_value = "6.4.0-test"
         adapter.sequence.tag.return_value = "sol1"
@@ -48,7 +51,7 @@ class WorkerBarrier(unittest.TestCase):
             if msg.get("phase") == "call_started":
                 adapter.solve_once.assert_not_called()
                 order.append("start")
-        adapter.solve_once.side_effect = lambda: order.append("solve")
+        adapter.sequence.runAll.side_effect = lambda: order.append("solve")
         pipe = Pipe([{"action": "prepare"}, {"action": "solve", "nonce": nonce},
                      {"action": "release", "nonce": nonce}, {"action": "save"}, {"action": "exit"}], sent)
         serve(pipe, prepare_model=lambda req: adapter, save_model=lambda a: {"reopened_nonempty": True})
@@ -65,7 +68,7 @@ class WorkerBarrier(unittest.TestCase):
 
     def test_failed_solve_retains_observed_return_time(self):
         adapter = self.setup_worker()
-        adapter.solve_once.side_effect = RuntimeError("native error")
+        adapter.sequence.runAll.side_effect = RuntimeError("native error")
         nonce = "a"*32
         pipe = Pipe([{"action": "prepare"}, {"action": "solve", "nonce": nonce},
                      {"action": "release", "nonce": nonce}])
@@ -75,6 +78,18 @@ class WorkerBarrier(unittest.TestCase):
         self.assertEqual(pipe.sent[-1]["phase"], "call_return")
         self.assertEqual(pipe.sent[-1]["nonce"], nonce)
         self.assertGreaterEqual(pipe.sent[-1]["call_end_ns"], pipe.sent[-1]["call_start_ns"])
+
+    def test_refusal_before_vendor_call_has_no_return_interval(self):
+        adapter = self.setup_worker()
+        adapter.state = "failed"
+        nonce = "a"*32
+        pipe = Pipe([{"action": "prepare"}, {"action": "solve", "nonce": nonce},
+                     {"action": "release", "nonce": nonce}])
+        with self.assertRaisesRegex(RuntimeError, "one held model required"):
+            serve(pipe, prepare_model=lambda req: adapter)
+        adapter.sequence.runAll.assert_not_called()
+        self.assertIs(pipe.sent[-1]["ok"], False)
+        self.assertNotIn("call_end_ns", pipe.sent[-1])
 
 
 class PolicyTests(unittest.TestCase):
@@ -166,9 +181,11 @@ class ControlledWorker:
             if not self.job.exited.wait(3):
                 raise AssertionError("actual host deadline timer did not fire")
             raise EOFError("controlled stop")
+        call_start = time.time_ns()
         if self.scope["case_id"] == "P044":
             time.sleep(.01)
-        returned({"call_end_ns": time.time_ns(), "call_end_mono_ns": time.monotonic_ns()})
+        returned({"phase": "call_return", "call_start_ns": call_start, "call_end_ns": time.time_ns(),
+                  "call_end_mono_ns": time.monotonic_ns()})
 
     def save_and_close(self, record):
         from server.pc10_native_policy import sha_file

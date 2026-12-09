@@ -17,7 +17,7 @@ from .native_first import UA_CONTRACT, ROUTES, digest
 from .native_execution_bridge import NativeExecutionBridge, execute_ua_enrolled
 from .native_solve_accounting import NS
 from .orchestrator import ClosedLoopController
-from .persistent_native_clock import PersistentNativeClock
+from .persistent_native_clock import PersistentNativeClock, interval_start
 from .pc10_host_primitives import protected, canonical, sha_file
 from .review_authority import ReviewAuthority, content_digest, require_verified, require_permission as require
 from . import shared_guard
@@ -347,6 +347,7 @@ def _read_result(c,clock,trial,candidate_id,authority,sid,protect,*,finish_relea
         require_verified(authority,"native_solve_terminal",{"scope":s,"proof":proof})
         c.release(row["job_id"],row["owner"],{"native_stopped":True,"evidence":proof})
     # Per-operation clock evidence is stable even after subsequent case trials.
+    start_ns = interval_start(phases["start"], phases["end"])
     result=dict(operation=s,operation_id=oid,native_run_id=run,resource_id=c.resource_id,
                 job_id=row["job_id"],status=(
                     "SOLVE_FAILED" if failure=="solve_failure" else
@@ -354,8 +355,8 @@ def _read_result(c,clock,trial,candidate_id,authority,sid,protect,*,finish_relea
                 artifacts=data["artifacts"],
                 saved=data["saved"],terminal=proof,case_clock={
                     "contract_sha256":contract["contract_sha256"],
-                    "start_ns":phases["start"]["at_ns"],"end_ns":phases["end"]["at_ns"],
-                    "verified_elapsed_ns":phases["end"]["at_ns"]-phases["start"]["at_ns"]})
+                    "start_ns":start_ns,"end_ns":phases["end"]["at_ns"],
+                    "verified_elapsed_ns":phases["end"]["at_ns"]-start_ns})
     return result,ref,data["observations"]
 
 

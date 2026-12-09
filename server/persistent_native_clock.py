@@ -26,6 +26,16 @@ for table in ("contract","events"):
 def encoded(value):
     return json.dumps(value,sort_keys=True,separators=(",",":"),allow_nan=False)
 
+def interval_start(start, end):
+    """Returned Workers measure entry after the pre-call acknowledgement."""
+    if end is None or "call_start_ns" not in end:
+        return start["at_ns"]
+    actual = end["call_start_ns"]
+    if type(actual) is not int or not start["at_ns"] <= actual <= end["at_ns"]:
+        raise ValueError("native call interval outside observed boundaries")
+    return actual
+
+
 class PersistentNativeClock:
     def __init__(self,path,authority,now_ns=time.time_ns,*,read_only=False):
         self.path=Path(path)
@@ -92,6 +102,8 @@ class PersistentNativeClock:
                      else {"end"} if set(prior)=={"reserve","start"}
                      else {"terminal"} if set(prior)=={"reserve","start","end"} else set())
             if phase not in allowed: raise ValueError("invalid persisted native phase")
+            if phase == "end":
+                interval_start(prior["start"], payload)
             prior[phase]=payload
         return contract,attempts
 
@@ -105,8 +117,9 @@ class PersistentNativeClock:
             if "start" in phases:
                 start=phases["start"]; end=phases.get("end")
                 intervals.append(dict(case_id=contract["case_id"],operation_id=op,
-                    native_run_id=reserve["native_run_id"],interval_id="1",start_ns=start["at_ns"],
-                    end_ns=end["at_ns"] if end else None,start_evidence_sha256=start["evidence_sha256"],
+                    native_run_id=reserve["native_run_id"],interval_id="1",start_ns=interval_start(start,end),
+                    end_ns=end["at_ns"] if end else None,start_evidence_sha256=(
+                        end["evidence_sha256"] if end and "call_start_ns" in end else start["evidence_sha256"]),
                     end_evidence_sha256=end["evidence_sha256"] if end else None))
         p=project(case_id=contract["case_id"],budget_seconds=contract["budget_seconds"],
                   intervals=intervals,inventory_complete=True)
@@ -143,7 +156,10 @@ class PersistentNativeClock:
         op=event.get("operation_id")
         common={"operation_id","native_run_id","at_ns","evidence_sha256"}
         required=common|({"provider","claim_id","owner","resource_id","case_id","grant_sha256"} if phase=="reserve" else set())
-        if (set(event)!=required or not all(isinstance(event[k],str) and event[k].strip() for k in required-{"at_ns"})
+        fields = set(event)
+        if phase == "end":
+            fields.discard("call_start_ns")
+        if (fields!=required or not all(isinstance(event[k],str) and event[k].strip() for k in required-{"at_ns"})
                 or not digest(event["evidence_sha256"]) or type(event["at_ns"]) is not int
                 or not 0<=event["at_ns"]<=self.now_ns()):
             raise ValueError("exact authenticated native event required")
@@ -169,6 +185,8 @@ class PersistentNativeClock:
                 raise ValueError("original phase/run identity mismatch")
             if event["at_ns"]<max(e["at_ns"] for e in old.values()):
                 raise ValueError("native phase clock regressed")
+            if phase == "end":
+                interval_start(old["start"], event)
         require_verified(self.authority,"native_clock_event",{"contract_sha256":c["contract_sha256"],"phase":phase,"event":event})
         db.execute("INSERT INTO events(operation_id,phase,payload,sha256) VALUES (?,?,?,?)",
                    (op,phase,encoded(event),content_digest(event)))

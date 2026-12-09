@@ -113,7 +113,7 @@ class OwnedComsolWorker:
             self._send(dict(self.preparation, action="prepare"))
             return self._ok(self._receive("prepare", record))
 
-    def solve_once(self, *, arm, started, returned, record):
+    def solve_once(self, *, arm, started, returned, record, before_release=None):
         nonce = uuid4().hex
         self._send({"action": "solve", "nonce": nonce})
         ready = self._ok(self._receive("solve", record))
@@ -122,13 +122,19 @@ class OwnedComsolWorker:
         self.recheck()
         arm(ready)  # durable host intent + watchdog, BEFORE sending release
         self.recheck()
+        if before_release is not None:
+            before_release()
         self._send({"action": "release", "nonce": nonce})
         observed = self._ok(self._receive("solve", record))
         if observed.get("phase") != "call_started" or observed.get("nonce") != nonce:
             raise RuntimeError("original solver call start not observed")
         started(observed)
         response = self._receive("solve", record)
-        if response.get("nonce") != nonce or type(response.get("call_end_ns")) is not int:
+        if (response.get("nonce") != nonce or response.get("phase") != "call_return"
+                or type(response.get("ok")) is not bool
+                or type(response.get("call_start_ns")) is not int
+                or type(response.get("call_end_ns")) is not int
+                or not observed["at_ns"] <= response["call_start_ns"] <= response["call_end_ns"] <= response["at_ns"]):
             raise RuntimeError("original solver call return not observed")
         self.call_return = response
         returned(response)  # retain a real call end even on a solver exception

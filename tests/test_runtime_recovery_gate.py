@@ -34,6 +34,35 @@ class RuntimeRecoveryGateTests(unittest.TestCase):
         j=self.job();self.r.jobs["new"]=dict(j,status="recovery_pending")
         self.r.operations["new-op"]="new"
         self.assertTrue(self.r._queue_job(j,lambda:None)["existing_job"])
+
+    def test_invalid_peer_history_returns_structured_veto_without_claim(self):
+        root, coordinator = self.coordinated()
+        runtime = Runtime(output_root=root)
+        self.addCleanup(runtime.executor.shutdown)
+        for index, (relative_path, contents) in enumerate([
+            ("job-manifests/old.json", []),
+            ("job-manifests/old.json", {"job_id": "old", "operation_id": [0]}),
+            ("isolated-jobs/old/request.json", None),
+            ("isolated-jobs/old/request.json", {"job_id": []}),
+        ]):
+            with self.subTest(relative_path=relative_path, contents=contents):
+                peer = root / f"peer-{index}"
+                peer.mkdir()
+                coordinator.register_root(peer)
+                path = peer / relative_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(contents), encoding="utf-8")
+                try:
+                    result = runtime._queue_job(self.job(), lambda: self.fail("unexpected native entry"))
+                finally:
+                    self.assertEqual(json.loads(path.read_bytes()), contents)
+                    path.unlink()
+                    path.parent.rmdir()
+                self.assertEqual(result["status"], "BLOCKED")
+                self.assertIn("HISTORY_UNRESOLVED", result["error"])
+                expected_path = path.parent if path.name == "request.json" else path
+                self.assertEqual(Path(result["error"].split(": ", 1)[1]), expected_path)
+                self.assertIsNone(coordinator.get(operation_id="new-op"))
     def test_required_clock_missing(self):
         self.r.case_clock_required=True
         self.assertEqual(self.r._queue_job(self.job(),lambda:None)["error"],"CASE_CLOCK_UNAVAILABLE")

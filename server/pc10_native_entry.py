@@ -385,11 +385,15 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
             clock_event("start", native_event(obs["at_ns"], obs), obs)
         def returned(obs):
             require(started_event and not returned_event, "unbound return")
-            returned_event.update(obs)
             if solve_timer is not None:
                 solve_timer.cancel()
             if production:
-                clock_event("end", native_event(obs["call_end_ns"], obs), obs)
+                require(type(obs.get("call_start_ns")) is int
+                        and started_event["at_ns"] <= obs["call_start_ns"] <= obs["call_end_ns"],
+                        "native call interval outside observed boundaries")
+                event = dict(native_event(obs["call_end_ns"], obs), call_start_ns=obs["call_start_ns"])
+                clock_event("end", event, obs)
+            returned_event.update(obs)
         worker.solve_once(arm=arm, started=started, returned=returned, record=record)
         if op["mode"] == "stop":
             raise RuntimeError("fixture returned before forced stop; deadline NOT_VERIFIED")

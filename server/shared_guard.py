@@ -97,6 +97,16 @@ def case_admission(runtime, case_id):
     return {'allowed': True}
 
 
+def _history_record(raw):
+    row = json.loads(raw)
+    if not isinstance(row, dict):
+        raise ValueError('historical record must be an object')
+    for field in ('job_id', 'operation_id', 'coordination_job_id', 'status'):
+        if row.get(field) is not None and not isinstance(row[field], str):
+            raise ValueError('invalid historical ' + field)
+    return row
+
+
 def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts=None,
                   *, current_records=None):
     # Only the actual protected baseline host supplies a verified current
@@ -125,7 +135,7 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
                 continue
             try:
                 original = path.read_bytes()
-                row = json.loads(original)
+                row = _history_record(original)
                 if row['job_id'] != path.stem:
                     raise ValueError('identity mismatch')
                 if row['job_id'] in seen_jobs:
@@ -170,7 +180,7 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
             if not folder.is_dir():
                 continue
             try:
-                row = json.loads((folder/'request.json').read_text(encoding='utf-8'))
+                row = _history_record((folder/'request.json').read_bytes())
                 if folder in legacy_receipts:
                     statement = legacy_receipts[folder]
                     op = statement['operation_id']
@@ -308,11 +318,10 @@ def recover_local_reserved(runtime, c=None):
     if c is None:
         return
     from .journal_reconciliation import observe_original_launcher_exit
-    roots = c.roots()
-    for row in c.inspect():
-        if (row['released'] or row['state'] != 'reserved'
-                or row['kind'] not in {'shared_job', 'shared_call'}):
-            continue
+    with c.history_snapshot() as (roots, rows):
+        reserved = [row for row in rows if not row['released'] and row['state'] == 'reserved'
+                    and row['kind'] in {'shared_job', 'shared_call'}]
+    for row in reserved:
         req = row['request']
         if (Path(req.get('output_root', '')) not in roots
                 or req.get('prelaunch_recovery') != 'ordinary-local/1'):
@@ -345,7 +354,10 @@ def reserve(runtime, operation_id, request, kind, *, pending_history=()):
         if pending_history:
             raise UnresolvedPendingHistory(pending_history)
         return None
-    recover_local_reserved(runtime, c)
+    # The queue recovers before projecting its immutable original manifests.
+    # Other entry points come directly through this reservation boundary.
+    if kind != 'shared_job':
+        recover_local_reserved(runtime, c)
     if kind in {'shared_job', 'shared_call'} and ordinary_local_recovery_enabled(runtime):
         from .journal_reconciliation import local_launcher_identity
         identity = local_launcher_identity()

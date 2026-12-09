@@ -294,14 +294,24 @@ class ProductionComposition(TestCase):
                 outer.now+=outer.preparation_ns
                 return dict(held=True,parameter_readback=self.prep["parameter_updates"],
                             vendor_build="controlled-build",solver_tag="sol1",comsol_version="6.4")
-            def solve_once(self,*,arm,started,returned,record):
+            def solve_once(self,*,arm,before_release,started,returned,record):
                 arm(dict(phase="ready",nonce="nonce",at_ns=outer.now))
                 contract,events=outer.clock.attempt(self.scope["operation_id"])
                 outer.assertEqual(set(events),{"reserve"}) # no fabricated pre-release start
                 self.recheck()
+                if getattr(outer, "deny_before_send", False):
+                    raise PermissionError("controlled final recheck denied")
+                if getattr(outer, "delay_past_deadline", False):
+                    with patch("server.native_execution_bridge.time.monotonic_ns", return_value=10**30):
+                        before_release()
+                else:
+                    before_release()
                 outer.now+=2*NS
                 start=outer.now
                 started(dict(phase="call_started",nonce="nonce",at_ns=start))
+                # IPC/scheduling delay after the acknowledgement and before solver entry.
+                outer.now += 3*NS
+                start = outer.now
                 if outer.live_resource_change:
                     outer.resource_observation["services"][0]["StartMode"]="Auto"
                     self.observe_live()
@@ -379,6 +389,22 @@ class ProductionComposition(TestCase):
                     commissioning_ref=self.commissioning_ref,current_index_sha256=self.authority.index_sha256)
                 self.assertEqual(opening.call_count,expected_launches)
                 return result
+
+    def test_denied_final_recheck_retains_prelaunch_claim_and_no_call_clock(self):
+        self.deny_before_send = True
+        with self.assertRaisesRegex(PermissionError, "final recheck denied"):
+            self.execute()
+        row = self.c.get(operation_id="op")
+        self.assertFalse(row["released"])
+        self.assertEqual(row["state"], "launching")
+        self.assertEqual(set(self.clock.attempt("op")[1]), {"reserve"})
+
+    def test_final_check_cannot_outrun_budget_with_delayed_timer_thread(self):
+        self.delay_past_deadline = True
+        with self.assertRaisesRegex(ValueError, "expired before native solve release"):
+            self.execute()
+        self.assertEqual(self.c.get(operation_id="op")["state"], "launching")
+        self.assertEqual(set(self.clock.attempt("op")[1]), {"reserve"})
 
     def test_production_composition_wait_sign_solve_reopen_resume(self):
         result=self.execute(launch=True)
