@@ -209,7 +209,10 @@ class NativeExecutionBridge:
         try:
             self.c.release(self._row["job_id"], self._row["owner"],
                            {"native_stopped": True, "evidence": proof})
-        except sqlite3.OperationalError:
+        except (sqlite3.OperationalError, shared_guard.CoordinationError) as error:
+            if isinstance(error, shared_guard.CoordinationError) and not isinstance(
+                    error.__cause__, sqlite3.OperationalError):
+                raise
             # The transaction may have committed before its response was lost.
             # Reconcile the original claim once, using fresh termination evidence.
             proof = self.verify_terminal(self._scope, self._row, self._run)

@@ -132,6 +132,8 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
                     if (claim['kind'] != 'shared_job' or claim['owner'] != row.get('runtime_id')
                             or req.get('native_job_id') != row['job_id']
                             or Path(req.get('output_root', '')) != root
+                            or ('task_case_id' in req and req['task_case_id'] != row.get('task_case_id'))
+                            or ('request' in req and req['request'] != row.get('request'))
                             or (op and claim['operation_id'] != op)):
                         raise ValueError('misbound coordinated history')
                     continue
@@ -188,6 +190,86 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
         raise CoordinationError('CURRENT_RESOURCE_ORIGINAL_MISSING_OR_MISBOUND')
 
 
+def released_history_for_case(root, job, claim, next_case_id, original_bytes, *, bound_case):
+    """Read-only projection of an already settled resource claim.
+
+    This does not adjudicate scientific results, release a claim, clear a
+    same-case budget, or authorize a launch. Same-case continuation requires an existing original clock binding. Unknown and unlinked
+    legacy history still needs the original evidence-based recovery path.
+    """
+    if (not job.get('historical') or job.get('status') != 'recovery_pending'
+            or not isinstance(next_case_id, str) or not next_case_id.strip()
+            or not claim or claim.get('kind') != 'shared_job'
+            or claim.get('released') is not True):
+        return False
+    case = job.get('task_case_id')
+    op = job.get('operation_id')
+    if (not isinstance(case, str) or not case.strip() or (case == next_case_id and (not bound_case
+                or claim['request'].get('dispatch_case_clock') != bound_case))
+            or not isinstance(op, str) or not op.strip()):
+        return False
+    proof = claim.get('proof')
+    if not isinstance(proof, dict):
+        return False
+    evidence = proof.get('evidence')
+    terminal = (claim.get('state') in {'running', 'stopping'}
+                and proof.get('native_stopped') is True and 'never_started' not in proof
+                and ((isinstance(evidence, str) and bool(evidence.strip()))
+                     or (isinstance(evidence, dict) and bool(evidence))))
+    never_started = (claim.get('state') == 'reserved'
+                     and proof.get('never_started') is True and 'native_stopped' not in proof)
+    if not (terminal or never_started):
+        return False
+    jid = job['job_id']
+    if Path(jid).name != jid:
+        return False
+    original = json.loads(original_bytes)
+    fields = ('job_id', 'operation_id', 'runtime_id', 'coordination_job_id',
+              'task_case_id', 'request')
+    if (not isinstance(original, dict) or any(original.get(k) != job.get(k) for k in fields)
+            or original.get('status') != job.get('previous_status', 'recovery_pending')):
+        return False
+    if never_started and original.get('status') != 'queued':
+        # A legacy record claiming it ran contradicts never-started proof.
+        return False
+    req = claim['request']
+    return (claim['job_id'] == original['coordination_job_id']
+            and claim['owner'] == original['runtime_id']
+            and claim['operation_id'] == op
+            and req.get('native_job_id') == jid
+            and Path(req.get('output_root', '')) == root
+            and req.get('task_case_id') == case
+            and isinstance(original.get('request'), dict)
+            and req.get('request') == original['request'])
+
+
+def unresolved_queue_jobs(runtime, pending, next_case_id):
+    """Classify restored local jobs; the following reservation still checks all enrolled roots."""
+    c = coordinator(runtime)
+    if c is None:
+        return pending, {}
+    bound_case = c.case(next_case_id) if next_case_id else None
+    with c.history_snapshot() as (roots, rows):
+        receipts = history_receipts(runtime, c, roots)
+        claims = {row['job_id']: row for row in rows}
+        unresolved = []
+        projected = {}
+        for jid in pending:
+            job = runtime.jobs[jid]
+            manifest = runtime.output_root / 'job-manifests' / (jid + '.json')
+            if job.get('historical') and Path(jid).name == jid:
+                if manifest in receipts:
+                    continue
+                claim = claims.get(job.get('coordination_job_id'))
+                if claim and claim.get('released') is True and manifest.is_file():
+                    original = manifest.read_bytes()
+                    if released_history_for_case(runtime.output_root, job, claim, next_case_id, original, bound_case=bound_case):
+                        projected[manifest] = hashlib.sha256(original).hexdigest()
+                        continue
+            unresolved.append(jid)
+        return unresolved, projected
+
+
 def history_receipts(runtime, c, roots):
     if not runtime.reconciliation_trust:
         return {}
@@ -212,21 +294,70 @@ def admit_history(runtime, coordinator, roots, jobs, operation_id, *, current_re
     return receipts, legacy
 
 
-def reserve(runtime, operation_id, request, kind):
+def reserve(runtime, operation_id, request, kind, *, projected=None):
     if getattr(runtime, 'require_a04_gate', False):
         raise CoordinationError('A04_SCOPED_ENDPOINT_REQUIRED')
     if runtime.tool_role != 'operator':
         raise CoordinationError('ROLE_FORBIDDEN')
     c = coordinator(runtime, enroll=True)
     if c is None:
+        if projected:
+            raise CoordinationError('HISTORY_UNRESOLVED: original coordinator required')
         return None
     def admission(roots, jobs):
         receipts, legacy = admit_history(runtime, c, roots, jobs, operation_id)
+        for path, digest in (projected or {}).items():
+            if path.parent.parent not in roots or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise CoordinationError('HISTORY_UNRESOLVED: projected manifest changed: ' + str(path))
         if kind != 'shared_call':
             budget = runtime.submission_budget(coordinated_jobs=jobs, receipts=receipts, legacy_receipts=legacy)
             if not budget['can_submit']:
                 raise CoordinationError('SUBMISSION_BUDGET_EXHAUSTED: '+','.join(budget['block_reasons']))
     return c.reserve(operation_id, request, runtime.runtime_id, kind, check_history=admission)
+
+
+def recover_reserved_dispatch(runtime):
+    """A reserved fenced worker cannot enter native code before launching commits."""
+    if runtime.tool_role != 'operator' or runtime.require_a04_gate:
+        return
+    c = coordinator(runtime)
+    if c is None:
+        return
+    from .queue_owner import owner_exited
+    for claim in c.inspect():
+        req = claim['request']
+        if (claim['released'] or claim['state'] != 'reserved' or claim['kind'] != 'shared_job'
+                or req.get('output_root') != str(runtime.output_root)
+                or not owner_exited(req.get('dispatch_owner_v1'))):
+            continue
+        jid = req.get('native_job_id')
+        if not isinstance(jid, str) or Path(jid).name != jid:
+            continue
+        path = runtime.output_root / 'job-manifests' / (jid + '.json')
+        absent = object()
+        try:
+            original = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            original = absent
+        if original is not absent and (not isinstance(original, dict)
+                or original.get('status') != 'queued' or original.get('job_id') != jid
+                or original.get('runtime_id') != claim['owner']
+                or original.get('coordination_job_id') != claim['job_id']
+                or (original.get('operation_id') or 'job-' + jid) != claim['operation_id']
+                or original.get('request') != req.get('request')
+                or original.get('task_case_id') != req.get('task_case_id')):
+            continue
+        try:
+            abort_dispatch(c, claim, claim['owner'], 'verified local submitter exit before launching')
+        except CoordinationError:
+            if not c.get(job_id=claim['job_id'])['released']:
+                raise
+
+
+def abort_dispatch(coordinator, claim, owner, evidence):
+    """Only called by the original submitter while worker entry is fenced."""
+    if claim is not None:
+        coordinator.release(claim['job_id'], owner, {'never_started': True, 'evidence': evidence})
 
 
 def invoke(runtime, function, *args, claim=None, **kwargs):
@@ -237,10 +368,14 @@ def invoke(runtime, function, *args, claim=None, **kwargs):
         return blocked('ROLE_FORBIDDEN')
     context = runtime._native_context
     if getattr(context, 'active', False):
+        if claim is not None:
+            return blocked('NESTED_SHARED_CLAIM')
         return function(*args, **kwargs)
     try:
         c = coordinator(runtime)
         if c is None:
+            if claim is not None:
+                return blocked('ORIGINAL_COORDINATOR_REQUIRED')
             return function(*args, **kwargs)
         claim = claim or reserve(runtime, 'call-'+uuid4().hex,
                                  {'function': getattr(function, '__name__', type(function).__name__),
