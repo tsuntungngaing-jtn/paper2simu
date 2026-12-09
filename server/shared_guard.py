@@ -97,7 +97,7 @@ def case_admission(runtime, case_id):
     return {'allowed': True}
 
 
-def _history_record(raw):
+def read_history_record(raw):
     row = json.loads(raw)
     if not isinstance(row, dict):
         raise ValueError('historical record must be an object')
@@ -135,7 +135,7 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
                 continue
             try:
                 original = path.read_bytes()
-                row = _history_record(original)
+                row = read_history_record(original)
                 if row['job_id'] != path.stem:
                     raise ValueError('identity mismatch')
                 if row['job_id'] in seen_jobs:
@@ -180,7 +180,7 @@ def check_history(roots, jobs, operation_id=None, receipts=None, legacy_receipts
             if not folder.is_dir():
                 continue
             try:
-                row = _history_record((folder/'request.json').read_bytes())
+                row = read_history_record((folder/'request.json').read_bytes())
                 if folder in legacy_receipts:
                     statement = legacy_receipts[folder]
                     op = statement['operation_id']

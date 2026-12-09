@@ -66,6 +66,18 @@ class RuntimeRecoveryGateTests(unittest.TestCase):
     def test_required_clock_missing(self):
         self.r.case_clock_required=True
         self.assertEqual(self.r._queue_job(self.job(),lambda:None)["error"],"CASE_CLOCK_UNAVAILABLE")
+
+    def test_invalid_local_claim_identity_is_reported_at_restore(self):
+        path = self.root / "job-manifests" / "old.json"
+        path.parent.mkdir(exist_ok=True)
+        raw = json.dumps(dict(self.job(), job_id="old", operation_id="old-op",
+                              coordination_job_id=[])).encode()
+        path.write_bytes(raw)
+        rt = Runtime(output_root=self.root)
+        self.addCleanup(rt.executor.shutdown)
+        result = rt._queue_job(self.job(), lambda: self.fail("unexpected native entry"))
+        self.assertEqual(result["error"], "OPERATION_JOURNAL_UNCERTAIN")
+        self.assertEqual(path.read_bytes(), raw)
     def test_closed_clock_blocks(self):
         c=CaseClock(self.r.case_clock_path)
         c.start("case",14400,1800,9000,900,False);c.close("case","TASK_COMPLETE")
