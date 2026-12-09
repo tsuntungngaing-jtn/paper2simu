@@ -34,9 +34,50 @@ class RuntimeRecoveryGateTests(unittest.TestCase):
         j=self.job();self.r.jobs["new"]=dict(j,status="recovery_pending")
         self.r.operations["new-op"]="new"
         self.assertTrue(self.r._queue_job(j,lambda:None)["existing_job"])
+
+    def test_invalid_peer_history_returns_structured_veto_without_claim(self):
+        root, coordinator = self.coordinated()
+        runtime = Runtime(output_root=root)
+        self.addCleanup(runtime.executor.shutdown)
+        for index, (relative_path, contents) in enumerate([
+            ("job-manifests/old.json", []),
+            ("job-manifests/old.json", {"job_id": "old", "operation_id": [0]}),
+            ("isolated-jobs/old/request.json", None),
+            ("isolated-jobs/old/request.json", {"job_id": []}),
+        ]):
+            with self.subTest(relative_path=relative_path, contents=contents):
+                peer = root / f"peer-{index}"
+                peer.mkdir()
+                coordinator.register_root(peer)
+                path = peer / relative_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(contents), encoding="utf-8")
+                try:
+                    result = runtime._queue_job(self.job(), lambda: self.fail("unexpected native entry"))
+                finally:
+                    self.assertEqual(json.loads(path.read_bytes()), contents)
+                    path.unlink()
+                    path.parent.rmdir()
+                self.assertEqual(result["status"], "BLOCKED")
+                self.assertIn("HISTORY_UNRESOLVED", result["error"])
+                expected_path = path.parent if path.name == "request.json" else path
+                self.assertEqual(Path(result["error"].split(": ", 1)[1]), expected_path)
+                self.assertIsNone(coordinator.get(operation_id="new-op"))
     def test_required_clock_missing(self):
         self.r.case_clock_required=True
         self.assertEqual(self.r._queue_job(self.job(),lambda:None)["error"],"CASE_CLOCK_UNAVAILABLE")
+
+    def test_invalid_local_claim_identity_is_reported_at_restore(self):
+        path = self.root / "job-manifests" / "old.json"
+        path.parent.mkdir(exist_ok=True)
+        raw = json.dumps(dict(self.job(), job_id="old", operation_id="old-op",
+                              coordination_job_id=[])).encode()
+        path.write_bytes(raw)
+        rt = Runtime(output_root=self.root)
+        self.addCleanup(rt.executor.shutdown)
+        result = rt._queue_job(self.job(), lambda: self.fail("unexpected native entry"))
+        self.assertEqual(result["error"], "OPERATION_JOURNAL_UNCERTAIN")
+        self.assertEqual(path.read_bytes(), raw)
     def test_closed_clock_blocks(self):
         c=CaseClock(self.r.case_clock_path)
         c.start("case",14400,1800,9000,900,False);c.close("case","TASK_COMPLETE")
@@ -271,5 +312,124 @@ with patch.object(r.executor,'submit',return_value=Future()):
         with patch("server.journal_reconciliation.observe_original_launcher_exit") as probe:
             shared_guard.recover_local_reserved(r,c)
             probe.assert_not_called()
+
+    def check_historical_terminal_admission(self, *, same_case=False, released=True,
+                                             drift=False, drift_at_reservation=False,
+                                             strict=False, unknown_case=False):
+        from server import shared_guard
+        root, coordinator = self.coordinated()
+        old = dict(self.job(), job_id="old", operation_id="old-op",
+                   runtime_id="old-runtime", task_case_id="old-case", status="running")
+        request = {"request": old["request"], "task_case_id": old["task_case_id"],
+                   "output_root": str(root), "native_job_id": old["job_id"]}
+        claim = coordinator.reserve("old-op", request, old["runtime_id"], "shared_job")
+        coordinator.transition(claim["job_id"], old["runtime_id"], "launching")
+        coordinator.transition(claim["job_id"], old["runtime_id"], "running")
+        old["coordination_job_id"] = claim["job_id"]
+        manifests = root / "job-manifests"
+        manifests.mkdir()
+        manifest = manifests / "old.json"
+        manifest.write_text(json.dumps(old), encoding="utf-8")
+        original = manifest.read_bytes()
+        if released:
+            child = subprocess.run([sys.executable, "-I", "-c", "print('terminal fixture')"],
+                                   check=True, capture_output=True, text=True, timeout=10)
+            coordinator.release(claim["job_id"], old["runtime_id"],
+                                {"native_stopped": True, "evidence": child.stdout.strip()})
+        if strict:
+            os.environ["PAPER2SIMU_REQUIRE_A04_GATE"] = "1"
+        runtime = Runtime(output_root=root)
+        self.addCleanup(runtime.executor.shutdown)
+        def change_original():
+            manifest.write_text(json.dumps(dict(old, request={"kind": "different"})),
+                                encoding="utf-8")
+        if drift:
+            change_original()
+        next_job = dict(self.job(), runtime_id=runtime.runtime_id)
+        if same_case:
+            next_job["task_case_id"] = old["task_case_id"]
+        if unknown_case:
+            next_job["task_case_id"] = None
+        calls = []
+
+        def callback():
+            calls.append("next")
+            runtime.jobs["new"]["status"] = "completed"
+
+        if drift_at_reservation:
+            reserve = shared_guard.reserve
+            def replace_then_reserve(*args, **kwargs):
+                change_original()
+                return reserve(*args, **kwargs)
+            with patch.object(shared_guard, "reserve", side_effect=replace_then_reserve) as call:
+                response = runtime._queue_job(next_job, callback)
+                call.assert_called_once()
+        else:
+            response = runtime._queue_job(next_job, callback)
+        if released and not (same_case or drift or drift_at_reservation or strict or unknown_case):
+            self.assertTrue(response["success"], response)
+            runtime.futures["new"].result(timeout=10)
+            self.assertEqual(calls, ["next"])
+            self.assertTrue(coordinator.get(operation_id="new-op")["released"])
+        else:
+            self.assertFalse(response["success"], response)
+            self.assertEqual(response["error"], "UNRESOLVED_RECOVERY_JOBS", response)
+            self.assertEqual(response["recovery_pending"], ["old"])
+            self.assertIsNone(coordinator.get(operation_id="new-op"))
+            self.assertEqual(calls, [])
+        if drift or drift_at_reservation:
+            original = json.dumps(dict(old, request={"kind": "different"})).encode("utf-8")
+        self.assertEqual(manifest.read_bytes(), original)
+        self.assertEqual(runtime.jobs["old"]["status"], "recovery_pending")
+        self.assertEqual(coordinator.get(operation_id="old-op")["released"], released)
+
+    def test_distinct_case_progresses_after_original_terminal_release(self):
+        self.check_historical_terminal_admission()
+
+    def test_same_case_keeps_pending_history(self):
+        self.check_historical_terminal_admission(same_case=True)
+
+    def test_unreleased_original_claim_keeps_pending_history(self):
+        self.check_historical_terminal_admission(released=False)
+
+    def test_drifted_original_request_keeps_pending_history(self):
+        self.check_historical_terminal_admission(drift=True)
+
+    def test_history_drift_after_readback_is_rejected_in_reservation(self):
+        self.check_historical_terminal_admission(drift_at_reservation=True)
+
+    def test_unknown_next_case_keeps_pending_history(self):
+        self.check_historical_terminal_admission(unknown_case=True)
+
+    def test_strict_policy_does_not_inherit_ordinary_terminal_projection(self):
+        self.check_historical_terminal_admission(strict=True)
+
+    def test_active_claim_in_independent_resource_does_not_block_queue(self):
+        root, old_resource = self.coordinated()
+        active = old_resource.reserve("held-op", {"output_root": str(root)},
+                                      "old-runtime", "shared_call")
+        other_root = root / "independent"
+        other_root.mkdir()
+        other_db = other_root / "coordination.sqlite"
+        initialize(other_db, "independent-test-solver", roots=[other_root])
+        with patch.dict(os.environ, {"PAPER2SIMU_COORDINATION_DB": str(other_db),
+                                     "PAPER2SIMU_RESOURCE_ID": "independent-test-solver"}):
+            runtime = Runtime(output_root=other_root)
+            self.addCleanup(runtime.executor.shutdown)
+            calls = []
+
+            def callback():
+                child = subprocess.run([sys.executable, "-I", "-c", "print('independent')"],
+                                       check=True, capture_output=True, text=True, timeout=10)
+                calls.append(child.stdout.strip())
+                runtime.jobs["new"]["status"] = "completed"
+
+            response = runtime._queue_job(dict(self.job(), runtime_id=runtime.runtime_id), callback)
+            self.assertTrue(response["success"], response)
+            runtime.futures["new"].result(timeout=15)
+            self.assertEqual(calls, ["independent"])
+            self.assertTrue(Coordinator(other_db, "independent-test-solver")
+                            .get(operation_id="new-op")["released"])
+        self.assertFalse(old_resource.get(job_id=active["job_id"])["released"])
 
 if __name__=="__main__": unittest.main()

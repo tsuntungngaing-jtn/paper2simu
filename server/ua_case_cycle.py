@@ -17,7 +17,7 @@ from .native_first import UA_CONTRACT, ROUTES, digest
 from .native_execution_bridge import NativeExecutionBridge, execute_ua_enrolled
 from .native_solve_accounting import NS
 from .orchestrator import ClosedLoopController
-from .persistent_native_clock import PersistentNativeClock
+from .persistent_native_clock import PersistentNativeClock, interval_start
 from .pc10_host_primitives import protected, canonical, sha_file
 from .review_authority import ReviewAuthority, content_digest, require_verified, require_permission as require
 from . import shared_guard
@@ -243,12 +243,18 @@ def _read_never_started(c,clock,trial,row,authority):
     return result
 
 
-def _read_result(c,clock,trial,candidate_id,authority,sid,protect):
-    """Use only a released original claim, authenticated phase history and
-    protected result bytes bound to terminal evidence. No callback result labels."""
+def _read_result(c,clock,trial,candidate_id,authority,sid,protect,*,finish_release=False):
+    """Consume authenticated original phase/result evidence.
+
+    Normally read an already released claim. A trusted executing host may
+    finish the original release after a crash *after* the authenticated terminal
+    clock append. This is not reconciliation of an absent phase, an
+    inferred stop, a fresh approval, or a new native launch.
+    """
     s=trial["scope"]; oid=s["operation_id"]; run=trial["native_run_id"]
     row=c.get(operation_id=oid)
-    require(row is not None and row["kind"]=="native_solve" and row["released"],
+    require(row is not None and row["kind"]=="native_solve"
+            and (row["released"] or (finish_release and row["state"] in {"running","stopping"})),
             "original native claim unresolved")
     req=row["request"]
     contract,phases=clock.attempt(oid)
@@ -263,19 +269,64 @@ def _read_result(c,clock,trial,candidate_id,authority,sid,protect):
             "original strict claim and native phase history differ")
     path=protect(trial["summary_path"],sid)
     raw=path.read_bytes(); sha=hashlib.sha256(raw).hexdigest()
-    proof=row["proof"]["evidence"]
-    require(proof["job_id"]==row["job_id"] and proof["native_run_id"]==run
-            and proof["active_processes"]==0 and proof["evidence_sha256"]==sha
-            and phases["terminal"]["evidence_sha256"]==sha,
-            "terminal evidence does not bind protected summary")
     data=json.loads(raw)
-    require(isinstance(data,dict) and set(data)=={"case_id","operation_id","native_run_id",
-            "model_sha256","candidate_id","artifacts","saved","observations"}
-            and (data["case_id"],data["operation_id"],data["native_run_id"],data["model_sha256"],data["candidate_id"])
-            ==(s["case_id"],oid,run,s["model_sha256"],candidate_id)
-            and isinstance(data["artifacts"],list) and bool(data["artifacts"])
-            and isinstance(data["saved"],dict) and data["saved"].get("reopened_nonempty") is True
-            and isinstance(data["observations"],dict),"exact reopened candidate result required")
+    require(isinstance(data,dict),"original protected summary required")
+    require(phases["terminal"]["evidence_sha256"]==sha,
+            "terminal evidence does not bind protected summary")
+    failure_keys={"save_failure","solve_failure"} & data.keys()
+    require(len(failure_keys)<=1,"conflicting original failure summaries")
+    failure=next(iter(failure_keys),None)
+    failed=failure is not None
+    expected={"case_id","operation_id","native_run_id","model_sha256",
+              "candidate_id","artifacts","saved","observations"}
+    require(set(data)==(expected|{failure,"owned_terminal","evidence"} if failed else expected)
+            and (data["case_id"],data["operation_id"],data["native_run_id"],
+                 data["model_sha256"],data["candidate_id"])==
+                 (s["case_id"],oid,run,s["model_sha256"],candidate_id),
+            "original protected summary scope differs")
+    if failed:
+        evidence=data[failure]
+        require(isinstance(evidence,dict) and set(evidence)=={"type","message"}
+                and all(isinstance(evidence[k],str) for k in evidence)
+                and bool(evidence["type"]) and data["saved"] is None
+                and data["artifacts"]==[] and data["observations"]=={}
+                and isinstance(data["evidence"],list) and bool(data["evidence"]),
+                "failed execution cannot contain comparable results")
+    else:
+        require(isinstance(data["saved"],dict) and data["saved"].get("reopened_nonempty") is True
+                and isinstance(data["artifacts"],list) and bool(data["artifacts"])
+                and isinstance(data["observations"],dict),"exact reopened candidate result required")
+    if failed or not row["released"]:
+        # Exactly reconstruct the adapter proof, from the existing
+        # immutable summary bound by the independently verified terminal event.
+        # Never construct a proof from a boot time or an absent output.
+        owned=data.get("owned_terminal") if failed else data["saved"].get("owned_terminal")
+        fields={"job_id","operation_id","native_run_id","pid","created_at","active_processes",
+                "stop_requested_ns","exit_observed_ns","exit_code","evidence_sha256"}
+        require(isinstance(owned,dict) and set(owned)==fields
+                and owned["operation_id"]==oid and type(owned["active_processes"]) is int
+                and owned["active_processes"]==0 and type(owned["exit_code"]) is int
+                and owned["exit_observed_ns"]==phases["terminal"]["at_ns"]
+                and content_digest({k:v for k,v in owned.items() if k!="evidence_sha256"})
+                    ==owned["evidence_sha256"],
+                "original owned terminal proof required")
+        stop=owned["stop_requested_ns"]
+        if failed:
+            require(stop is None or (type(stop) is int and
+                    phases["end"]["at_ns"]<=stop<=owned["exit_observed_ns"]),
+                    "failure stop must follow the original solver return")
+        else:
+            require(owned["exit_code"]==0 and stop is None,
+                    "original normal owned terminal proof required")
+        proof=dict(owned,owned_evidence_sha256=owned["evidence_sha256"],evidence_sha256=sha)
+        if row["released"]:
+            require(row["proof"]==dict(native_stopped=True,evidence=proof),
+                    "original release proof differs from the protected failure summary")
+    else:
+        proof=row["proof"]["evidence"]
+    require(proof["job_id"]==row["job_id"] and proof["native_run_id"]==run
+            and proof["active_processes"]==0 and proof["evidence_sha256"]==sha,
+            "terminal evidence does not bind protected summary")
     root=Path(s["output_root"])
     for ref in data["artifacts"]:
         require(isinstance(ref,dict) and set(ref)=={"path","sha256"} and digest(ref["sha256"]),
@@ -283,19 +334,29 @@ def _read_result(c,clock,trial,candidate_id,authority,sid,protect):
         p=canonical(ref["path"])
         require(p.is_file() and p.is_relative_to(root) and sha_file(p)==ref["sha256"],
                 "original output artifact changed or outside scope")
-    require(any(ref["path"]==data["saved"].get("result_path") and
+    require(failed or any(ref["path"]==data["saved"].get("result_path") and
                 ref["sha256"]==data["saved"].get("result_sha256") for ref in data["artifacts"]),
             "reopened artifact not retained")
     ref={"path":str(path),"sha256":sha}
     require_verified(authority,"ua_original_native_result",{"scope":s,"summary":data,"reference":ref,
                      "original_request":req,"terminal":proof,"phases":phases})
+    if not row["released"]:
+        # The same terminal verification already required by finalize(), not a
+        # new reconciliation grant or administrator signature. Read the clock
+        # and retained terminal proof before releasing the original claim only.
+        require_verified(authority,"native_solve_terminal",{"scope":s,"proof":proof})
+        c.release(row["job_id"],row["owner"],{"native_stopped":True,"evidence":proof})
     # Per-operation clock evidence is stable even after subsequent case trials.
+    start_ns = interval_start(phases["start"], phases["end"])
     result=dict(operation=s,operation_id=oid,native_run_id=run,resource_id=c.resource_id,
-                job_id=row["job_id"],status="OBSERVATION_COMPLETE",artifacts=data["artifacts"],
+                job_id=row["job_id"],status=(
+                    "SOLVE_FAILED" if failure=="solve_failure" else
+                    "SAVE_FAILED" if failed else "OBSERVATION_COMPLETE"),
+                artifacts=data["artifacts"],
                 saved=data["saved"],terminal=proof,case_clock={
                     "contract_sha256":contract["contract_sha256"],
-                    "start_ns":phases["start"]["at_ns"],"end_ns":phases["end"]["at_ns"],
-                    "verified_elapsed_ns":phases["end"]["at_ns"]-phases["start"]["at_ns"]})
+                    "start_ns":start_ns,"end_ns":phases["end"]["at_ns"],
+                    "verified_elapsed_ns":phases["end"].get("elapsed_mono_ns", phases["end"]["at_ns"]-start_ns)})
     return result,ref,data["observations"]
 
 
@@ -406,8 +467,12 @@ def inspect_original_case_cycle(project,*,runtime,authority,administrator_sid,
                     observations.append(dict(operation_id=oid,status="NEVER_STARTED_RECONCILED"))
                 else:
                     result,reference,values=_read_result(c,clock,trial,candidate["candidate_id"],authority,state_sid,protect)
-                    checks,numeric=compare_observations(case["spec"]["acceptance_spec"],values,"COMPLETED")
-                    observations.append(dict(operation_id=oid,status="ORIGINAL_RESULT_READ_BACK",
+                    readback={"SAVE_FAILED":"ORIGINAL_SAVE_FAILURE_READ_BACK",
+                              "SOLVE_FAILED":"ORIGINAL_SOLVE_FAILURE_READ_BACK"}.get(result["status"])
+                    checks,numeric=compare_observations(case["spec"]["acceptance_spec"],values,
+                                                        "FAIL" if readback else "COMPLETED")
+                    observations.append(dict(operation_id=oid,
+                        status=readback or "ORIGINAL_RESULT_READ_BACK",
                         summary=reference,criteria=checks,numeric_comparison_status=numeric,
                         final_scientific_pass=False))
         results.append(dict(case_id=cid,clock=clock.status(),operations=observations))
@@ -431,6 +496,7 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
     clocks=_original_clocks(project,c,authority,now_ns)
     ctrl=ClosedLoopController(root)
     completed=[]
+    failed_cases=[]
     # Validate already retained prefixes before *any* new work. Persist only
     # on the selected case below, using existing snapshot compare-and-swap.
     if _appendable(project):
@@ -472,7 +538,13 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
             if row is not None:
                 require(old is not None,"original claim lacks original case binding")
                 if not row["released"]:
-                    return dict(status="HOLD_ORIGINAL_NATIVE_OPERATION",case_id=cid,operation_id=oid,completed=completed)
+                    _,retained=clock.attempt(oid)
+                    if (row["kind"]=="native_solve" and row["state"] in {"running","stopping"}
+                            and set(retained or {})=={"reserve","start","end","terminal"}
+                            and Path(trial["summary_path"]).is_file()):
+                        _read_result(c,clock,trial,candidate_id,authority,state_sid,protect,finish_release=True)
+                    else:
+                        return dict(status="HOLD_ORIGINAL_NATIVE_OPERATION",case_id=cid,operation_id=oid,completed=completed)
             else:
                 require(archived is None and run not in state["runs"],"original claim missing for recorded run")
                 view=clock.status()
@@ -553,7 +625,7 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
             return dict(status="AWAITING_APPROVED_CANDIDATES",case_id=cid,completed=completed,
                         clock=clock.status(),scientific_acceptance="NOT_ESTABLISHED")
         archive=state.get("native_candidate_archive",{})
-        recovered=any(x["run"]["status"]=="NOT_RUN" for x in archive.values())
+        recovered=any(x["run"]["status"]!="COMPLETED" for x in archive.values())
         completed_native=any(x["run"]["status"]=="COMPLETED" for x in archive.values())
         final=dict(case_id=cid,project_sha256=project_sha256(project),
                    clock=clock.status(),candidate_archive=archive,
@@ -570,5 +642,10 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
         if existing is None:
             state["ua_cycle_final"]=final
             ctrl.store.save(state)
+        if any(x["run"]["status"]=="FAIL" for x in archive.values()):
+            failed_cases.append(cid)
         completed.append(cid)
+    if failed_cases:
+        return dict(status="APPROVED_CASES_SETTLED_WITH_FAILURE",completed=completed,
+                    failed_cases=failed_cases,scientific_acceptance="NOT_ESTABLISHED")
     return dict(status="APPROVED_CASES_COMPLETED",completed=completed,scientific_acceptance="NOT_ESTABLISHED")

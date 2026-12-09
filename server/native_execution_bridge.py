@@ -245,18 +245,29 @@ class NativeExecutionBridge:
         if remaining<=0:
             self._stop()
             raise ValueError("native budget/grant exhausted before solver release")
+        self._deadline_mono_ns=time.monotonic_ns()+remaining
         self._timer=self.timer_factory(remaining/NS,self._stop)
         self._timer.daemon=True
         self._timer.start()
+        if not deferred_start:
+            self.commit_native_release()
+        return {"remaining_at_barrier_ns":remaining,"watchdog_armed":True}
+
+    def commit_native_release(self):
+        """Last durable transition before sending the one-time release to the Worker."""
+        self._check_release_deadline()
         try:
             self.c.transition(self._row["job_id"],self._row["owner"],"running")
         except BaseException:
             self._stop()
             raise
-        if self._stop_attempted or self.now_ns()>=self._scope["expires_ns"]:
+        self._check_release_deadline()
+
+    def _check_release_deadline(self):
+        if (self._timer is None or self._stop_attempted or self.now_ns()>=self._scope["expires_ns"]
+                or time.monotonic_ns()>=self._deadline_mono_ns):
             self._stop()
             raise ValueError("watchdog or grant expired before native solve release")
-        return {"remaining_at_barrier_ns":remaining,"watchdog_armed":True}
 
     def observed_native_start(self):
         """Record actual worker start after release, never infer from ready."""
@@ -270,13 +281,14 @@ class NativeExecutionBridge:
 
     def native_solve_ended(self):
         """Actual native phase-end evidence; saving is not charged afterwards."""
-        self._claim("running")
-        event=self.observe_phase("end",self._scope,self._run)
-        result=self._clock_append("end",event)
+        # The enrolled adapter calls this after its bound solver return. The
+        # outer supervisor remains active while accounting verifies the evidence.
         if self._timer is not None:
             self._timer.cancel()
             self._timer.join()
-        return result
+        self._claim("running")
+        event=self.observe_phase("end",self._scope,self._run)
+        return self._clock_append("end",event)
 
     def finalize(self):
         """Only verified owned process termination can release canonical claim."""
@@ -428,6 +440,7 @@ def execute_enrolled(bridge,scope,*,native_run_id,capability_receipt,adapter):
         adapter.prepare_held()
         if held:
             adapter.solve_held(arm=lambda:bridge.before_native_solve(deferred_start=True),
+                               before_release=bridge.commit_native_release,
                                started=bridge.observed_native_start,returned=bridge.native_solve_ended)
         else:
             bridge.before_native_solve()

@@ -22,18 +22,18 @@ def run(output,require_hypothesis=False,tlc_jar=None,require_tlc=False):
     report['feature_map']=json.loads(invoke([sys.executable,'scripts/verification_gate.py','feature-map']))
     report['bounded_python']=json.loads(invoke([sys.executable,'scripts/verification_state.py']))
     report['targeted_mutations']=json.loads(invoke([sys.executable,'scripts/verification_mutations.py'],timeout=600))
-    report['tlc']='NOT_RUN_DEPENDENCY_MISSING'
-    if tlc_jar:
-        with tempfile.TemporaryDirectory() as tmp:
-            log=invoke(['java','-cp',str(Path(tlc_jar).resolve()),'tlc2.TLC','-workers','1','-metadir',tmp,'-config','Coordination.cfg','Coordination.tla'],ROOT/'docs/formal')
-            if 'No error has been found' not in log: raise RuntimeError('TLC success message missing')
-            report['tlc']='PASS';report['tlc_output']=log[-5000:]
-        with tempfile.TemporaryDirectory() as tmp:
-            recovery=invoke(['java','-cp',str(Path(tlc_jar).resolve()),'tlc2.TLC','-workers','1','-metadir',tmp,'-config','RecoveryLifecycle.cfg','RecoveryLifecycle.tla'],ROOT/'docs/formal')
-            if 'No error has been found' not in recovery: raise RuntimeError('Recovery lifecycle TLC success message missing')
-            report['recovery_tlc']='PASS';report['recovery_tlc_output']=recovery[-5000:]
-    else:
-        report['recovery_tlc']='NOT_RUN_DEPENDENCY_MISSING'
+    for key, model in (("tlc", "Coordination"), ("recovery_tlc", "RecoveryLifecycle"),
+                       ("held_release_tlc", "HeldRelease")):
+        report[key] = "NOT_RUN_DEPENDENCY_MISSING"
+        if tlc_jar:
+            with tempfile.TemporaryDirectory() as tmp:
+                log = invoke(["java", "-cp", str(Path(tlc_jar).resolve()), "tlc2.TLC",
+                              "-workers", "1", "-metadir", tmp, "-config", model + ".cfg",
+                              model + ".tla"], ROOT / "docs/formal")
+            if "No error has been found" not in log:
+                raise RuntimeError(model + " TLC success message missing")
+            report[key] = "PASS"
+            report[key + "_output"] = log[-5000:]
     output=Path(output).resolve()
     report['package']=json.loads(invoke([sys.executable,'scripts/release.py','--output',str(output)]))
     with zipfile.ZipFile(output) as z:
@@ -41,7 +41,7 @@ def run(output,require_hypothesis=False,tlc_jar=None,require_tlc=False):
         m=json.loads(z.read('paper2simu/RELEASE_MANIFEST.json'))
         names={r['path'] for r in m['files']}
         required={'scripts/verification_gate.py','scripts/verification_state.py','scripts/verification_eval.py','scripts/verification_release_gate.py','scripts/verification_mutations.py','docs/formal/Coordination.tla','docs/formal/Coordination.cfg','benchmarks/agent-feature-map.json','schemas/verification-receipt.schema.json','references/recovery-history.json'}
-        required.update({'docs/formal/RecoveryLifecycle.tla','docs/formal/RecoveryLifecycle.cfg'})
+        required.update({'docs/formal/RecoveryLifecycle.tla','docs/formal/RecoveryLifecycle.cfg','docs/formal/HeldRelease.cfg','docs/formal/HeldRelease.tla'})
         required.update({'server/case_clock.py','server/reliability.py','benchmarks/runtime-capability-contract.json','docs/runtime-reliability-v0.6.1.md','tests/test_runtime_capability_contract.py'})
         required.update({'server/historical_evidence.py', 'server/historical_ledger.py', 'tests/test_historical_evidence.py', 'tests/test_historical_ledger.py', 'docs/historical-ledger.md', 'docs/historical-evidence.md', 'tests/test_historical_recovery.py'})
         required.update(p.relative_to(ROOT).as_posix() for p in (ROOT/'agent-knowledge/packs').rglob('*') if p.is_file())
