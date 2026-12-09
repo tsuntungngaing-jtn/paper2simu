@@ -17,3 +17,7 @@ All tasks are proposed, NOT_RUN. Dependencies are development dependencies, not 
 - DT-003: docs/native-last-mile-v066.md, docs/execution-recovery-ea-v066.md, historical deployment artifacts (private).
 - DT-004/005: docs/agent-observability-v065.md, scripts/agent_progress.py, server/pc10_progress.py, paper2simu-execution-trace/SKILL.md.
 - DT-006/007: docs/execution-continuity-v066.md, docs/native-first-v066.md, prompts/unified-acceptance.md, original resource/clock contract. Use only actual authorized resource and separate fixture budgets. Do not convert CI into field PASS.
+
+## EDR-006 architecture rehabilitation
+
+Scope covers the DT-003 version comparison and DT-006 recovery contracts. Three coordinated writers now consume the same verified history snapshot. Runtime owns the submission budget calculation. WorkflowStore publishes a case only after its file replacement succeeds. The regression entry points are tests/test_history_admission_architecture.py, tests/test_workflow_publication.py, tests/test_execution_boundaries.py, and tests/test_native_execution_bridge.py. Field acceptance remains with the licensed compute node under its original deadline and scientific contract.

@@ -154,6 +154,19 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],90*NS)
         self.assertEqual(self.clock.status()["remaining_settled_ns"],150*NS)
         self.assertTrue(all(row["released"] for row in self.c.inspect()))
+    def test_running_child_prevents_terminal_release(self):
+        scope = self.scope()
+        self.bridge.reserve(scope, native_run_id="run1", capability_receipt=self.capability(scope))
+        self.bridge.begin_preparation()
+        self.bridge.before_native_solve()
+        self.now += NS
+        self.bridge.native_solve_ended()
+        original = self.bridge.verify_terminal
+        self.bridge.verify_terminal = lambda *args: dict(original(*args), active_processes=1)
+        with self.assertRaisesRegex(ValueError, "owned termination"):
+            self.bridge.finalize()
+        self.assertFalse(self.c.get(operation_id=scope["operation_id"])["released"])
+
     def test_watchdog_and_restart_reconciliation(self):
         scope=self.scope()
         info=self.bridge.reserve(scope,native_run_id="run1",capability_receipt=self.capability(scope))
