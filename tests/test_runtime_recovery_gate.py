@@ -125,13 +125,20 @@ class RuntimeRecoveryGateTests(unittest.TestCase):
         r = Runtime(output_root=root)
         self.addCleanup(r.executor.shutdown)
         with patch.object(r.executor, "submit", side_effect=RuntimeError("executor closed")):
-            result = r._queue_job(self.job(), lambda: self.fail("native called"))
+            result = r._queue_job(dict(self.job(), runtime_id=r.runtime_id), lambda: self.fail("native called"))
         self.assertEqual(result["error"], "JOB_SCHEDULING_FAILED")
         self.assertIsNone(result["claim_release_error"])
         row = c.get(operation_id="new-op")
         self.assertTrue(row["released"])
         self.assertTrue(row["proof"]["never_started"])
         self.assertEqual(json.loads((root/"job-manifests/new.json").read_text())["status"], "failed")
+        for observer in (r, Runtime(output_root=root)):
+            if observer is not r:
+                self.addCleanup(observer.executor.shutdown)
+            view=observer.job_status("new")
+            self.assertEqual(view["status"],"failed")
+            self.assertEqual(view["native_lifecycle"],"NOT_STARTED")
+            self.assertFalse(view["resource_retained"])
         self.assertTrue(c.reserve("next", {}, "next-owner", "shared_call"))
 
     def test_rejected_submit_after_enqueue_cannot_enter_native(self):
@@ -158,7 +165,8 @@ class RuntimeRecoveryGateTests(unittest.TestCase):
         self.addCleanup(r.executor.shutdown)
         f = Future()
         with patch.object(r.executor, "submit", return_value=f):
-            self.assertTrue(r._queue_job(self.job(), lambda: self.fail("native called"))["success"])
+            self.assertTrue(r._queue_job(dict(self.job(), runtime_id=r.runtime_id),
+                                         lambda: self.fail("native called"))["success"])
         persist = r._persist
         failures = []
         def flaky(jid):

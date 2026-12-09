@@ -6,7 +6,9 @@ TESTS=['test_recovery_memory.py','test_release.py','test_multi_agent_v051.py','t
 
 
 def invoke(args,cwd=ROOT,timeout=240):
-    p=subprocess.run(args,cwd=cwd,check=True,capture_output=True,text=True,timeout=timeout)
+    p=subprocess.run(args,cwd=cwd,capture_output=True,text=True,timeout=timeout)
+    if p.returncode:
+        raise RuntimeError(f"verification command failed ({p.returncode}): {args!r}\n{p.stdout[-12000:]}\n{p.stderr[-4000:]}")
     return p.stdout.strip()
 
 
