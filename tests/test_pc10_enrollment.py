@@ -120,6 +120,83 @@ class Preparation(unittest.TestCase):
         self.assertFalse(Path(ready["draft"]["production_clock"]).exists())
         self.assertFalse(Path(ready["draft"]["coordination_db"]).exists())
 
+    def test_real_registered_scope_and_preapproved_method_reaches_production(self):
+        """F04 after: real policy/guard/Coordinator/clock; only OS/vendor boundary controlled."""
+        from datetime import datetime, timezone
+        from functools import partial
+        from server import current_resource_admission as admission
+        from server import pc10_native_entry as entry, pc10_research
+        from test_pc10_native_entry import ControlledWorker
+
+        self.p.update(submission_window_expires_ns=None, authorization_expires_ns=time.time_ns()+10**12)
+        for i, op in enumerate([*self.p["fixtures"],self.p["production"]]):
+            model=self.out/("model-%d.mph" % i)
+            model.write_bytes(("controlled input %d" % i).encode())
+            op["preparation"].update(model_path=str(model),mph_sha256=policy.sha_file(model),
+                result_path=str(self.out/("result-%d.mph" % i)),
+                progress_path=str(self.out/("progress-%d.log" % i)))
+            op["cap_seconds"]=8
+        ev=self.record["observations"]
+        self.record["current_admission"]=dict(schema="current-resource-admission/task/1",
+            resource_id="original",host=self.record["host"],roots=self.record["roots"],
+            authorization_expires_ns=self.p["authorization_expires_ns"],epoch_id="controlled",
+            license_type="CPU_LOCKED",license_evidence=ev,coverage_evidence=ev,records=[],
+            excluded_entries=[dict(entry_id="legacy",kind="WINDOWS_SERVICE",name="Legacy",
+                                   command_fragments=["legacy.py"],evidence=ev)])
+        self.request.write_text(json.dumps(self.p))
+        self.receipt.write_text(json.dumps(self.record))
+        draft=enrollment.prepare_registration(self.request,self.receipt)
+        self.assertEqual(draft["status"],"REGISTRATION_DRAFT_READY",draft["blockers"])
+        p=draft["draft"]
+        # Simulate the independently issued method evidence at the existing
+        # protected resource boundary. Never write test authority to a real host.
+        method=self.root/"approved-method.json"
+        method.write_text(json.dumps(dict(schema="pc10-approved-phase-method/1",method="COMSOL_RUNALL_CALL",
+            decision="ORIGINAL_CONTRACT_METHOD_APPROVED_FOR_QUALIFICATION",
+            contract_sha256=p["clock_contract"]["contract_sha256"],
+            production_mph_sha256=p["production"]["preparation"]["mph_sha256"],
+            source_sha256=p["source_sha256"],worker_python_sha256=p["worker_python_sha256"],
+            fixture_plan_sha256=content_digest(p["fixtures"]),vendor_build="test-build",
+            production_solver_tag="sol1",reviewer="controlled independent method evidence",
+            phase_observations=ev)))
+        self.record["phase_method_review"]=dict(path=str(method),sha256=policy.sha_file(method))
+        self.receipt.write_text(json.dumps(self.record))
+        ready=enrollment.prepare_registration(self.request,self.receipt)
+        self.assertEqual(ready["status"],"REGISTRATION_DRAFT_READY",ready["blockers"])
+        prepared=self.root/"prepared.json"
+        prepared.write_text(json.dumps(ready["draft"]))
+        target=self.root/"registered.json"
+        live={"boot":datetime.fromtimestamp(1000,timezone.utc).isoformat(),
+              "processes":[{"ProcessId":999999,"Name":"System"}],
+              "services":[{"Name":"Legacy","State":"Stopped","StartMode":"Disabled"}],"tasks":[]}
+        actual_current=admission.current_records
+        actual_run=entry.run_one
+        with patch.object(policy,"windows_admin",return_value={"sid":"test-sid","pid":100,"birth_ns":1}), \
+             patch.object(policy,"source_digest",return_value="b"*64), \
+             patch.object(entry,"protected",side_effect=lambda p,sid:Path(p)), \
+             patch.object(pc10_research,"protected",side_effect=lambda p,sid:Path(p)), \
+             patch.object(admission,"current_records",side_effect=partial(actual_current,observer=lambda:live)), \
+             patch.object(entry,"run_one",side_effect=partial(actual_run,worker_factory=ControlledWorker)), \
+             patch.dict("os.environ",{"PAPER2SIMU_REQUIRE_A04_GATE":"0"}):
+            self.assertEqual(policy.register_policy(prepared,target)["status"],"LOCAL_POLICY_REGISTERED")
+            loaded=policy.LocalPolicy(target)
+            original=target.read_bytes()
+            ControlledWorker.created=[]
+            result=entry.run(loaded)
+            self.assertEqual(result["production"]["status"],"OBSERVATION_COMPLETE",result)
+            self.assertTrue(result["production"]["resource_released"])
+            self.assertEqual(result["production"]["case_clock"]["budget_ns"],14400*10**9)
+            self.assertGreater(result["production"]["case_clock"]["verified_elapsed_ns"],0)
+            c,_=entry.open_domain(loaded)
+            self.assertEqual(len(c.inspect()),3)
+            self.assertTrue(all(x["released"] for x in c.inspect()))
+            prod=c.get(operation_id=loaded.data["production"]["operation_id"])
+            self.assertEqual(len(prod["request"]["phase_review_sha256"]),64)
+            self.assertFalse((loaded.audit/"attached-phase-review.json").exists())
+            self.assertEqual(entry.run(policy.LocalPolicy(target)),result)
+            self.assertEqual(len(ControlledWorker.created),3)
+            self.assertEqual(target.read_bytes(),original)
+
     def test_incomplete_current_scope_rejected_before_registration(self):
         self.p.update(submission_window_expires_ns=None,authorization_expires_ns=None)
         self.record["current_admission"]=dict(schema="current-resource-admission/task/1",
