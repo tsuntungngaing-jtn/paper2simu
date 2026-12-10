@@ -48,6 +48,7 @@ class Preparation(unittest.TestCase):
         for mod,name,value in ((enrollment,"windows_admin",lambda:{"sid":"test-sid"}),
                                (enrollment,"protected",lambda path,sid:Path(path)),
                                (policy,"protected",lambda path,sid:Path(path)),
+                               (__import__("server.current_resource_admission",fromlist=["protected"]),"protected",lambda path,sid:Path(path)),
                                (enrollment,"canonical",lambda path,*args:Path(path)),
                                (enrollment,"source_digest",lambda:"b"*64)):
             x=patch.object(mod,name,side_effect=value);x.start();self.addCleanup(x.stop)
@@ -87,6 +88,12 @@ class Preparation(unittest.TestCase):
             schema="current-resource-admission/task/1", resource_id="original",
             host=self.record["host"], roots=self.record["roots"],
             authorization_expires_ns=self.p["authorization_expires_ns"])
+        scope=self.record["current_admission"]
+        ev=self.record["observations"]
+        scope.update(epoch_id="controlled",license_type="CPU_LOCKED",
+                     license_evidence=ev,coverage_evidence=ev,records=[],
+                     excluded_entries=[dict(entry_id="legacy",kind="WINDOWS_SERVICE",name="Legacy",
+                                            command_fragments=["legacy.py"],evidence=ev)])
         self.request.write_text(json.dumps(self.p))
         self.receipt.write_text(json.dumps(self.record))
         original = self.request.read_bytes()
@@ -112,6 +119,20 @@ class Preparation(unittest.TestCase):
         self.assertEqual(self.request.read_bytes(),original)
         self.assertFalse(Path(ready["draft"]["production_clock"]).exists())
         self.assertFalse(Path(ready["draft"]["coordination_db"]).exists())
+
+    def test_incomplete_current_scope_rejected_before_registration(self):
+        self.p.update(submission_window_expires_ns=None,authorization_expires_ns=None)
+        self.record["current_admission"]=dict(schema="current-resource-admission/task/1",
+            resource_id="original",host=self.record["host"],roots=self.record["roots"],
+            authorization_expires_ns=None)
+        self.request.write_text(json.dumps(self.p))
+        self.receipt.write_text(json.dumps(self.record))
+        result=enrollment.prepare_registration(self.request,self.receipt)
+        self.assertEqual(result["status"],"REGISTRATION_DRAFT_BLOCKED")
+        self.assertIn("CURRENT_RESOURCE_SCOPE_INVALID",{b["code"] for b in result["blockers"]})
+        with self.assertRaisesRegex(PermissionError,"current scope differs"):
+            enrollment.verify_registration_binding(result["draft"],"test-sid")
+        self.assertFalse(Path(result["draft"]["coordination_db"]).exists())
 
     def test_task_lifetime_cannot_be_inferred_from_null_or_old_window(self):
         self.p.update(submission_window_expires_ns=None, authorization_expires_ns=None)

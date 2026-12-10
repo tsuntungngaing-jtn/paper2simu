@@ -313,6 +313,9 @@ def prepare_registration(request, receipt_path=None, *, window_path=None):
                     "ORIGINAL_LEDGER_UNAVAILABLE_OR_CONFLICTING")
     if not blockers:
         observe("policy",lambda:validate_policy(p),"POLICY_VALIDATION_FAILED")
+    if not blockers and actual_receipt is not None:
+        observe("resource_receipt",lambda:verify_current_scope(p,actual_receipt,sid),
+                "CURRENT_RESOURCE_SCOPE_INVALID")
     require(path.read_bytes()==raw,"original draft changed during read-only preparation")
     phase="DEFERRED_UNTIL_ORIGINAL_FIXTURE_OBSERVATIONS" if p.get("phase_review") is None else "REFERENCE_PRESENT_NOT_YET_VALIDATED"
     return {"status":"REGISTRATION_DRAFT_READY" if not blockers else "REGISTRATION_DRAFT_BLOCKED",
@@ -378,6 +381,12 @@ def verify_fixture_binding(p, receipt, sid):
             "test-only allocation cannot reinterpret disputed production history")
 
 
+def verify_current_scope(p, receipt, sid):
+    from types import SimpleNamespace
+    from .current_resource_admission import validate_current_scope
+    return validate_current_scope(SimpleNamespace(data=p, receipt=receipt, sid=sid))
+
+
 def verify_registration_binding(p,sid):
     if fixture_only(p):
         verify_fixture_binding(p, read_ref(p["resource_receipt"], sid), sid)
@@ -386,6 +395,7 @@ def verify_registration_binding(p,sid):
     receipt=read_ref(p["resource_receipt"],sid)
     evidence=resolve_binding(p,receipt,sid)
     task_lifetime(p,receipt)
+    verify_current_scope(p,receipt,sid)
     require(all(p[k]==evidence[k] for k in ("resource_id",*BINDINGS,"clock_contract"))
             and p["production"]["case_id"]==evidence["production.case_id"],
             "registration differs from actual retained enrollment binding")

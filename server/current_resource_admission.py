@@ -46,7 +46,8 @@ def observe_local():
                                     check=True, capture_output=True, encoding="utf-8", timeout=30).stdout)
 
 
-def _controls(policy, operation_id, *, idle, observer):
+def validate_current_scope(policy, operation_id=None):
+    """Common protected receipt contract, without live OS or allocation probes."""
     p = policy.data
     scope = getattr(policy, "receipt", {}).get("current_admission")
     if scope is None:
@@ -84,11 +85,11 @@ def _controls(policy, operation_id, *, idle, observer):
                 and binding.get("case_id") == contract["case_id"]
                 and binding.get("clock_contract_sha256") == content_digest(contract),
                 "task admission requires original enrollment contract")
-        require(operation_id in actual_ops, "operation outside enrolled task plan")
+        require(operation_id is None or operation_id in actual_ops, "operation outside enrolled task plan")
     else:
         ops = scope["operation_ids"]
         require(isinstance(ops, list) and len(set(ops)) == len(ops) and set(ops) <= actual_ops
-                and operation_id in ops, "operation not covered by actual administrator disposition")
+                and (operation_id is None or operation_id in ops), "operation not covered by actual administrator disposition")
     require(scope["license_type"] in {"CPU_LOCKED", "NAMED_SINGLE_USER", "FLOATING_NETWORK", "OTHER"},
             "actual license type required, not assumed network pool")
     # The actual administrator must attest that the relevant physical
@@ -96,14 +97,6 @@ def _controls(policy, operation_id, *, idle, observer):
     # records are not inferred from the local OS probes below.
     _refs(scope["license_evidence"], policy.sid)
     _refs(scope["coverage_evidence"], policy.sid)
-    observed = observer()
-    require(isinstance(observed, dict) and set(observed) == {"boot", "processes", "services", "tasks"}
-            and all(isinstance(observed[k], list) for k in ("processes", "services", "tasks"))
-            and observed["processes"], "incomplete actual Windows inventory")
-    boot = datetime.fromisoformat(observed["boot"].replace("Z", "+00:00"))
-    require(boot.tzinfo is not None and 0 < boot.timestamp() <= time.time(), "invalid actual boot boundary")
-    services = {x["Name"].casefold(): x for x in observed["services"]}
-    tasks = {(x["TaskPath"] + x["TaskName"]).casefold(): x for x in observed["tasks"]}
     entries = scope["excluded_entries"]
     require(isinstance(entries, list) and entries, "actual uncoordinated entry inventory required")
     seen = set()
@@ -117,6 +110,30 @@ def _controls(policy, operation_id, *, idle, observer):
                 "exact excluded producer identity required")
         seen.add(e["entry_id"])
         _refs(e["evidence"], policy.sid)
+    require(isinstance(scope["records"], list), "explicit original record inventory required")
+    for item in scope["records"]:
+        require(isinstance(item, dict) and set(item) == {"manifest", "origin"}
+                and all(isinstance(ref, dict) and set(ref) == {"path", "sha256"}
+                        and isinstance(ref["path"], str) and ref["path"] and digest(ref["sha256"])
+                        for ref in item.values()), "exact history association required")
+    return scope
+
+
+def _controls(policy, operation_id, *, idle, observer):
+    scope = validate_current_scope(policy, operation_id)
+    if scope is None:
+        return None
+    observed = observer()
+    require(isinstance(observed, dict) and set(observed) == {"boot", "processes", "services", "tasks"}
+            and all(isinstance(observed[k], list) for k in ("processes", "services", "tasks"))
+            and observed["processes"], "incomplete actual Windows inventory")
+    boot = datetime.fromisoformat(observed["boot"].replace("Z", "+00:00"))
+    require(boot.tzinfo is not None and 0 < boot.timestamp() <= time.time(), "invalid actual boot boundary")
+    services = {x["Name"].casefold(): x for x in observed["services"]}
+    tasks = {(x["TaskPath"] + x["TaskName"]).casefold(): x for x in observed["tasks"]}
+    seen = set()
+    for e in scope["excluded_entries"]:
+        seen.add(e["entry_id"])
         name = e["name"].casefold()
         if e["kind"] == "WINDOWS_SERVICE":
             service = services.get(name, {})

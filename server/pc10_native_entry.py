@@ -20,7 +20,7 @@ from .persistent_native_clock import PersistentNativeClock
 from .pc10_comsol_host import OwnedComsolWorker
 from .pc10_native_policy import (LocalPolicy, canonical, durable, protected, read_ref,
                                  require, sha_file, source_digest, windows_admin, register_policy, fixture_only, fixture_grant_digest,
-                                 task_lifetime)
+                                 task_lifetime, DeploymentMismatch)
 from .review_authority import content_digest
 
 
@@ -234,10 +234,24 @@ def wait_for_known_claim(policy, c):
     expected = details.get("worker") if isinstance(details, dict) else None
     scope = row["request"].get("scope") or {}
     require(row["kind"] in {"native_fixture", "native_solve"}
-            and row["state"] in {"running", "stopping"}
+            and row["state"] in {"reserved", "launching", "running", "stopping"}
             and isinstance(scope, dict) and scope.get("resource_id") == c.resource_id
-            and type(scope.get("expires_ns")) is int and time.time_ns() < scope["expires_ns"]
-            and isinstance(expected, dict) and set(expected) == {"pid", "birth_ns", "sid"}
+            and type(scope.get("expires_ns")) is int and time.time_ns() < scope["expires_ns"],
+            "unreleased resource claim has no verified live local owner; recover original claim")
+    # A cooperating reservation may be observed before the Worker identity
+    # is published, or after its stopping transition. Wait only for a bounded
+    # observed transition/release. Never infer release or renew a claim.
+    if row["state"] in {"reserved", "launching"} or (row["state"] == "stopping" and expected is None):
+        for _ in range(10):
+            policy.recheck()
+            policy.check_submission_window()
+            time.sleep(.2)
+            latest = c.get(job_id=row["job_id"])
+            require(latest is not None, "original claim disappeared")
+            if latest["released"] or latest["state"] != row["state"] or latest.get("details") != row.get("details"):
+                return row["job_id"]
+        raise PermissionError("original native transition not confirmed; recover original claim")
+    require(isinstance(expected, dict) and set(expected) == {"pid", "birth_ns", "sid"}
             and type(expected["pid"]) is int and expected["pid"] > 0
             and type(expected["birth_ns"]) is int and expected["birth_ns"] > 0
             and expected["sid"] == policy.sid,
@@ -636,7 +650,10 @@ def run_queue(path):
     policies=[]
     for ref in queue["policies"]:
         read_ref(ref,sid)
-        p=LocalPolicy(ref["path"])
+        # Validate the entire immutable queue structurally, without letting
+        # a later task's expired grant or deployment pin prevent an earlier
+        # eligible task from starting. Writable checks occur at dispatch.
+        p=LocalPolicy(ref["path"], observation_only=True)
         require(p.sha==ref["sha256"] and "research" in p.data,
                 "exact original research policy required")
         policies.append(p)
@@ -673,8 +690,15 @@ def run_queue(path):
         if not lifetime_queue:
             require(len({p.effective_submission_window_ns() for p in policies})==1,
                     "queue effective management windows differ")
-        p.recheck()
-        result=run(p)
+        try:
+            active = LocalPolicy(p.path)
+            require(active.sha == p.sha, "approved queue policy changed")
+            active.recheck()
+        except (PermissionError, DeploymentMismatch) as exc:
+            return {"status":"QUEUE_HOLD","cases":reports,
+                    "next_case":p.data["clock_contract"]["case_id"],
+                    "reason":str(exc),"blocked_before_dispatch":True}
+        result=run(active)
         reports.append({"case_id":p.data["clock_contract"]["case_id"],"result":result})
         if not isinstance(result.get("production"),dict) or result["production"].get("handoff") is not True:
             return {"status":"QUEUE_HOLD","cases":reports,"next_case":None,
