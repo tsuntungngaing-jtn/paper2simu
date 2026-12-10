@@ -15,6 +15,7 @@ import time
 from .historical_evidence import _check_execution_times
 from .native_first import digest
 from .pc10_native_policy import canonical, protected, read_ref, require, sha_file
+from .review_authority import content_digest
 
 
 def _refs(refs, sid):
@@ -53,19 +54,38 @@ def _controls(policy, operation_id, *, idle, observer):
     require(p["execution_profile"] == "BASELINE_SINGLE_WRITER" and p["strict_required"] is False
             and p["review_requirement"] == "ADVISORY" and p["human_hold"] is False
             and p["independent_veto"] is False, "strict/mandatory gates cannot use current local baseline")
-    require(isinstance(scope, dict) and set(scope) == {
-        "schema", "epoch_id", "resource_id", "host", "roots", "operation_ids",
-        "license_type", "license_evidence", "coverage_evidence", "excluded_entries", "records"}
-        and scope["schema"] == "current-resource-admission/1"
+    # Explicit task scope is a new issuer-selected receipt interpretation,
+    # never inferred from the legacy operation allowlist. The original
+    # enrollment binding is the task identity; do not store a second copy.
+    task_scoped = isinstance(scope, dict) and scope.get("schema") == "current-resource-admission/task/1"
+    fields = {"schema", "epoch_id", "resource_id", "host", "roots",
+              "license_type", "license_evidence", "coverage_evidence", "excluded_entries", "records"}
+    if not task_scoped:
+        fields.add("operation_ids")
+    require(isinstance(scope, dict) and set(scope) == fields
+        and scope["schema"] in {"current-resource-admission/1", "current-resource-admission/task/1"}
         and isinstance(scope["epoch_id"], str) and scope["epoch_id"]
         and scope["resource_id"] == p["resource_id"]
         and scope["host"].casefold() == p["host"].casefold()
         and set(scope["roots"]) == set(p["roots"]), "current scope differs from original resource")
-    ops = scope["operation_ids"]
     from .pc10_research import operation_ids
     actual_ops = operation_ids(p)
-    require(isinstance(ops, list) and len(set(ops)) == len(ops) and set(ops) <= actual_ops
-            and operation_id in ops, "operation not covered by actual administrator disposition")
+    if task_scoped:
+        # LocalPolicy authenticates the protected receipt before this control
+        # runs. Task scope covers only operations already allowed by the
+        # existing protected policy and candidate planner, not arbitrary IDs.
+        binding = policy.receipt.get("enrollment_binding")
+        contract = p.get("clock_contract")
+        require(isinstance(binding, dict) and isinstance(contract, dict)
+                and isinstance(contract.get("case_id"), str) and contract["case_id"]
+                and binding.get("case_id") == contract["case_id"]
+                and binding.get("clock_contract_sha256") == content_digest(contract),
+                "task admission requires original enrollment contract")
+        require(operation_id in actual_ops, "operation outside enrolled task plan")
+    else:
+        ops = scope["operation_ids"]
+        require(isinstance(ops, list) and len(set(ops)) == len(ops) and set(ops) <= actual_ops
+                and operation_id in ops, "operation not covered by actual administrator disposition")
     require(scope["license_type"] in {"CPU_LOCKED", "NAMED_SINGLE_USER", "FLOATING_NETWORK", "OTHER"},
             "actual license type required, not assumed network pool")
     # The actual administrator must attest that the relevant physical
