@@ -20,6 +20,22 @@ KINDS=frozenset({"ua_project_grant_trust_enrollment","ua_original_resource_recei
                  "ua_original_recovery_trust","ua_project_resource_scope"})
 
 
+def commissioning_statement(config,administrator_sid,live_authority=None):
+    """One exact commissioning statement for both original and delegated issuers."""
+    project=config["project"]
+    refs={k:config[k] for k in ("project_grant_trust","project_grant_receipt","resource_receipt","recovery_trust")}
+    if "node_delegation" in config:
+        refs["node_delegation"]=config["node_delegation"]
+    expected=dict(purpose="UA_PROJECT_COMMISSIONING",host_id=socket.gethostname().casefold(),
+        administrator_sid=administrator_sid,resource_id=project["resource_id"],
+        plan_sha256=project["plan_sha256"],project_sha256=project_sha256(project),
+        source_sha256=config["source_sha256"],worker_python_sha256=config["worker_python_sha256"],
+        expires_ns=project["expires_ns"],**refs)
+    if live_authority is not None:
+        expected["live_authority"]=live_authority
+    return expected
+
+
 def read_commissioning(config,resource,administrator_sid,commissioning_ref,
                        *,protect=protected,now_ns=time.time_ns):
     """Resource-side verifier for fixed approvals, not a general signature oracle.
@@ -69,21 +85,28 @@ def read_commissioning(config,resource,administrator_sid,commissioning_ref,
             and isinstance(recovery,dict) and recovery.get("host_id")==host
             and recovery.get("resource_id")==project["resource_id"],
             "original project commissioning trust or receipts differ")
-    expected=dict(purpose="UA_PROJECT_COMMISSIONING",host_id=host,
-        administrator_sid=administrator_sid,resource_id=project["resource_id"],
-        plan_sha256=project["plan_sha256"],project_sha256=stable_sha,
-        source_sha256=config["source_sha256"],worker_python_sha256=config["worker_python_sha256"],
-        expires_ns=project["expires_ns"],**refs)
-    # Optional live enrollment is signed within the SAME commissioning
-    # statement, not a second grant. Legacy packets remain exact.
-    if isinstance(packet,dict) and isinstance(packet.get("statement"),dict) and "live_authority" in packet["statement"]:
-        expected["live_authority"]=packet["statement"]["live_authority"]
+    # Optional live enrollment and delegation are covered by the SAME
+    # statement. Legacy packets retain their exact original shape.
+    live=(packet.get("statement",{}).get("live_authority")
+          if isinstance(packet,dict) and isinstance(packet.get("statement"),dict) else None)
+    expected=commissioning_statement(config,administrator_sid,live)
+    node=None
+    if "node_delegation" in config:
+        from .ua_node_delegation import read_node_delegation, delegated_packet_signers, grant_statement
+        node,node_trust,template,_=read_node_delegation(config,administrator_sid,roots,protect=protect,
+                                                       now_ns=now_ns,resource=resource)
+        require(node_trust==trust,"original node/commissioning trust differs")
+        delegated_packet_signers(original_grant,trust,
+            grant_statement(config,administrator_sid,original_grant["statement"]["index_sha256"]),node)
     require(isinstance(packet,dict) and set(packet)=={"statement","review","approval"}
             and packet["statement"]==expected and now_ns()<expected["expires_ns"],
             "exact live project commissioning statement required")
     try:
-        reviewer=_signer(packet["review"],"independent_reviewer",trust,expected)
-        approver=_signer(packet["approval"],"resource_admin",trust,expected,packet["review"])
+        if node is None:
+            reviewer=_signer(packet["review"],"independent_reviewer",trust,expected)
+            approver=_signer(packet["approval"],"resource_admin",trust,expected,packet["review"])
+        else:
+            reviewer,approver=delegated_packet_signers(packet,trust,expected,node)
     except (KeyError,TypeError,ValueError,InvalidSignature) as exc:
         raise PermissionError("actual independent commissioning signatures rejected") from exc
     require(reviewer!=approver and packet["review"]["principal"]!=packet["approval"]["principal"]
@@ -91,6 +114,10 @@ def read_commissioning(config,resource,administrator_sid,commissioning_ref,
             "distinct actual commissioning signers and chronology required")
     retained={"project_grant_trust":trust,"project_grant_receipt":original_grant,
               "resource_receipt":original_resource,"recovery_trust":recovery}
+    if node is not None:
+        refs.update(node_delegation=config["node_delegation"],
+                    node_resource_template=node["statement"]["resource_template"])
+        retained.update(node_delegation=node,node_resource_template=template)
     return packet,trust,refs,retained,read
 
 

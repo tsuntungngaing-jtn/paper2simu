@@ -42,7 +42,7 @@ def validate_host_configuration(config):
             "exact approved host composition configuration required")
     append=config["project"].get("schema")==APPEND_SCHEMA
     required=CONFIG_FIELDS|{"project_grant_receipt","project_grant_trust"} if append else CONFIG_FIELDS
-    optional={"project_index_lineage"} if append else set()
+    optional={"project_index_lineage","node_delegation"} if append else set()
     require(config.get("schema")== (APPEND_HOST_SCHEMA if append else SCHEMA)
             and required<=set(config)<=required|optional,
             "exact versioned host composition configuration required")
@@ -149,16 +149,22 @@ def signed_project_authority(config,authority,administrator_sid,roots,*,now_ns=N
     statement=packet["statement"]
     require(isinstance(statement,dict),"actual project grant statement required")
     anchor_sha=statement.get("index_sha256")
-    expected=dict(purpose="UA_PROJECT_GRANT",host_id=trust["host_id"],
-                  resource_id=grant["resource_id"],administrator_sid=administrator_sid,
-                  plan_sha256=authority.plan_sha256,index_sha256=anchor_sha,
-                  project_sha256=project_sha256(config["project"]),project=grant,
-                  trust_sha256=trust_ref["sha256"])
+    from .ua_node_delegation import grant_statement, read_node_delegation, delegated_packet_signers
+    expected=grant_statement(config,administrator_sid,anchor_sha)
+    node=None
+    if "node_delegation" in config:
+        resource=read_ref(config["resource_receipt"],administrator_sid,protect=protect)
+        node,node_trust,_,_=read_node_delegation(config,administrator_sid,roots,protect=protect,
+                                                now_ns=now_ns,resource=resource)
+        require(node_trust==trust,"original node/project trust differs")
     require(statement==expected and grant["plan_sha256"]==authority.plan_sha256,
             "signed stable project grant differs")
     try:
-        reviewer=_signer(packet["review"],"independent_reviewer",trust,statement)
-        approver=_signer(packet["approval"],"resource_admin",trust,statement,packet["review"])
+        if node is None:
+            reviewer=_signer(packet["review"],"independent_reviewer",trust,statement)
+            approver=_signer(packet["approval"],"resource_admin",trust,statement,packet["review"])
+        else:
+            reviewer,approver=delegated_packet_signers(packet,trust,statement,node)
     except (KeyError,TypeError,ValueError,InvalidSignature) as exc:
         raise PermissionError("actual independent project grant signatures rejected") from exc
     require(reviewer!=approver and packet["review"]["principal"]!=packet["approval"]["principal"]
@@ -177,6 +183,11 @@ def signed_project_authority(config,authority,administrator_sid,roots,*,now_ns=N
             if (read_ref(trust_ref,administrator_sid,protect=protect)!=trust
                     or read_ref(receipt_ref,administrator_sid,protect=protect)!=packet):
                 return False
+            if node is not None:
+                resource=read_ref(config["resource_receipt"],administrator_sid,protect=protect)
+                if read_node_delegation(config,administrator_sid,roots,protect=protect,
+                                        now_ns=now_ns,resource=resource)[0]!=node:
+                    return False
             _verify_project_index_lineage(config,authority,administrator_sid,roots,anchor_sha,protect)
             return (authority.verify("ua_project_grant_trust_enrollment",enrollment) is True
                     and authority.verify("ua_project_grant_live",{

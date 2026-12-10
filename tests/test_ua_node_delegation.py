@@ -1,0 +1,170 @@
+"""Actual delegated Ed25519 producer and original consumers; ACL/OS controlled."""
+import base64
+import copy
+import json
+from pathlib import Path
+import socket
+from tempfile import TemporaryDirectory
+import time
+from unittest import TestCase
+from unittest.mock import patch
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+from server.historical_evidence import canonical
+from server.pc10_host_primitives import sha_file
+from server.review_authority import ReviewAuthority
+from server.ua_case_cycle import APPEND_SCHEMA,project_grant
+from server.ua_production_host import APPEND_HOST_SCHEMA,signed_project_authority
+from server.ua_commissioning_authority import commissioning_statement,open_commissioned_authority
+from server.ua_node_delegation import (NODE_ADMISSION,grant_statement,
+    read_node_delegation,issue_delegated_packet)
+
+H="a"*64
+I="b"*64
+ADMIN="S-1-5-21-100-200-300-1001"
+DELEGATE="S-1-5-21-100-200-300-1002"
+WRITER="S-1-5-21-100-200-300-1003"
+REVIEWER="S-1-5-21-100-200-300-1004"
+
+
+class NodeDelegationTests(TestCase):
+    def setUp(self):
+        d=TemporaryDirectory();self.addCleanup(d.cleanup)
+        self.root=Path(d.name).resolve()
+        self.output=self.root/"output";self.output.mkdir()
+        self.controller=self.root/"controller";self.controller.mkdir()
+        self.host=socket.gethostname().casefold();self.now=time.time_ns()
+        self.keys={r:Ed25519PrivateKey.generate() for r in ("independent_reviewer","resource_admin","node_delegate")}
+        self.trust=dict(host_id=self.host,resource_id="resource",principals={
+            r:dict(role=r,public_key=base64.b64encode(k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode())
+            for r,k in self.keys.items()})
+        trust_ref=self.write("trust.json",self.trust)
+        recovery=self.write("recovery.json",dict(host_id=self.host,resource_id="resource"))
+        registry=self.write("registry.json",[dict(role="A04",sid=WRITER)])
+        evidence=self.write("evidence.json",dict(controlled=True))
+        scope=dict(schema=NODE_ADMISSION,epoch_id="epoch",resource_id="resource",host=self.host,
+            roots=[str(self.output)],license_type="CPU_LOCKED",license_evidence=[evidence],
+            coverage_evidence=[evidence],excluded_entries=[],records=[])
+        self.template=dict(resource_id="resource",host=self.host,administrator_sid=ADMIN,
+            disposition="EXCLUSIVE_ADMITTED",roots=[str(self.output)],observations=[evidence],current_admission=scope)
+        template=self.write("template.json",self.template)
+        self.project=dict(schema=APPEND_SCHEMA,resource_id="resource",project_id="project",plan_sha256=H,
+            expires_ns=self.now+60_000_000_000,controller_root=str(self.controller),cases=[
+                dict(case_id="case",clock_origin="FIRST",clock_contract_sha256=H,clock_path=str(self.root/"clock.sqlite"),
+                     spec=dict(execution_profile="STRICT_MULTI_AGENT",review_requirement="INDEPENDENT_REQUIRED",
+                               interaction_mode="AI_ONLY"),
+                     candidate_scope=dict(native_scope=dict(route="comsol_java_mph")),
+                     trials=[dict(scope=dict(operation_id="op",route="comsol_java_mph",plan_sha256=H,
+                                             resource_id="resource",output_root=str(self.output)))],sealed=True)])
+        self.config=dict(schema=APPEND_HOST_SCHEMA,project=self.project,worker_python="unused",
+            worker_python_sha256=H,source_sha256=H,a04_registry=registry["path"],operations={},
+            resource_receipt={},recovery_trust=recovery,project_grant_receipt={},project_grant_trust=trust_ref)
+        self.node=dict(purpose="UA_NODE_DELEGATION",host_id=self.host,resource_id="resource",
+            administrator_sid=ADMIN,trust_sha256=trust_ref["sha256"],delegate_principal="node_delegate",
+            delegate_sid=DELEGATE,not_before_ns=self.now-1,expires_ns=self.now+120_000_000_000,
+            plan_sha256s=[H],routes=["comsol_java_mph"],controller_root=str(self.controller),
+            max_cases=2,allow_first=True,resource_template=template,recovery_trust=recovery)
+        self.install_node()
+        self.resource=read_node_delegation(self.config,ADMIN,[self.output],protect=self.protect,now_ns=lambda:self.now)[3]
+        self.config["resource_receipt"]=self.write("resource.json",self.resource)
+        self.live=dict(pipe=r"\\.\pipe\Paper2Simu-A04-node-live",
+            server_identity=dict(sid=REVIEWER,pid=99,birth_ns=1),principal="independent_reviewer",
+            allowed_kinds=["ua_project_grant_live"],timeout_seconds=2)
+        self.identity=dict(sid=DELEGATE,pid=11,birth_ns=1)
+
+    def protect(self,p,sid):return Path(p)
+    def write(self,name,value):
+        p=self.root/name;p.write_bytes(canonical(value))
+        return dict(path=str(p),sha256=sha_file(p))
+    def sign(self,role,statement,review=None):
+        at=time.time()-.1
+        body=dict(protocol="paper2simu-reconciliation-v1",role=role,statement=statement,principal=role,signed_at=at)
+        if review is not None:body["review"]=review
+        return dict(principal=role,signed_at=at,signature=base64.b64encode(self.keys[role].sign(canonical(body))).decode())
+    def install_node(self):
+        review=self.sign("independent_reviewer",self.node)
+        self.config["node_delegation"]=self.write("node.json",dict(statement=self.node,review=review,
+            approval=self.sign("resource_admin",self.node,review)))
+    def issue(self,purpose,*,review=None,identity=None,key=None):
+        statement=(grant_statement(self.config,ADMIN,I) if purpose=="UA_PROJECT_GRANT" else
+                   commissioning_statement(self.config,ADMIN,self.live))
+        if review is None:review=self.sign("independent_reviewer",statement)
+        with patch("server.ua_node_delegation.local_process_identity",return_value=identity or self.identity):
+            return issue_delegated_packet(self.config,ADMIN,[self.output],purpose=purpose,index_sha256=I,
+                review=review,private_key=key or self.keys["node_delegate"],
+                live_authority=self.live if purpose=="UA_PROJECT_COMMISSIONING" else None,
+                protect=self.protect,now_ns=lambda:self.now)
+    def grant(self):
+        packet=self.issue("UA_PROJECT_GRANT")
+        self.config["project_grant_receipt"]=self.write("grant.json",packet)
+        return packet
+    def base(self):
+        return ReviewAuthority(H,I,lambda k,p:True)
+    def test_producer_and_existing_consumers_preserve_first_and_resource(self):
+        packet=self.grant()
+        self.assertEqual(packet["approval"]["principal"],"node_delegate")
+        self.assertEqual(packet["statement"]["project"]["cases"][0]["clock_origin"],"FIRST")
+        self.assertEqual(self.template["current_admission"]["schema"],NODE_ADMISSION)
+        self.assertEqual(self.resource["current_admission"]["schema"],"current-resource-admission/2")
+        self.assertEqual(self.resource["current_admission"]["epoch_id"],self.template["current_admission"]["epoch_id"])
+        self.assertEqual(self.resource["observations"],self.template["observations"])
+        verify=signed_project_authority(self.config,self.base(),ADMIN,[self.output],
+            now_ns=lambda:self.now,protect=self.protect)
+        self.assertTrue(verify.verify("ua_project_grant",project_grant(self.project)))
+        c=self.issue("UA_PROJECT_COMMISSIONING")
+        c_ref=self.write("commissioning.json",c)
+        fixed=open_commissioned_authority(self.config,self.resource,self.base(),ADMIN,c_ref,
+            protect=self.protect,now_ns=lambda:self.now)
+        payload=dict(reference=self.config["resource_receipt"],receipt=self.resource)
+        self.assertTrue(fixed.verify("ua_original_resource_receipt",payload))
+        self.assertFalse(fixed.verify("ua_original_resource_receipt",dict(payload,receipt={})))
+        # Revocation/drift of the retained node reference invalidates both
+        # original consuming paths, without resetting or replacing anything.
+        Path(self.config["node_delegation"]["path"]).write_bytes(b"revoked")
+        self.assertFalse(verify.verify("ua_project_grant",project_grant(self.project)))
+        self.assertFalse(fixed.verify("ua_original_resource_receipt",payload))
+
+    def test_illegal_scope_and_first_denied(self):
+        old=self.project["plan_sha256"]
+        self.project["plan_sha256"]="c"*64
+        with self.assertRaisesRegex(PermissionError,"outside original node"):
+            self.issue("UA_PROJECT_GRANT")
+        self.project["plan_sha256"]=old
+        self.node["allow_first"]=False;self.install_node()
+        with self.assertRaisesRegex(PermissionError,"FIRST scope"):
+            self.issue("UA_PROJECT_GRANT")
+        self.node["allow_first"]=True;self.install_node()
+        self.now=self.project["expires_ns"]
+        with self.assertRaisesRegex(PermissionError,"current local node"):
+            self.issue("UA_PROJECT_GRANT")
+
+    def test_no_self_review_wrong_key_or_native_writer(self):
+        s=grant_statement(self.config,ADMIN,I)
+        with self.assertRaisesRegex(PermissionError,"independent project review"):
+            self.issue("UA_PROJECT_GRANT",review=self.sign("node_delegate",s))
+        with self.assertRaisesRegex(PermissionError,"service identity"):
+            self.issue("UA_PROJECT_GRANT",identity=dict(self.identity,sid=WRITER))
+        with self.assertRaisesRegex(PermissionError,"service identity"):
+            self.issue("UA_PROJECT_GRANT",key=self.keys["resource_admin"])
+        self.node["delegate_sid"]=WRITER;self.install_node()
+        with self.assertRaisesRegex(PermissionError,"native writer identity"):
+            self.issue("UA_PROJECT_GRANT",identity=dict(self.identity,sid=WRITER))
+
+    def test_resource_expansion_and_legacy_role_rejected(self):
+        bad=copy.deepcopy(self.resource);bad["current_admission"]["epoch_id"]="changed"
+        ref=self.config["resource_receipt"]
+        self.config["resource_receipt"]=self.write("resource-other.json",bad)
+        with self.assertRaisesRegex(PermissionError,"resource receipt differs"):
+            self.issue("UA_PROJECT_GRANT")
+        self.config["resource_receipt"]=ref
+        packet=self.grant()
+        # A delegate role is not trusted as the original resource admin if a
+        # caller drops the standing capability reference.
+        del self.config["node_delegation"]
+        packet["statement"]=grant_statement(self.config,ADMIN,I)
+        packet["review"]=self.sign("independent_reviewer",packet["statement"])
+        packet["approval"]=self.sign("node_delegate",packet["statement"],packet["review"])
+        self.config["project_grant_receipt"]=self.write("grant.json",packet)
+        with self.assertRaisesRegex(PermissionError,"signatures rejected"):
+            signed_project_authority(self.config,self.base(),ADMIN,[self.output],now_ns=lambda:self.now,protect=self.protect)

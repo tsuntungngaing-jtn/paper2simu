@@ -267,10 +267,7 @@ def open_live_decision_producer(config,resource,administrator_sid,commissioning_
     def recheck():
         return (local_process_identity(os.getpid())==enrollment["server_identity"]
                 and read(commissioning_ref)==packet
-                and read(config["project_grant_trust"])==trust
-                and read(config["project_grant_receipt"])==_retained["project_grant_receipt"]
-                and read(config["resource_receipt"])==_retained["resource_receipt"]
-                and read(config["recovery_trust"])==_retained["recovery_trust"]
+                and all(read(_refs[k])==v for k,v in _retained.items())
                 and now_ns()<statement["expires_ns"])
     return SignedLiveDecisionProducer(enrollment=enrollment,trust=trust,
         administrator_sid=administrator_sid,project_sha256=statement["project_sha256"],

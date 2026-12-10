@@ -100,6 +100,17 @@ STRICT_ENTRY_MUTANTS = {
         'require(_match_original_operation(config,case_id,operation_id) is not None,',
         'require(True,'),
 }
+NODE_MUTANTS = {
+    'node_delegate_ignore_first_scope': ('ua_node_delegation.py',
+        '(case["clock_origin"]=="FIRST" and statement["allow_first"]))',
+        '(case["clock_origin"]=="FIRST"))'),
+    'node_delegate_ignore_resource_receipt': ('ua_node_delegation.py',
+        'require(resource==derived,"derived project resource receipt differs from original delegation")',
+        'require(True,"derived project resource receipt differs from original delegation")'),
+    'node_delegate_ignore_writer_identity': ('ua_node_delegation.py',
+        'and all(row["sid"]!=statement["delegate_sid"] for row in rows),',
+        ','),
+}
 CLOCK_MUTANTS = {
     'clock_publish_before_commit': ('persistent_native_clock.py',
         '        staged=Path(name)\n        try:',
@@ -119,6 +130,7 @@ def run(root=ROOT):
             ("scripts", ["tests/test_verification_gate.py"], MUTANTS),
             ("server", ["tests/test_pc10_delegated_run.py"], ENTRY_MUTANTS),
             ("server", ["tests/test_ua_live_authority.py"], LIVE_MUTANTS),
+            ("server", ["tests/test_ua_node_delegation.py"], NODE_MUTANTS),
             ("server", ["tests/test_ua_host_entry.py"], STRICT_ENTRY_MUTANTS),
             ("server", ["tests/test_native_clock_terminal_settlement.py"], CLOCK_MUTANTS),
         )

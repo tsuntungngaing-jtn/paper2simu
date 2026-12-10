@@ -1,0 +1,231 @@
+"""Bounded standing-node delegation for the existing strict project grants.
+
+A real administrator and independent reviewer initially sign the retained
+node capability. A separately enrolled delegate key may then countersign
+an independently reviewed project within that capability. It is not an
+administrator key, cannot self-review, and cannot authorize a native call.
+All artifacts are consumed by the existing strict resource/project authority.
+No automatic key generation, elevation, registration, or ledger creation.
+"""
+import base64
+import json
+import os
+import socket
+import time
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from .historical_evidence import _signer, canonical
+from .a04_windows_peer import local_process_identity
+from .a04_signed_build import SID
+from .native_first import digest
+from .pc10_host_primitives import canonical as canonical_path, protected, read_ref
+from .review_authority import require_permission as require
+from .ua_case_cycle import APPEND_SCHEMA, project_grant, project_sha256
+
+NODE_FIELDS={"purpose","host_id","resource_id","administrator_sid","trust_sha256",
+             "delegate_principal","delegate_sid","not_before_ns","expires_ns",
+             "plan_sha256s","routes","controller_root","max_cases","allow_first",
+             "resource_template","recovery_trust"}
+NODE_ADMISSION="current-resource-admission/node/1"
+
+
+def _private_ref(ref,sid,roots,protect):
+    require(isinstance(ref,dict) and set(ref)=={"path","sha256"} and digest(ref["sha256"]),
+            "exact retained node reference required")
+    p=protect(ref["path"],sid)
+    protect(p.parent,sid)
+    require(not any(p.is_relative_to(root) for root in roots),
+            "node authority outside native writable roots required")
+    return read_ref(ref,sid,protect=protect)
+
+
+def _dual(packet,trust,expected,approval_role,principal=None):
+    require(isinstance(packet,dict) and set(packet)=={"statement","review","approval"}
+            and packet["statement"]==expected,"exact signed authorization statement required")
+    try:
+        reviewer=_signer(packet["review"],"independent_reviewer",trust,expected)
+        approver=_signer(packet["approval"],approval_role,trust,expected,packet["review"])
+    except (KeyError,TypeError,ValueError,InvalidSignature) as exc:
+        raise PermissionError("actual independent authorization signatures rejected") from exc
+    require(reviewer!=approver and packet["review"]["principal"]!=packet["approval"]["principal"]
+            and packet["review"]["signed_at"]<=packet["approval"]["signed_at"]
+            and (principal is None or packet["approval"]["principal"]==principal),
+            "distinct enrolled authorization signers and chronology required")
+    return reviewer,approver
+
+
+def read_node_delegation(config,administrator_sid,roots,*,protect=protected,now_ns=time.time_ns,
+                         resource=None):
+    """Authenticate the original standing capability and bound the actual project.
+
+    The capability is not selected by a native request. The same protected
+    project trust and explicit signed node reference are retained by both
+    issuer and consumers. Scope includes explicit approved plan digests,
+    routes, controller root, deadline and per-project case count.
+    """
+    roots=tuple(canonical_path(x) for x in roots)
+    project=config["project"]
+    require(project["schema"]==APPEND_SCHEMA,"delegation requires strict appendable project")
+    trust=_private_ref(config["project_grant_trust"],administrator_sid,roots,protect)
+    packet=_private_ref(config["node_delegation"],administrator_sid,roots,protect)
+    statement=packet["statement"]
+    host=socket.gethostname().casefold()
+    require(isinstance(trust,dict) and set(trust)=={"host_id","resource_id","principals"}
+            and trust["host_id"]==host and trust["resource_id"]==project["resource_id"]
+            and isinstance(statement,dict) and set(statement)==NODE_FIELDS
+            and statement["purpose"]=="UA_NODE_DELEGATION"
+            and statement["host_id"]==host and statement["resource_id"]==project["resource_id"]
+            and statement["administrator_sid"]==administrator_sid
+            and statement["trust_sha256"]==config["project_grant_trust"]["sha256"]
+            and type(statement["not_before_ns"]) is int and type(statement["expires_ns"]) is int
+            and type(project["expires_ns"]) is int
+            and 0<statement["not_before_ns"]<=now_ns()<project["expires_ns"]<=statement["expires_ns"],
+            "actual current local node delegation required")
+    reviewer,admin=_dual(packet,trust,statement,"resource_admin")
+    entry=trust["principals"].get(statement["delegate_principal"])
+    require(isinstance(entry,dict) and set(entry)=={"role","public_key"}
+            and entry["role"]=="node_delegate"
+            and isinstance(statement["delegate_sid"],str) and SID.fullmatch(statement["delegate_sid"]),
+            "actual separately enrolled delegate required")
+    delegate_key=base64.b64decode(entry["public_key"],validate=True)
+    require(len(delegate_key)==32 and delegate_key not in {reviewer,admin},
+            "delegate must not possess either root approval identity")
+    plans=statement["plan_sha256s"]; routes=statement["routes"]
+    require(isinstance(plans,list) and bool(plans) and all(digest(x) for x in plans)
+            and len(plans)==len(set(plans)) and project["plan_sha256"] in plans
+            and isinstance(routes,list) and bool(routes)
+            and all(isinstance(x,str) and x for x in routes) and len(routes)==len(set(routes))
+            and type(statement["max_cases"]) is int and statement["max_cases"]>0
+            and type(statement["allow_first"]) is bool
+            and isinstance(project["cases"],list) and 0<len(project["cases"])<=statement["max_cases"]
+            and project["controller_root"]==statement["controller_root"]
+            and config["recovery_trust"]==statement["recovery_trust"],
+            "project outside original node delegation scope")
+    controller=canonical_path(statement["controller_root"])
+    require(controller.is_dir() and not any(controller.is_relative_to(root) for root in roots),
+            "original private delegated controller root required")
+    registry=protect(config["a04_registry"],administrator_sid)
+    protect(registry.parent,administrator_sid)
+    require(not any(registry.is_relative_to(root) for root in roots),
+            "original protected writer registry required")
+    rows=json.loads(registry.read_bytes())
+    require(isinstance(rows,list) and bool(rows) and all(isinstance(row,dict)
+            and row.get("role")=="A04" and isinstance(row.get("sid"),str) for row in rows)
+            and all(row["sid"]!=statement["delegate_sid"] for row in rows),
+            "delegate must not share the original native writer identity")
+    for case in project["cases"]:
+        spec=case["spec"]
+        require(spec.get("execution_profile")=="STRICT_MULTI_AGENT"
+                and spec.get("review_requirement")=="INDEPENDENT_REQUIRED"
+                and spec.get("interaction_mode")=="AI_ONLY"
+                and ("clock_origin" not in case or
+                     (case["clock_origin"]=="FIRST" and statement["allow_first"]))
+                and case["candidate_scope"]["native_scope"]["route"] in routes,
+                "delegation cannot change strict scientific contract or FIRST scope")
+        for trial in case["trials"]:
+            s=trial["scope"]
+            require(s["route"] in routes and s["plan_sha256"]==project["plan_sha256"]
+                    and s["resource_id"]==project["resource_id"]
+                    and canonical_path(s["output_root"]) in roots,
+                    "trial outside original delegated resource scope")
+    # The physical allocation, license and exclusion evidence originate in
+    # the actual administrator's signed template, never the incoming project.
+    template=_private_ref(statement["resource_template"],administrator_sid,roots,protect)
+    _private_ref(statement["recovery_trust"],administrator_sid,roots,protect)
+    admission=template["current_admission"]
+    require(template["resource_id"]==project["resource_id"]
+            and template["host"].casefold()==host
+            and template["administrator_sid"]==administrator_sid
+            and template["disposition"]=="EXCLUSIVE_ADMITTED"
+            and {canonical_path(x) for x in template["roots"]}==set(roots)
+            and isinstance(template["observations"],list) and bool(template["observations"])
+            and isinstance(admission,dict) and set(admission)=={
+                "schema","epoch_id","resource_id","host","roots","license_type",
+                "license_evidence","coverage_evidence","excluded_entries","records"}
+            and admission["schema"]==NODE_ADMISSION and admission["records"]==[]
+            and admission["resource_id"]==project["resource_id"]
+            and admission["host"].casefold()==host
+            and {canonical_path(x) for x in admission["roots"]}==set(roots),
+            "actual original standing resource template required")
+    derived=dict(template,current_admission=dict(admission,
+                 schema="current-resource-admission/2",project_sha256=project_sha256(project)))
+    if resource is not None:
+        require(resource==derived,"derived project resource receipt differs from original delegation")
+    return packet,trust,template,derived
+
+
+def grant_statement(config,administrator_sid,index_sha256):
+    grant=project_grant(config["project"])
+    expected=dict(purpose="UA_PROJECT_GRANT",host_id=socket.gethostname().casefold(),
+        resource_id=grant["resource_id"],administrator_sid=administrator_sid,
+        plan_sha256=grant["plan_sha256"],index_sha256=index_sha256,
+        project_sha256=project_sha256(config["project"]),project=grant,
+        trust_sha256=config["project_grant_trust"]["sha256"])
+    if "node_delegation" in config:
+        expected["node_delegation"]=config["node_delegation"]
+    return expected
+
+
+def delegated_packet_signers(packet,trust,expected,node):
+    """Use the existing signature format, but not the original admin's role."""
+    return _dual(packet,trust,expected,"node_delegate",node["statement"]["delegate_principal"])
+
+
+def issue_delegated_packet(config,administrator_sid,roots,*,purpose,index_sha256,
+                           review,private_key,live_authority=None,protect=protected,now_ns=time.time_ns):
+    """Resource delegate service-side producer, with a real independent review.
+
+    Return the original project grant or commissioning packet for protected
+    publication by the enrolled service. A trusted caller first obtains the
+    exact statement for independent review. It cannot pass an arbitrary
+    statement, signer callback, or a self-issued authority. The same packet
+    validation is used by the existing consuming path. No credentials stored.
+    """
+    require(digest(index_sha256),"exact current evidence index required")
+    config=json.loads(canonical(config))
+    review=json.loads(canonical(review))
+    live_authority=json.loads(canonical(live_authority))
+    roots=tuple(canonical_path(x) for x in roots)
+    resource=_private_ref(config["resource_receipt"],administrator_sid,roots,protect)
+    node,trust,_,_=read_node_delegation(config,administrator_sid,roots,protect=protect,
+                                      now_ns=now_ns,resource=resource)
+    n=node["statement"];principal=n["delegate_principal"]
+    identity=local_process_identity(os.getpid())
+    require(identity["sid"]==n["delegate_sid"] and isinstance(private_key,Ed25519PrivateKey)
+            and private_key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)==
+                base64.b64decode(trust["principals"][principal]["public_key"],validate=True),
+            "actual enrolled delegate service identity and signing key required")
+    if purpose=="UA_PROJECT_GRANT":
+        require(live_authority is None,"project grant does not select a live verifier")
+        statement=grant_statement(config,administrator_sid,index_sha256)
+    elif purpose=="UA_PROJECT_COMMISSIONING":
+        from .ua_commissioning_authority import commissioning_statement
+        from .ua_live_authority import validate_enrollment
+        grant=_private_ref(config["project_grant_receipt"],administrator_sid,roots,protect)
+        delegated_packet_signers(grant,trust,grant_statement(config,administrator_sid,index_sha256),node)
+        validate_enrollment(live_authority,trust,administrator_sid)
+        require(live_authority["server_identity"]["sid"]!=identity["sid"],
+                "delegate and independent live evaluator must be separate")
+        statement=commissioning_statement(config,administrator_sid,live_authority)
+    else:
+        raise PermissionError("unsupported delegated packet purpose")
+    # The independent project reviewer signs the exact intended statement
+    # BEFORE the resource-side delegate countersigns it.
+    try:
+        _signer(review,"independent_reviewer",trust,statement)
+    except (KeyError,TypeError,ValueError,InvalidSignature) as exc:
+        raise PermissionError("actual independent project review required") from exc
+    at=time.time()
+    body=dict(protocol="paper2simu-reconciliation-v1",role="node_delegate",statement=statement,
+              principal=principal,signed_at=at,review=review)
+    approval=dict(principal=principal,signed_at=at,
+                  signature=base64.b64encode(private_key.sign(canonical(body))).decode())
+    packet=dict(statement=statement,review=review,approval=approval)
+    delegated_packet_signers(packet,trust,statement,node)
+    current=read_node_delegation(config,administrator_sid,roots,protect=protect,now_ns=now_ns,
+                                 resource=_private_ref(config["resource_receipt"],administrator_sid,roots,protect))
+    require(current[0]==node and current[1]==trust and local_process_identity(os.getpid())==identity,
+            "original node delegation or delegate identity changed during issuance")
+    return packet

@@ -884,7 +884,7 @@ class ProductionComposition(TestCase):
         self.assertTrue(fixed.verify("ua_original_resource_receipt",original_payload))
         self.deny_live_project=True
         self.assertFalse(fixed.verify("ua_project_grant_live",{}))
-        signed_calls=[]
+        signed_calls=[]; scientific_clock_phases=[]
         # Capture real wall time before execute() patches the native worker
         # clock. The live verifier uses real time, not the simulated solver.
         wall_clock=WALL_TIME_NS
@@ -898,8 +898,16 @@ class ProductionComposition(TestCase):
             # commissioning opener. Only the independently enrolled service
             # OS identity, transport and evidence evaluator are controlled.
             with patch("server.ua_live_authority.local_process_identity",return_value=identity):
+                from server.ua_live_authority import bind_protected_clock_observations
+                def scientific(kind,payload):
+                    if kind=="native_clock_event":
+                        scientific_clock_phases.append(payload["phase"])
+                    return self.authority.verify(kind,payload)
+                science=ReviewAuthority(self.authority.plan_sha256,self.authority.index_sha256,scientific)
+                evaluator=bind_protected_clock_observations(science,self.config_path,sha_file(self.config_path),
+                    self.admin,protect=lambda p,sid:Path(p),now_ns=lambda:self.now)
                 producer=open_live_decision_producer(self.config,resource,self.admin,
-                    self.commissioning_ref,evaluator=self.authority,private_key=keys[roles[0]],
+                    self.commissioning_ref,evaluator=evaluator,private_key=keys[roles[0]],
                     protect=lambda p,sid:Path(p),now_ns=wall_clock)
                 return producer.respond(request,observe_peer=lambda:dict(role="A04",**self.identity))
         self.live_exchange=exchange
@@ -1000,6 +1008,10 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.execute(launch=True)["status"],final_status)
         self.assertEqual(c_path.read_bytes(),original_commissioning)
         self.assertIn("native_clock_event",{c["kind"] for c in signed_calls})
+        self.assertTrue({"reserve","start","end"} <= {c["payload"]["phase"] for c in signed_calls
+                                                     if c["kind"]=="native_clock_event"})
+        self.assertIn("terminal",scientific_clock_phases)
+        self.assertFalse({"reserve","start","end"} & set(scientific_clock_phases))
         self.assertIn("ua_native_independent_review_record",{c["kind"] for c in signed_calls})
         self.assertEqual(len({c["nonce"] for c in signed_calls}),len(signed_calls))
         resumed=ClosedLoopController(self.cases).state("case")
