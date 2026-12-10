@@ -379,6 +379,18 @@ def _publish_original(target,value,validate,administrator_sid,protect):
             stage.unlink()
 
 
+def publish_immutable_request(root,value,administrator_sid,*,protect=protected):
+    """Publish an exact content-addressed request using the existing atomic lane."""
+    import hashlib
+    root=protect(root,administrator_sid);protect(root.parent,administrator_sid)
+    require(root.is_dir(),"original private request root required")
+    key=hashlib.sha256(canonical(value)).hexdigest()
+    ref=_publish_original(root/(key+".json"),value,
+        lambda actual:canonical(actual)==canonical(value),administrator_sid,protect)
+    require(ref["sha256"]==key,"original immutable request bytes differ")
+    return ref
+
+
 def _delegate_startup(service_ref,administrator_sid,protect):
     from .pc10_host_primitives import source_digest
     startup=read_ref(service_ref,administrator_sid,protect=protect)
@@ -493,6 +505,86 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
     require(recheck(),"original delegate request changed after publication")
     return dict(status="DELEGATED_ARTIFACT_PUBLISHED",purpose=purpose,project_sha256=project_digest,
                 reference=ref,native_execution="NOT_RUN")
+
+
+def advance_project_publication(service_ref,config_ref,administrator_sid,*,purpose,index_sha256,
+                                review_bootstrap=None,review_request_root=None,live_authority_ref=None,
+                                protect=protected,now_ns=time.time_ns):
+    """Produce the next actual existing request, or authenticate its published result.
+
+    The planner supplies the original protected project configuration, not a
+    grant or signature. Separate reviewer/delegate services consume the
+    requests under their own identities. No synchronous impersonation,
+    replacement signing, new queue ledger, native execution or new budget.
+    """
+    from .ua_production_host import validate_host_configuration
+    from .ua_gateway_bootstrap import (_review_lane,read_project_review_artifact,
+                                       REVIEW_REQUEST_SCHEMA)
+    from .pc10_host_primitives import sha_file
+    require(purpose in PURPOSES and digest(index_sha256),"exact original project publication purpose required")
+    startup,roots=_delegate_startup(service_ref,administrator_sid,protect)
+    inbox=_delegate_request_root(startup,administrator_sid,roots,protect)
+    config=_private_ref(config_ref,administrator_sid,roots,protect)
+    validate_host_configuration(config)
+    require(config["source_sha256"]==startup["source_sha256"]
+            and all(config[k]==startup[k] for k in ("node_delegation","project_grant_trust","recovery_trust")),
+            "project cannot select another node or deployment")
+    node,trust,_,resource=read_node_delegation(config,administrator_sid,roots,
+        protect=protect,now_ns=now_ns)
+    n=node["statement"];project_id=project_sha256(config["project"])
+    root=protect(startup["publication_root"],n["delegate_sid"])
+    require(n.get("publication_root")==str(root),"original delegate publication lane differs")
+    target=root/(project_id+"-"+purpose.lower()+".json")
+    request=dict(schema=REQUEST_SCHEMA,host_config=config_ref,purpose=purpose,index_sha256=index_sha256,
+                 review=None,live_authority=None)
+    def recheck():
+        require(_delegate_startup(service_ref,administrator_sid,protect)[0]==startup
+                and _private_ref(config_ref,administrator_sid,roots,protect)==config
+                and read_node_delegation(config,administrator_sid,roots,protect=protect,now_ns=now_ns)[0]==node,
+                "original project publication inputs changed")
+    def result(status,reference):
+        recheck()
+        return dict(status=status,purpose=purpose,project_sha256=project_id,reference=reference,
+                    native_execution="NOT_RUN")
+    if purpose=="RESOURCE":
+        require(review_bootstrap is None and live_authority_ref is None,
+                "resource derivation has no scientific signature")
+    else:
+        require(review_bootstrap is not None and review_request_root is not None,
+                "actual independent review lane required")
+        live=None if live_authority_ref is None else _private_ref(live_authority_ref,administrator_sid,roots,protect)
+        _,_,_,proof,statement,review_path=_review_lane(config_ref,review_bootstrap,administrator_sid,
+            roots,purpose=purpose,index_sha256=index_sha256,live_authority=live,protect=protect,now_ns=now_ns)
+        sid=proof["statement"]["service_sid"]
+        if not os.path.lexists(review_path):
+            require(not os.path.lexists(target),"original published grant lacks its original independent review")
+            review_root=protect(review_request_root,administrator_sid)
+            require(not any(review_root.is_relative_to(p) or p.is_relative_to(review_root)
+                       for p in (*roots,root,Path(config["project"]["controller_root"]),review_path.parent,inbox)),
+                    "separate independent review inbox required")
+            review_request=dict(schema=REVIEW_REQUEST_SCHEMA,host_config=config_ref,
+                bootstrap=review_bootstrap,purpose=purpose,live_authority=live_authority_ref)
+            recheck()
+            return result("AWAITING_INDEPENDENT_REVIEW",
+                publish_immutable_request(review_root,review_request,administrator_sid,protect=protect))
+        review_ref=dict(path=str(review_path),sha256=sha_file(protect(review_path,sid)))
+        review=read_project_review_artifact(config_ref,review_bootstrap,review_ref,
+            administrator_sid,roots,purpose=purpose,index_sha256=index_sha256,live_authority=live,
+            protect=protect,now_ns=now_ns)
+        request.update(review=review_ref,review_bootstrap=review_bootstrap,live_authority=live)
+    if os.path.lexists(target):
+        ref=dict(path=str(target),sha256=sha_file(protect(target,n["delegate_sid"])))
+        _,actual=read_project_artifact(config,administrator_sid,ref,purpose,roots=roots,
+            protect=protect,now_ns=now_ns)
+        if purpose=="RESOURCE":
+            require(actual==resource,"original resource derivation differs")
+        else:
+            delegated_packet_signers(actual,trust,statement,node)
+            require(actual["review"]==review,"original published independent review differs")
+        return result("DELEGATED_ARTIFACT_PUBLISHED",ref)
+    recheck()
+    return result("AWAITING_DELEGATE",
+        publish_immutable_request(inbox,request,administrator_sid,protect=protect))
 
 
 def scan_delegate_inbox(service_ref,administrator_sid,*,protect=protected,now_ns=time.time_ns):

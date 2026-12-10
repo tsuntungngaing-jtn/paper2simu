@@ -421,6 +421,32 @@ def run_project_review(request_ref,administrator_sid,roots,*,protect=protected,n
                 project_sha256=project_sha256(config["project"]),native_execution="NOT_RUN")
 
 
+def scan_project_review_inbox(request_root,administrator_sid,roots,*,protect=protected,
+                              now_ns=time.time_ns,observe=local_process_identity,exchange=None):
+    """Continuous independent service consumes immutable requests, never signs as A04.
+    One malformed or denied project cannot block the others in the same inbox.
+    """
+    roots=_coordinator_roots(roots)
+    inbox=protect(request_root,administrator_sid);protect(inbox.parent,administrator_sid)
+    require(inbox.is_dir() and not any(inbox.is_relative_to(p) or p.is_relative_to(inbox) for p in roots),
+            "private independent review inbox required")
+    identity=observe(os.getpid())
+    require(identity["sid"]!=administrator_sid,"separate independent service identity required")
+    results=[]
+    for path in sorted(inbox.glob("*.json")):
+        require(observe(os.getpid())==identity and protect(inbox,administrator_sid)==inbox,
+                "independent review inbox or service identity changed")
+        try:
+            require(digest(path.stem),"exact content-addressed review request required")
+            result=run_project_review(dict(path=str(path),sha256=path.stem),administrator_sid,roots,
+                protect=protect,now_ns=now_ns,observe=observe,exchange=exchange)
+            results.append(dict(request=path.name,**result))
+        except (OSError,ValueError,KeyError,TypeError,AttributeError,RuntimeError,InvalidSignature) as exc:
+            results.append(dict(request=path.name,status="REQUEST_BLOCKED",
+                                error_type=type(exc).__name__,native_execution="NOT_RUN"))
+    return dict(status="INDEPENDENT_REVIEW_INBOX_SCANNED",results=results,native_execution="NOT_RUN")
+
+
 def run_installed_scientific_live_service(manifest_ref,bootstrap_ref,administrator_sid,*,
                                           audit_dir,endpoint_id,protect=protected,
                                           now_ns=time.time_ns,observe=local_process_identity,
@@ -561,14 +587,29 @@ def live_main():
 def main():
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--request",required=True)
-    parser.add_argument("--request-sha256",required=True)
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--request")
+    mode.add_argument("--scan-inbox")
+    mode.add_argument("--watch-inbox")
+    parser.add_argument("--request-sha256")
     parser.add_argument("--administrator-sid",required=True)
     parser.add_argument("--root",action="append",required=True)
+    parser.add_argument("--poll-seconds",type=int,default=10)
     args=parser.parse_args()
     require(os.name=="nt","actual local Windows independent review service required")
-    print(json.dumps(run_project_review(dict(path=args.request,sha256=args.request_sha256),
-        args.administrator_sid,args.root),ensure_ascii=False))
+    if args.request:
+        require(digest(args.request_sha256),"exact original review request SHA-256 required")
+        print(json.dumps(run_project_review(dict(path=args.request,sha256=args.request_sha256),
+            args.administrator_sid,args.root),ensure_ascii=False),flush=True)
+        return
+    require(args.request_sha256 is None and 1<=args.poll_seconds<=300,
+            "bounded local independent inbox polling required")
+    while True:
+        print(json.dumps(scan_project_review_inbox(args.scan_inbox or args.watch_inbox,
+            args.administrator_sid,args.root),ensure_ascii=False),flush=True)
+        if args.scan_inbox:
+            return
+        time.sleep(args.poll_seconds)
 
 
 if __name__=="__main__":

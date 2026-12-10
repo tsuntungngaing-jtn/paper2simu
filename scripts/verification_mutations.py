@@ -123,6 +123,11 @@ NATIVE_REVIEW_MUTANTS = {
         'and decision["decision"]=="ALLOW",',
         ','),
 }
+LIVE_CONTEXT_MUTANTS = {
+    'native_review_context_ignore_veto': ('ua_live_authority.py',
+        'require(audit.get("response",{}).get("decision")=="ALLOW",',
+        'require(True,'),
+}
 SCIENCE_MUTANTS = {
     'scientific_live_dispatch_unprepared': ('ua_scientific_gateway.py',
         'if receipt_only:\n                # The fixed live pipe',
@@ -204,6 +209,7 @@ def run(root=ROOT):
             ("scripts", ["tests/test_verification_gate.py"], MUTANTS),
             ("server", ["tests/test_pc10_delegated_run.py"], ENTRY_MUTANTS),
             ("server", ["tests/test_ua_live_authority.py"], LIVE_MUTANTS),
+            ("server", ["tests/test_ua_live_authority.py"], LIVE_CONTEXT_MUTANTS),
             ("server", ["tests/test_ua_node_delegation.py"], NODE_MUTANTS),
             ("server", ["tests/test_ua_scientific_gateway.py"], SCIENCE_MUTANTS),
             ("server", ["tests/test_ua_gateway_review.py"], NATIVE_REVIEW_MUTANTS),

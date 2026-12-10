@@ -503,3 +503,76 @@ class LiveAuthority(TestCase):
             self.assertEqual(calls,["ua_native_independent_review_record"])
             path.write_bytes(b"changed")
             self.assertFalse(verify(resource_kind,resource_payload))
+
+
+
+    def test_native_review_context_checks_actual_policy_peer_and_veto(self):
+        from server.ua_live_authority import bind_protected_native_review_context
+        from server.ua_production_host import APPEND_HOST_SCHEMA
+        from server.ua_case_cycle import APPEND_SCHEMA
+        from server.autonomous_a04_review import NATIVE_SCHEMA,KINDS
+        from server.review_authority import content_digest
+        from server.pc10_host_primitives import sha_file
+        with TemporaryDirectory() as d:
+            root=Path(d).resolve();out=root/"out";out.mkdir()
+            now=time.time_ns();admin="S-1-5-21-100-200-300-1001"
+            sid="S-1-5-21-100-200-300-1002"
+            peer=dict(role="A04",sid=sid,pid=10,birth_ns=now-1000,
+                worker_id="writer",session_id="session",endpoint_id="endpoint")
+            identity={k:peer[k] for k in ("sid","pid","birth_ns")}
+            from server.a04_resource_gate import FIELDS
+            native={k:"value" for k in FIELDS-{"expires_ns"}}
+            native.update(resource_id="r",endpoint_id="endpoint",case_id="case",plan_sha256="a"*64,
+                model_sha256="b"*64,output_root=str(out),actor_id="writer",session_id="session",
+                operation_id="op",solver="comsol",route="comsol_java_mph",operation="solve",
+                expires_ns=now+100_000_000_000)
+            trial=dict(scope=native,native_run_id="run",capability={"controlled":True})
+            scope=dict(native,native_run_id="run",capability_sha256=content_digest(trial["capability"]),
+                native_peer=dict(role="A04",actor_id="writer",session_id="session",endpoint_id="endpoint",
+                    os_identity=sid,process_id=10,process_created_ns=peer["birth_ns"]))
+            roles=("A05","A07")
+            reviewers={r:"S-1-5-21-100-200-300-"+str(1003+i) for i,r in enumerate(roles)}
+            services={r:"S-1-5-21-100-200-300-"+str(1005+i) for i,r in enumerate(roles)}
+            policy=dict(schema=NATIVE_SCHEMA,execution_mode="UNATTENDED",human_hold=False,
+                resource_id="r",endpoint_id="endpoint",case_id="case",plan_sha256="a"*64,
+                output_root=str(out),a04_peer=peer,reviewer_sids=reviewers,service_sids=services,
+                principals={r:r for r in roles},expires_ns=native["expires_ns"],
+                max_grant_ns=30_000_000_000,scopes=[content_digest(scope)])
+            trust=dict(resource_id="r",endpoint_id="endpoint",reviewers={r:dict(kind=KINDS[r],
+                public_key=base64.b64encode(Ed25519PrivateKey.generate().public_key().public_bytes(
+                    Encoding.Raw,PublicFormat.Raw)).decode()) for r in roles})
+            pp=root/"policy.json";pp.write_bytes(canonical(policy))
+            tp=root/"trust.json";tp.write_bytes(canonical(trust))
+            rp=root/"registry.json";rp.write_bytes(canonical([dict(peer,expires_ns=native["expires_ns"])]))
+            audits={r:root/r for r in roles}
+            for p in audits.values():p.mkdir()
+            cfg=dict(schema=APPEND_HOST_SCHEMA,project=dict(schema=APPEND_SCHEMA,plan_sha256="a"*64,
+                expires_ns=native["expires_ns"],cases=[dict(case_id="case",trials=[trial])]),
+                worker_python="unused",worker_python_sha256="b"*64,source_sha256="c"*64,
+                a04_registry=str(rp),operations={"op":dict(review_policy=str(pp),review_trust=str(tp),
+                    review_audits={r:str(p) for r,p in audits.items()})},resource_receipt={},
+                recovery_trust={},project_grant_receipt={},project_grant_trust={})
+            cp=root/"config.json";cp.write_bytes(canonical(cfg))
+            calls=[];actual=[identity]
+            base=ReviewAuthority("a"*64,"d"*64,lambda k,p:calls.append(k) or None)
+            verify=bind_protected_native_review_context(base,cp,sha_file(cp),admin,
+                protect=lambda p,sid:Path(p),now_ns=lambda:now,observe_process=lambda pid:actual[0]).verify
+            payload=dict(scope=scope,policy=policy,trust=trust)
+            kind="ua_native_review_context"
+            self.assertTrue(verify(kind,payload))
+            self.assertFalse(verify(kind,dict(payload,scope=dict(scope,native_run_id="other"))))
+            actual[0]=dict(identity,birth_ns=now-1)
+            self.assertFalse(verify(kind,payload))
+            actual[0]=identity
+            held=dict(policy,human_hold=True);pp.write_bytes(canonical(held))
+            self.assertFalse(verify(kind,dict(payload,policy=held)))
+            pp.write_bytes(canonical(policy))
+            other=audits["A05"]/"other.json";other.write_bytes(canonical(dict(request=dict(scope={}),
+                response=dict(decision="DENY"))))
+            self.assertTrue(verify(kind,payload))
+            veto=audits["A07"]/"veto.json";veto.write_bytes(canonical(dict(request=dict(scope=scope),
+                response=dict(decision="DENY"))))
+            self.assertFalse(verify(kind,payload))
+            self.assertEqual(calls,[])
+            self.assertIsNone(verify("ua_native_independent_review_record",{}))
+            self.assertEqual(calls,["ua_native_independent_review_record"])

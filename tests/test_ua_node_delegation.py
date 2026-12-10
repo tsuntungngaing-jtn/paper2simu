@@ -600,6 +600,49 @@ class NodeDelegationTests(TestCase):
             ADMIN,cresult["reference"],protect=self.protect,now_ns=lambda:self.now).verify("ua_original_resource_receipt",
                 dict(reference=self.config["resource_receipt"],receipt=self.resource)))
         self.assertEqual(Path(grant_ref["path"]).read_bytes(),original_grant)
+        # Drive the same actual resource, reviewer and delegate artifacts
+        # from the new protected prepared-project intake, with no new signer.
+        from server.ua_node_delegation import advance_project_publication,publish_immutable_request
+        from server.ua_host_entry import advance_commissioned_project,scan_commissioned_projects
+        from server.ua_gateway_bootstrap import scan_project_review_inbox
+        inbox=self.root/"auto-delegate-inbox";inbox.mkdir()
+        reviews=self.root/"auto-review-inbox";reviews.mkdir()
+        compositions=self.root/"auto-compositions";compositions.mkdir()
+        manifests=self.root/"auto-manifests";manifests.mkdir()
+        intake=self.root/"auto-intake";intake.mkdir()
+        service2=self.write("auto-delegate-service.json",dict(json.loads(Path(service["path"]).read_bytes()),
+            request_root=str(inbox)))
+        db=self.controller/"coordinator.sqlite";db.write_bytes(b"controlled original Coordinator")
+        db_before=db.read_bytes()
+        seed=dict(schema="ua-project-intake/1",service=service2,host_config=cr,
+            grant_bootstrap=proof,commissioning_bootstrap=proof2,live_authority=live_ref,
+            review_request_root=str(reviews),composition_root=str(compositions),
+            manifest_root=str(manifests),coordination_db=str(db),output_root=str(self.output),roles={})
+        intake_ref=publish_immutable_request(intake,seed,ADMIN,protect=self.protect)
+        def advance():
+            return advance_commissioned_project(intake_ref,ADMIN,protect=self.protect,now_ns=lambda:self.now)
+        with patch("server.ua_node_delegation.issue_delegated_packet",side_effect=AssertionError("no new signature")), \
+             patch("server.ua_gateway_bootstrap.open_scientific_gateway",side_effect=AssertionError("no new AI turn")):
+            final=advance()
+            self.assertEqual(final["status"],"MANIFEST_PUBLISHED")
+            mpath=Path(final["manifest"]["path"]);original_manifest=mpath.read_bytes()
+            self.assertEqual(advance(),final)
+            mpath.unlink()
+            self.assertEqual(advance(),final)
+            self.assertEqual(mpath.read_bytes(),original_manifest)
+            self.assertEqual(db.read_bytes(),db_before)
+            self.assertEqual(Path(grant_ref["path"]).read_bytes(),original_grant)
+            (intake/"invalid.json").write_text("bad",encoding="utf-8")
+            rows=scan_commissioned_projects(intake,ADMIN,protect=self.protect,now_ns=lambda:self.now)["results"]
+            self.assertEqual({r["status"] for r in rows},{"MANIFEST_PUBLISHED","PROJECT_BLOCKED"})
+            # Real reviewer inbox replay uses original signed publication.
+            review_req=publish_immutable_request(reviews,json.loads(Path(request["path"]).read_bytes()),
+                ADMIN,protect=self.protect)
+            (reviews/"invalid.json").write_text("bad",encoding="utf-8")
+            rows=scan_project_review_inbox(reviews,ADMIN,[self.output],protect=self.protect,
+                now_ns=lambda:self.now,observe=lambda pid:me)["results"]
+            self.assertEqual({r["status"] for r in rows},{"INDEPENDENT_PROJECT_REVIEW_PUBLISHED","REQUEST_BLOCKED"})
+            self.assertEqual(Path(review_ref["path"]).read_bytes(),original_review)
         Path(pir["path"]).write_bytes(b"changed")
         with self.assertRaisesRegex(PermissionError,"hash mismatch"):
             read_project_review_artifact(cr,proof,review_ref,ADMIN,[self.output],
@@ -629,8 +672,13 @@ class NodeDelegationTests(TestCase):
             path=inbox/(sha+".json");path.write_bytes(raw)
             return dict(path=str(path),sha256=sha)
         cr=self.write("inbox-resource-config.json",self.config)
-        resource=submit(canonical(dict(schema=REQUEST_SCHEMA,host_config=cr,purpose="RESOURCE",
-            index_sha256=I,review=None,live_authority=None)))
+        from server.ua_node_delegation import advance_project_publication
+        pending=advance_project_publication(startup,cr,ADMIN,purpose="RESOURCE",index_sha256=I,
+            protect=self.protect,now_ns=lambda:self.now)
+        self.assertEqual(pending["status"],"AWAITING_DELEGATE")
+        resource=pending["reference"]
+        self.assertEqual(advance_project_publication(startup,cr,ADMIN,purpose="RESOURCE",index_sha256=I,
+            protect=self.protect,now_ns=lambda:self.now),pending)
         blocked=submit(b"{invalid JSON")
         (inbox/"unfinished.tmp").write_bytes(b"not committed")
         def scan():

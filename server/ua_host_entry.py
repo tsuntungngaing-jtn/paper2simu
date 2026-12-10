@@ -131,6 +131,71 @@ def _load_installed_binding(manifest_path, manifest_sha256, administrator_sid, e
     return path,m,output,config_path,config
 
 
+def publish_installed_manifest(config_ref,commissioning_ref,administrator_sid,*,index_sha256,
+                               coordination_db,output_root,roles,manifest_root,
+                               protect=protected,now_ns=None):
+    """Reconstruct the original installed manifest from retained signed artifacts.
+    No database initialization, new clock, task registration or role launch.
+    A manifest is a locator, not permission; the original consumer revalidates
+    actual isolated services, current resource and independent decisions.
+    """
+    import time
+    from .ua_commissioning_authority import read_commissioning
+    from .ua_node_delegation import _private_ref,_coordinator_roots,publish_immutable_request
+    from .ua_case_cycle import project_sha256
+    now_ns=time.time_ns if now_ns is None else now_ns
+    output=canonical(output_root)
+    config=_private_ref(config_ref,administrator_sid,(output,),protect)
+    validate_host_configuration(config)
+    project=config["project"]
+    require(project["schema"]==APPEND_SCHEMA and config["source_sha256"]==source_digest()
+            and digest(index_sha256),"original compatible strict project required")
+    resource=read_local_resource_receipt(config,administrator_sid,project["resource_id"],protect=protect)
+    roots=_coordinator_roots(resource["roots"])
+    require(output in roots and _private_ref(config_ref,administrator_sid,roots,protect)==config,
+            "original admitted output root/configuration differs")
+    packet,trust,refs,retained,read=read_commissioning(config,resource,administrator_sid,
+        commissioning_ref,protect=protect,now_ns=now_ns)
+    require(packet["statement"]["project_sha256"]==project_sha256(project)
+            and packet["statement"].get("live_authority") is not None
+            and retained["project_grant_receipt"]["statement"]["index_sha256"]==index_sha256,
+            "original commissioned grant/index binding required")
+    root=protect(manifest_root,administrator_sid);protect(root.parent,administrator_sid)
+    registry=protect(config["a04_registry"],administrator_sid)
+    protect(registry.parent,administrator_sid)
+    rows=json.loads(registry.read_bytes())
+    writers={row["sid"] for row in rows if row.get("role")=="A04"}
+    require(len(writers)==1,"one original writer identity required for manifest")
+    ledger=protect(coordination_db,next(iter(writers)));protect(ledger.parent,next(iter(writers)))
+    require(ledger.is_file() and root.is_dir()
+            and not any(p.is_relative_to(r) or (p.is_dir() and r.is_relative_to(p))
+                        for p in (root,ledger) for r in roots)
+            and not ledger.is_relative_to(root),
+            "private original Coordinator and separate manifest root required")
+    require(isinstance(roles,dict) and set(roles) in (set(),{"A05","A07"}),
+            "original installed role inventory required")
+    # Validate exact protected references here; the installed consumer
+    # separately verifies isolation, process pins and live authority.
+    for role,entry in roles.items():
+        require(isinstance(entry,dict) and set(entry)==ROLE_ENTRY_FIELDS,
+                "exact original role entry required")
+        rc=_private_ref(entry["role_config"],administrator_sid,roots,protect)
+        require(rc["role"]==role and rc["administrator_sid"]==administrator_sid
+                and rc["source_sha256"]==config["source_sha256"]
+                and entry["transport"]["role_config_sha256"]==entry["role_config"]["sha256"],
+                "original role entry/configuration differs")
+        _private_ref(entry["evidence_index"],administrator_sid,roots,protect)
+    manifest=dict(schema=SCHEMA,administrator_sid=administrator_sid,host_id=socket.gethostname().casefold(),
+        source_sha256=config["source_sha256"],host_config=config_ref,commissioning=commissioning_ref,
+        index_sha256=index_sha256,coordination_db=str(ledger),output_root=str(output),roles=roles)
+    require(read(commissioning_ref)==packet and all(read(refs[k])==v for k,v in retained.items())
+            and _private_ref(config_ref,administrator_sid,roots,protect)==config,
+            "original commissioning changed before manifest publication")
+    ref=publish_immutable_request(root,manifest,administrator_sid,protect=protect)
+    return dict(status="MANIFEST_PUBLISHED",manifest=ref,project_sha256=project_sha256(project),
+                task_origin="UNKNOWN",native_execution="NOT_RUN",native_execution_authorized=False)
+
+
 def _match_original_operation(config,case_id,operation_id):
     """One identity selector for discovery and the actual execution entry."""
     require(all(isinstance(v,str) and v.strip() for v in (case_id,operation_id)),
@@ -285,6 +350,93 @@ def run_discovered_host(case_id,operation_id,expected_execution_host=None):
         operation_id=operation_id)
 
 
+def advance_commissioned_project(request_ref,administrator_sid,*,protect=protected,now_ns=None):
+    """Advance an already planned project through the existing publication chain.
+    The immutable intake names the original site enrollment and independent
+    bootstrap artifacts. It does not contain reviewer decisions or keys.
+    Each pass derives its next state from authentic retained files, not from
+    an extra status ledger. Missing original publication after a later stage
+    exists is a recovery conflict, never an invitation to issue a new grant.
+    """
+    import time
+    from .ua_node_delegation import (_private_ref,_delegate_startup,_publish_original,
+        advance_project_publication)
+    from .ua_case_cycle import project_sha256
+    from .ua_gateway_bootstrap import read_scientific_bootstrap,_project_evidence
+    from .historical_evidence import canonical as encoded
+    now_ns=time.time_ns if now_ns is None else now_ns
+    request=_private_ref(request_ref,administrator_sid,(),protect)
+    fields={"schema","service","host_config","grant_bootstrap","commissioning_bootstrap",
+            "live_authority","review_request_root","composition_root","manifest_root",
+            "coordination_db","output_root","roles"}
+    require(isinstance(request,dict) and set(request)==fields and request["schema"]=="ua-project-intake/1",
+            "exact original planned-project intake required")
+    startup,roots=_delegate_startup(request["service"],administrator_sid,protect)
+    require(_private_ref(request_ref,administrator_sid,roots,protect)==request,
+            "original private intake changed")
+    config=_private_ref(request["host_config"],administrator_sid,roots,protect)
+    validate_host_configuration(config)
+    _,_,_,proof=read_scientific_bootstrap(request["host_config"],request["grant_bootstrap"],
+        administrator_sid,roots,protect=protect,now_ns=now_ns)
+    index_sha=content_digest(_project_evidence(proof["statement"],administrator_sid,roots,protect))
+    pid=project_sha256(config["project"])
+    root=protect(request["composition_root"],administrator_sid);protect(root.parent,administrator_sid)
+    others=(*roots,Path(startup["publication_root"]),Path(startup["request_root"]),
+            Path(request["review_request_root"]),Path(request["manifest_root"]))
+    require(root.is_dir() and not any(root.is_relative_to(p) or p.is_relative_to(root) for p in others),
+            "separate original project composition root required")
+    resource_path=root/(pid+"-resource-config.json")
+    grant_path=root/(pid+"-grant-config.json")
+    def retain(path,value):
+        require(_private_ref(request_ref,administrator_sid,roots,protect)==request,
+                "original project intake changed")
+        return _publish_original(path,value,lambda actual:encoded(actual)==encoded(value),
+                                 administrator_sid,protect)
+    def advance(cr,purpose,**extra):
+        return advance_project_publication(request["service"],cr,administrator_sid,
+            purpose=purpose,index_sha256=index_sha,protect=protect,now_ns=now_ns,**extra)
+    resource=advance(request["host_config"],"RESOURCE")
+    if resource["status"]!="DELEGATED_ARTIFACT_PUBLISHED":
+        require(not os.path.lexists(resource_path) and not os.path.lexists(grant_path),
+                "original resource publication missing after project advanced")
+        return resource
+    cfg=dict(config,resource_receipt=resource["reference"])
+    cr=retain(resource_path,cfg)
+    grant=advance(cr,"UA_PROJECT_GRANT",review_bootstrap=request["grant_bootstrap"],
+        review_request_root=request["review_request_root"])
+    if grant["status"]!="DELEGATED_ARTIFACT_PUBLISHED":
+        require(not os.path.lexists(grant_path),"original grant publication missing after project advanced")
+        return grant
+    cr=retain(grant_path,dict(cfg,project_grant_receipt=grant["reference"]))
+    if request["commissioning_bootstrap"] is None:
+        return dict(status="AWAITING_COMMISSIONING_BOOTSTRAP",project_sha256=pid,host_config=cr,
+                    native_execution="NOT_RUN")
+    commission=advance(cr,"UA_PROJECT_COMMISSIONING",review_bootstrap=request["commissioning_bootstrap"],
+        review_request_root=request["review_request_root"],live_authority_ref=request["live_authority"])
+    if commission["status"]!="DELEGATED_ARTIFACT_PUBLISHED":
+        return commission
+    return publish_installed_manifest(cr,commission["reference"],administrator_sid,index_sha256=index_sha,
+        coordination_db=request["coordination_db"],output_root=request["output_root"],roles=request["roles"],
+        manifest_root=request["manifest_root"],protect=protect,now_ns=now_ns)
+
+
+def scan_commissioned_projects(root,administrator_sid,*,protect=protected,now_ns=None):
+    """Advance separate immutable prepared projects; one rejected project does not stop the rest."""
+    root=protect(root,administrator_sid);protect(root.parent,administrator_sid)
+    require(root.is_dir(),"original protected project intake root required")
+    results=[]
+    for path in sorted(root.glob("*.json")):
+        try:
+            require(digest(path.stem),"content-addressed project intake required")
+            result=advance_commissioned_project(dict(path=str(path),sha256=path.stem),
+                administrator_sid,protect=protect,now_ns=now_ns)
+            results.append(dict(request=path.name,**result))
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError) as exc:
+            results.append(dict(request=path.name,status="PROJECT_BLOCKED",error_type=type(exc).__name__,
+                                native_execution="NOT_RUN"))
+    return dict(status="PROJECT_INTAKE_SCANNED",results=results,native_execution="NOT_RUN")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest")
@@ -295,9 +447,32 @@ def main():
     parser.add_argument("--operation",help="locate the original approved case by this operation (not a forced solve)")
     parser.add_argument("--discover-case")
     parser.add_argument("--discover-operation")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--advance-project")
+    mode.add_argument("--scan-projects")
+    mode.add_argument("--watch-projects")
+    parser.add_argument("--project-sha256")
+    parser.add_argument("--poll-seconds",type=int,default=10)
     args=parser.parse_args()
     try:
-        if args.discover_case is not None or args.discover_operation is not None:
+        if args.advance_project or args.scan_projects or args.watch_projects:
+            require(_windows_host() and args.administrator_sid and not any(
+                (args.manifest,args.manifest_sha256,args.case,args.operation,args.discover_case,args.discover_operation)),
+                "actual local protected project intake required")
+            if args.advance_project:
+                require(digest(args.project_sha256),"exact project intake SHA-256 required")
+                result=advance_commissioned_project(dict(path=args.advance_project,sha256=args.project_sha256),
+                    args.administrator_sid)
+            else:
+                import time
+                require(args.project_sha256 is None and 1<=args.poll_seconds<=300,"bounded project scan required")
+                while True:
+                    result=scan_commissioned_projects(args.scan_projects or args.watch_projects,args.administrator_sid)
+                    if args.scan_projects:
+                        break
+                    print(json.dumps(result,ensure_ascii=False,allow_nan=False),flush=True)
+                    time.sleep(args.poll_seconds)
+        elif args.discover_case is not None or args.discover_operation is not None:
             if not (args.discover_case and args.discover_operation):
                 parser.error("both --discover-case and --discover-operation required")
             supplied=[args.manifest,args.manifest_sha256,args.administrator_sid]

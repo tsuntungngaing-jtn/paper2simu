@@ -594,6 +594,102 @@ def bind_protected_worker_resource_facts(evaluator,config_path,config_sha256,adm
     return ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify)
 
 
+def bind_protected_native_review_context(evaluator,config_path,config_sha256,administrator_sid,*,
+                                         protect=protected,now_ns=time.time_ns,
+                                         observe_process=local_process_identity):
+    """Check the actual operation policy, peer and reviewer enrollment.
+    This deterministic context is not approval of a review or native write.
+    Unhandled scientific/provenance decisions remain with the real evaluator.
+    """
+    from pathlib import Path
+    from .autonomous_a04_review import authorize_scope,KINDS,NATIVE_SCHEMA
+    from .ua_production_host import validate_host_configuration
+    from .pc10_host_primitives import canonical as canonical_path
+    path=protect(config_path,administrator_sid)
+    protect(path.parent,administrator_sid)
+    require(isinstance(evaluator,ReviewAuthority) and digest(config_sha256),
+            "original independent evaluator and configuration pin required")
+    ref=dict(path=str(path),sha256=config_sha256)
+    def verify(kind,payload):
+        if kind!="ua_native_review_context":
+            return evaluator.verify(kind,payload)
+        try:
+            require(isinstance(payload,dict) and set(payload)=={"scope","policy","trust"},
+                    "exact original review context required")
+            config=read_ref(ref,administrator_sid,protect=protect)
+            validate_host_configuration(config)
+            scope=payload["scope"];oid=scope["operation_id"]
+            project=config["project"]
+            matches=[(case,trial) for case in project["cases"] for trial in case["trials"]
+                     if trial["scope"]["operation_id"]==oid]
+            require(len(matches)==1 and project["plan_sha256"]==evaluator.plan_sha256
+                    and now_ns()<project["expires_ns"],"original current review operation required")
+            case,trial=matches[0];op=config["operations"][oid]
+            output=canonical_path(trial["scope"]["output_root"])
+            def read(path):
+                p=protect(path,administrator_sid);protect(p.parent,administrator_sid)
+                require(not p.is_relative_to(output),"private review authority required")
+                raw=p.read_bytes()
+                return p,raw,json.loads(raw)
+            pp,praw,policy=read(op["review_policy"])
+            tp,traw,trust=read(op["review_trust"])
+            rp,rraw,rows=read(config["a04_registry"])
+            require(policy==payload["policy"] and trust==payload["trust"]
+                    and policy.get("schema")==NATIVE_SCHEMA
+                    and policy["execution_mode"]=="UNATTENDED",
+                    "original strict current review policy/trust differs")
+            peer=policy["a04_peer"]
+            identity={k:peer[k] for k in ("sid","pid","birth_ns")}
+            actual_peer=dict(role="A04",actor_id=peer["worker_id"],session_id=peer["session_id"],
+                endpoint_id=peer["endpoint_id"],os_identity=peer["sid"],
+                process_id=peer["pid"],process_created_ns=peer["birth_ns"])
+            expected=dict(trial["scope"],native_run_id=trial["native_run_id"],
+                capability_sha256=content_digest(trial["capability"]),native_peer=actual_peer)
+            require(scope==expected and peer["sid"]!=administrator_sid
+                    and isinstance(rows,list) and len([row for row in rows if
+                        all(row.get(k)==v for k,v in peer.items())
+                        and type(row.get("expires_ns")) is int and now_ns()<row["expires_ns"]])==1
+                    and observe_process(peer["pid"])==identity,
+                    "original actual A04 peer/scope differs")
+            authorize_scope(policy,scope,now_ns())
+            require(isinstance(trust,dict) and set(trust)=={"resource_id","endpoint_id","reviewers"}
+                    and trust["resource_id"]==scope["resource_id"]
+                    and trust["endpoint_id"]==scope["endpoint_id"]
+                    and set(trust["reviewers"])==set(policy["principals"].values()),
+                    "original exact reviewer trust required")
+            keys=set()
+            for role,k in KINDS.items():
+                entry=trust["reviewers"][policy["principals"][role]]
+                require(set(entry)=={"kind","public_key"} and entry["kind"]==k,
+                        "independent reviewer duty differs")
+                public=base64.b64decode(entry["public_key"],validate=True)
+                Ed25519PublicKey.from_public_bytes(public)
+                keys.add(public)
+            require(len(keys)==2 and administrator_sid not in
+                    set(policy["reviewer_sids"].values())|set(policy["service_sids"].values()),
+                    "distinct original independent reviewer keys/identities required")
+            # A current retained non-ALLOW on this exact operation fences it.
+            # An unrelated operation's audit does not block this operation.
+            require(set(op["review_audits"])==set(KINDS),"original role audit roots required")
+            for role in KINDS:
+                root=protect(op["review_audits"][role],policy["service_sids"][role])
+                require(root.is_dir() and not root.is_relative_to(output),
+                        "original private role audit root required")
+                for item in root.glob("*.json"):
+                    audit=json.loads(protect(item,policy["service_sids"][role]).read_bytes())
+                    if audit.get("request",{}).get("scope")==scope:
+                        require(audit.get("response",{}).get("decision")=="ALLOW",
+                                "retained independent operation veto")
+            authorize_scope(policy,scope,now_ns())
+            return (observe_process(peer["pid"])==identity
+                    and all(protect(p,administrator_sid).read_bytes()==raw
+                            for p,raw in ((pp,praw),(tp,traw),(rp,rraw)))
+                    and read_ref(ref,administrator_sid,protect=protect)==config)
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError):
+            return False
+    return ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify)
+
+
 def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,commissioning_ref,*,
                                   evaluator,private_key,audit_dir,endpoint_id,installed_manifest=None,
                                   scientific_gateway=None,observe_scientific_process=None):
@@ -635,6 +731,7 @@ def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,co
     evaluator=bind_protected_host_configuration(evaluator,path,config_sha256,administrator_sid)
     evaluator=bind_protected_clock_observations(evaluator,path,config_sha256,administrator_sid)
     evaluator=bind_protected_worker_resource_facts(evaluator,path,config_sha256,administrator_sid)
+    evaluator=bind_protected_native_review_context(evaluator,path,config_sha256,administrator_sid)
     if installed_manifest is not None:
         from .ua_host_entry import _load_installed_binding
         require(isinstance(installed_manifest,dict) and set(installed_manifest)=={"path","sha256"},
