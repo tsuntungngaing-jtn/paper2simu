@@ -168,3 +168,13 @@ class NodeDelegationTests(TestCase):
         self.config["project_grant_receipt"]=self.write("grant.json",packet)
         with self.assertRaisesRegex(PermissionError,"signatures rejected"):
             signed_project_authority(self.config,self.base(),ADMIN,[self.output],now_ns=lambda:self.now,protect=self.protect)
+
+    def test_coordinator_normalized_root_is_accepted_but_other_root_is_not(self):
+        import os
+        normalized=Path(os.path.normcase(self.output))
+        self.assertEqual(read_node_delegation(self.config,ADMIN,[normalized],
+            protect=self.protect,now_ns=lambda:self.now,resource=self.resource)[3],self.resource)
+        other=self.root/"other";other.mkdir()
+        with self.assertRaises(PermissionError):
+            read_node_delegation(self.config,ADMIN,[other],protect=self.protect,
+                                 now_ns=lambda:self.now,resource=self.resource)

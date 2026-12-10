@@ -381,8 +381,84 @@ def bind_protected_clock_observations(evaluator,config_path,config_sha256,admini
     return ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify)
 
 
+def bind_protected_first_clock_contract(evaluator,config_path,config_sha256,administrator_sid,
+                                         coordination_db,*,protect=protected):
+    """Verify an explicitly authorized FIRST contract using original ledger identity.
+
+    The coordination path is a trusted service startup argument, not supplied
+    by the requesting Agent. It must be the installed host's original ledger.
+    No initialization, history inference, DB mutation or scientific decision.
+    Old/non-FIRST clock contracts remain with the existing evaluator.
+    """
+    from pathlib import Path
+    from types import SimpleNamespace
+    from .ua_case_cycle import APPEND_SCHEMA,_first_clock_contract
+    from .ua_production_host import validate_host_configuration
+    from .pc10_host_primitives import canonical as canonical_path
+    require(isinstance(evaluator,ReviewAuthority) and callable(evaluator.verify)
+            and digest(config_sha256),"actual independent evaluator and configuration pin required")
+    path=protect(config_path,administrator_sid)
+    protect(path.parent,administrator_sid)
+    ref=dict(path=str(path),sha256=config_sha256)
+    ledger=canonical_path(coordination_db)
+    st=ledger.stat()
+    identity=(st.st_dev,st.st_ino)
+
+    def verify(kind,payload):
+        if kind!="native_clock_initialize":
+            return evaluator.verify(kind,payload)
+        try:
+            protect(path.parent,administrator_sid)
+            config=read_ref(ref,administrator_sid,protect=protect)
+            validate_host_configuration(config)
+            project=config["project"]
+            require(isinstance(payload,dict) and project["plan_sha256"]==evaluator.plan_sha256,
+                    "original clock project scope required")
+            cases=[case for case in project["cases"] if case["case_id"]==payload.get("case_id")]
+            require(len(cases)==1,"exact original clock case required")
+            case=cases[0]
+            if project["schema"]!=APPEND_SCHEMA or case.get("clock_origin")!="FIRST":
+                return evaluator.verify(kind,payload)
+            # Original approved writer policy determines the private ledger
+            # ACL, never the request. The original signed project fixes case
+            # and contract digest; existing initializer owns prior-history checks.
+            sids=set()
+            policies=[]
+            for trial in case["trials"]:
+                scope=trial["scope"]
+                op=config["operations"][scope["operation_id"]]
+                p=protect(op["review_policy"],administrator_sid)
+                protect(p.parent,administrator_sid)
+                raw=p.read_bytes();policy=json.loads(raw);peer=policy["a04_peer"]
+                require(peer["role"]=="A04" and peer["worker_id"]==scope["actor_id"]
+                        and peer["session_id"]==scope["session_id"]
+                        and peer["endpoint_id"]==scope["endpoint_id"]
+                        and policy["resource_id"]==project["resource_id"]
+                        and policy["case_id"]==case["case_id"]
+                        and policy["plan_sha256"]==project["plan_sha256"],
+                        "original protected FIRST writer required")
+                sids.add(peer["sid"]);policies.append((p,raw))
+                require(not ledger.is_relative_to(canonical_path(scope["output_root"])),
+                        "private original Coordinator required")
+            require(len(sids)==1 and administrator_sid not in sids,
+                    "exact separate original FIRST writer required")
+            sid=next(iter(sids))
+            current=protect(ledger,sid)
+            protect(current.parent,sid)
+            st=current.stat()
+            require(current==ledger and current.is_file() and (st.st_dev,st.st_ino)==identity,
+                    "original Coordinator identity changed")
+            expected=_first_clock_contract(case,SimpleNamespace(path=current,resource_id=project["resource_id"]))
+            return (content_digest(payload)==content_digest(expected)
+                    and all(protect(p,administrator_sid).read_bytes()==raw for p,raw in policies)
+                    and read_ref(ref,administrator_sid,protect=protect)==config)
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):
+            return False
+    return ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify)
+
+
 def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,commissioning_ref,*,
-                                  evaluator,private_key,audit_dir,endpoint_id):
+                                  evaluator,private_key,audit_dir,endpoint_id,installed_manifest=None):
     """Local-only transport for the existing independently commissioned service.
 
     Called by trusted independent service code with its actual evaluator/key.
@@ -408,6 +484,19 @@ def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,co
                                         config["project"]["resource_id"],protect=protected)
     evaluator=bind_protected_host_configuration(evaluator,path,config_sha256,administrator_sid)
     evaluator=bind_protected_clock_observations(evaluator,path,config_sha256,administrator_sid)
+    if installed_manifest is not None:
+        from .ua_host_entry import _load_installed_binding
+        require(isinstance(installed_manifest,dict) and set(installed_manifest)=={"path","sha256"},
+                "exact installed manifest pin required")
+        _,manifest,_,manifest_config,manifest_data=_load_installed_binding(
+            installed_manifest["path"],installed_manifest["sha256"],administrator_sid)
+        require(manifest_config==path and manifest_data==config
+                and manifest["host_config"]==dict(path=str(path),sha256=config_sha256)
+                and manifest["commissioning"]==commissioning_ref
+                and manifest["index_sha256"]==evaluator.index_sha256,
+                "original installed manifest differs from live authority startup")
+        evaluator=bind_protected_first_clock_contract(evaluator,path,config_sha256,
+            administrator_sid,manifest["coordination_db"])
     producer=open_live_decision_producer(config,resource,administrator_sid,commissioning_ref,
                                           evaluator=evaluator,private_key=private_key)
     me=local_process_identity(os.getpid())

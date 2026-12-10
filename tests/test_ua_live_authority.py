@@ -321,3 +321,41 @@ class LiveAuthority(TestCase):
             self.assertEqual(calls,["native_clock_event","native_clock_event","ua_native_independent_review_record"])
             path.write_bytes(b"changed config")
             self.assertFalse(verify("native_clock_event",payload))
+
+    def test_first_clock_contract_deterministic_and_no_history_reset(self):
+        from server.ua_live_authority import bind_protected_first_clock_contract
+        from server.ua_production_host import APPEND_HOST_SCHEMA
+        from server.ua_case_cycle import APPEND_SCHEMA,_first_clock_contract
+        from server.pc10_host_primitives import sha_file
+        from types import SimpleNamespace
+        with TemporaryDirectory() as d:
+            root=Path(d).resolve();out=root/"out";out.mkdir()
+            ledger=root/"coordinator.sqlite";ledger.write_bytes(b"controlled original identity")
+            peer=dict(role="A04",worker_id="writer",session_id="session",endpoint_id="endpoint",sid="writer")
+            scope=dict(operation_id="op",actor_id="writer",session_id="session",endpoint_id="endpoint",
+                       output_root=str(out))
+            policy=root/"policy.json";policy.write_bytes(canonical(dict(a04_peer=peer,resource_id="r",
+                case_id="case",plan_sha256="a"*64)))
+            case=dict(case_id="case",clock_origin="FIRST",clock_contract_sha256="b"*64,
+                      trials=[dict(scope=scope)])
+            config=dict(schema=APPEND_HOST_SCHEMA,project=dict(schema=APPEND_SCHEMA,plan_sha256="a"*64,
+                resource_id="r",cases=[case]),worker_python="",worker_python_sha256="",source_sha256="",
+                a04_registry="",operations={"op":dict(review_policy=str(policy))},
+                resource_receipt={},recovery_trust={},project_grant_receipt={},project_grant_trust={})
+            path=root/"config.json";path.write_bytes(canonical(config))
+            calls=[]
+            base=ReviewAuthority("a"*64,"c"*64,lambda k,p: calls.append(k) or True)
+            verify=bind_protected_first_clock_contract(base,path,sha_file(path),"admin",ledger,
+                protect=lambda p,sid:Path(p)).verify
+            original=ledger.read_bytes()
+            contract=_first_clock_contract(case,SimpleNamespace(path=ledger,resource_id="r"))
+            self.assertTrue(verify("native_clock_initialize",contract))
+            for change in (dict(budget_seconds=14401),dict(history=[{"fake":True}]),
+                           dict(coordinator_identity="d"*64),dict(case_id="other")):
+                self.assertFalse(verify("native_clock_initialize",dict(contract,**change)))
+            self.assertEqual(calls,[])
+            self.assertEqual(ledger.read_bytes(),original)
+            self.assertTrue(verify("ua_native_independent_review_record",{}))
+            self.assertEqual(calls,["ua_native_independent_review_record"])
+            path.write_bytes(b"changed")
+            self.assertFalse(verify("native_clock_initialize",contract))

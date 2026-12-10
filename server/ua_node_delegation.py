@@ -10,6 +10,7 @@ No automatic key generation, elevation, registration, or ledger creation.
 import base64
 import json
 import os
+from pathlib import Path
 import socket
 import time
 
@@ -29,6 +30,21 @@ NODE_FIELDS={"purpose","host_id","resource_id","administrator_sid","trust_sha256
              "plan_sha256s","routes","controller_root","max_cases","allow_first",
              "resource_template","recovery_trust"}
 NODE_ADMISSION="current-resource-admission/node/1"
+
+
+def _coordinator_roots(roots):
+    # Coordinator stores os.path.normcase(resolve()) (Windows lowercases).
+    # Reconstruct its exact filesystem spelling before applying the existing
+    # strict canonical/reparse guard. Signed template paths still go through
+    # canonical_path unchanged. Never accept a different resolved directory.
+    result=[]
+    for root in roots:
+        p=Path(root)
+        require(p.is_absolute(),"absolute original Coordinator root required")
+        resolved=p.resolve(strict=True)
+        require(resolved==p,"original Coordinator root aliases another directory")
+        result.append(canonical_path(resolved))
+    return tuple(result)
 
 
 def _private_ref(ref,sid,roots,protect):
@@ -65,7 +81,7 @@ def read_node_delegation(config,administrator_sid,roots,*,protect=protected,now_
     issuer and consumers. Scope includes explicit approved plan digests,
     routes, controller root, deadline and per-project case count.
     """
-    roots=tuple(canonical_path(x) for x in roots)
+    roots=_coordinator_roots(roots)
     project=config["project"]
     require(project["schema"]==APPEND_SCHEMA,"delegation requires strict appendable project")
     trust=_private_ref(config["project_grant_trust"],administrator_sid,roots,protect)
@@ -187,7 +203,7 @@ def issue_delegated_packet(config,administrator_sid,roots,*,purpose,index_sha256
     config=json.loads(canonical(config))
     review=json.loads(canonical(review))
     live_authority=json.loads(canonical(live_authority))
-    roots=tuple(canonical_path(x) for x in roots)
+    roots=_coordinator_roots(roots)
     resource=_private_ref(config["resource_receipt"],administrator_sid,roots,protect)
     node,trust,_,_=read_node_delegation(config,administrator_sid,roots,protect=protect,
                                       now_ns=now_ns,resource=resource)
