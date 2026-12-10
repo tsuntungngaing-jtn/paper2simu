@@ -431,6 +431,30 @@ def verify_retained_clock_observation(path,payload,trial,contract_sha256,state_s
     return raw
 
 
+def retain_live_fact(kind,payload,op,host,state_sid,*,details=None,protect=protected):
+    """Retain one deterministic fact using the existing private operation evidence root.
+
+    Caller is the actual pinned A04 composition, not a tool or model request.
+    Never persist the raw OS process inventory or credentials. The verifier
+    reads the same exact content-addressed fact; no new authority or ledger.
+    """
+    require(kind in {"ua_native_prepared_worker","ua_current_resource_observation"}
+            and host["sid"]==state_sid,"actual original fact writer required")
+    root=protect(op["clock_evidence_root"],state_sid)
+    require(root.is_dir() and not root.is_relative_to(Path(payload["scope"]["output_root"])),
+            "private original fact root required")
+    path=root/("fact-"+content_digest(dict(kind=kind,payload=payload))+".json")
+    record=dict(kind=kind,payload=payload,host=host,details=details,
+                policy_sha256=sha_file(op["review_policy"]))
+    if os.path.lexists(path):
+        actual=json.loads(protect(path,state_sid).read_bytes())
+        require({k:v for k,v in actual.items() if k!="recorded_ns"}==record,
+                "conflicting retained original fact")
+    else:
+        durable(path,dict(record,recorded_ns=time.time_ns()))
+    return path
+
+
 class _OwnedWorkerAdapter:
     """Translate existing OwnedComsolWorker protocol into the strict bridge."""
     route="comsol_java_mph"
@@ -494,9 +518,11 @@ class _OwnedWorkerAdapter:
                 and prepared.get("vendor_build")==self.phase_review["vendor_build"]
                 and prepared.get("solver_tag")==self.phase_review["production_solver_tag"]
                 and prepared.get("comsol_version")==p["version"],"actual prepared solver/phase review mismatch")
-        require_verified(self.authority,"ua_native_prepared_worker",{"scope":self.scope,
-                         "preparation":p,"prepared":prepared,"phase_review":self.phase_review,
-                         "worker_identity":self.worker.identity})
+        facts={"scope":self.scope,"preparation":p,"prepared":prepared,
+               "phase_review":self.phase_review,"worker_identity":self.worker.identity}
+        retain_live_fact("ua_native_prepared_worker",facts,self.op,host,self.state_sid,
+                         details={"hello":hello},protect=protected)
+        require_verified(self.authority,"ua_native_prepared_worker",facts)
         self.recheck()
 
     def solve_once(self):
@@ -710,7 +736,13 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways,co
                 resource_id=c.resource_id,host=resource["host"],roots=resource["roots"],
                 operation_ids=ops,operation_id=scope["operation_id"],sid=administrator_sid,idle=idle,
                 observer=observe_local,project_sha256=grant_sha)
-        require_verified(authority,"ua_current_resource_observation",{"scope":scope,"observation":observation})
+        facts={"scope":scope,"observation":observation}
+        actual_peer=_peer(scope,registry,administrator_sid)
+        host=dict(sid=actual_peer["os_identity"],pid=actual_peer["process_id"],
+                  birth_ns=actual_peer["process_created_ns"])
+        retain_live_fact("ua_current_resource_observation",facts,ops[scope["operation_id"]],
+                         host,host["sid"],protect=protected)
+        require_verified(authority,"ua_current_resource_observation",facts)
         return observation
     # Current launch admission applies to claim-free operations only.
     # A prior operation's reviewer/peer expiry must not block readback.

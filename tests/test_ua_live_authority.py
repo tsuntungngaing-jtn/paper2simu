@@ -424,3 +424,82 @@ class LiveAuthority(TestCase):
             with self.assertRaises(PermissionError):
                 call_stable_live_pipe(pipe,{"sid":sid},{})
             send.assert_not_called()
+
+
+    def test_worker_resource_facts_are_deterministic_and_fail_closed(self):
+        from server.ua_live_authority import bind_protected_worker_resource_facts
+        from server.ua_production_host import APPEND_HOST_SCHEMA,retain_live_fact
+        from server.ua_case_cycle import APPEND_SCHEMA,project_sha256
+        from server.pc10_host_primitives import sha_file
+        with TemporaryDirectory() as d:
+            root=Path(d).resolve();out=root/"out";out.mkdir()
+            facts=root/"facts";facts.mkdir()
+            admin="admin";sid="writer";now=time.time_ns()
+            writer=dict(sid=sid,pid=10,birth_ns=now-1_000_000_000)
+            worker=dict(sid=sid,pid=11,birth_ns=now-1_000_000)
+            peer=dict(writer,role="A04",worker_id="writer",session_id="session",endpoint_id="endpoint")
+            scope=dict(operation_id="op",actor_id="writer",session_id="session",endpoint_id="endpoint",
+                       output_root=str(out),case_id="case",resource_id="r",plan_sha256="a"*64,
+                       model_sha256="b"*64,expires_ns=now+100_000_000_000)
+            policy=root/"policy.json";policy.write_bytes(canonical(dict(a04_peer=peer,resource_id="r",
+                case_id="case",plan_sha256="a"*64,human_hold=False)))
+            prep=dict(parameter_updates={"T":"100[K]"},version="6.4")
+            phase=dict(decision="ORIGINAL_CONTRACT_PHASE_VERIFIED",production_mph_sha256="b"*64,
+                contract_sha256="c"*64,source_sha256="d"*64,worker_python_sha256="e"*64,
+                vendor_build="build",production_solver_tag="sol1")
+            phase_path=root/"phase.json";phase_path.write_bytes(canonical(phase))
+            op=dict(review_policy=str(policy),phase_review=dict(path=str(phase_path),sha256=sha_file(phase_path)),
+                    clock_evidence_root=str(facts),preparation=prep)
+            project=dict(schema=APPEND_SCHEMA,plan_sha256="a"*64,resource_id="r",
+                project_id="project",controller_root=str(root),expires_ns=scope["expires_ns"],cases=[
+                    dict(case_id="case",clock_contract_sha256="c"*64,clock_path=str(root/"clock"),
+                         spec={},candidate_scope={},sealed=True,trials=[dict(scope=scope)])])
+            # Only existing resource receipt facts are used; /1 has explicit operation inventory.
+            resource=dict(resource_id="r",host=socket.gethostname().casefold(),administrator_sid=admin,
+                disposition="EXCLUSIVE_ADMITTED",roots=[str(out)],observations=[{"retained":True}],
+                current_admission=dict(schema="current-resource-admission/1",resource_id="r",
+                    epoch_id="epoch",operation_ids=["op"],excluded_entries=[dict(entry_id="legacy")]))
+            rp=root/"resource.json";rp.write_bytes(canonical(resource))
+            config=dict(schema=APPEND_HOST_SCHEMA,project=project,worker_python=str(root/"python.exe"),
+                worker_python_sha256="e"*64,source_sha256="d"*64,a04_registry="",operations={"op":op},
+                resource_receipt=dict(path=str(rp),sha256=sha_file(rp)),recovery_trust={},
+                project_grant_receipt={},project_grant_trust={})
+            path=root/"config.json";path.write_bytes(canonical(config))
+            calls=[];instance=[worker];clock=[None]
+            protect=lambda p,sid:Path(p)
+            base=ReviewAuthority("a"*64,"f"*64,lambda k,p:calls.append(k) or True)
+            verify=bind_protected_worker_resource_facts(base,path,sha_file(path),admin,
+                protect=protect,now_ns=lambda:clock[0] or time.time_ns(),
+                observe_process=lambda pid:instance[0]).verify
+            prepared=dict(held=True,parameter_readback=prep["parameter_updates"],
+                vendor_build="build",solver_tag="sol1",comsol_version="6.4")
+            payload=dict(scope=scope,preparation=prep,prepared=prepared,phase_review=phase,worker_identity=worker)
+            kind="ua_native_prepared_worker"
+            fact=retain_live_fact(kind,payload,op,writer,sid,details=dict(hello=dict(
+                source_sha256="d"*64,python=config["worker_python"])),protect=protect)
+            self.assertTrue(verify(kind,payload))
+            instance[0]=dict(worker,birth_ns=worker["birth_ns"]+1)
+            self.assertFalse(verify(kind,payload))
+            instance[0]=worker
+            original=fact.read_bytes()
+            row=json.loads(original);row["host"]["pid"]=9;fact.write_bytes(canonical(row))
+            self.assertFalse(verify(kind,payload))
+            fact.write_bytes(original)
+            self.assertTrue(verify(kind,payload))
+            obs=dict(epoch_id="epoch",operation_id="op",observed_ns=time.time_ns(),
+                boot="2020-01-01T00:00:00+00:00",excluded_entries=["legacy"],idle_observed=True)
+            resource_payload=dict(scope=scope,observation=obs)
+            resource_kind="ua_current_resource_observation"
+            rf=retain_live_fact(resource_kind,resource_payload,op,writer,sid,protect=protect)
+            self.assertTrue(verify(resource_kind,resource_payload))
+            bad=dict(resource_payload,observation=dict(obs,excluded_entries=[]))
+            retain_live_fact(resource_kind,bad,op,writer,sid,protect=protect)
+            self.assertFalse(verify(resource_kind,bad))
+            clock[0]=time.time_ns()+31_000_000_000
+            self.assertFalse(verify(resource_kind,resource_payload))
+            clock[0]=None
+            self.assertEqual(calls,[])
+            self.assertTrue(verify("ua_native_independent_review_record",{}))
+            self.assertEqual(calls,["ua_native_independent_review_record"])
+            path.write_bytes(b"changed")
+            self.assertFalse(verify(resource_kind,resource_payload))

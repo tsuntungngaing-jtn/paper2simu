@@ -280,7 +280,7 @@ class ProductionComposition(TestCase):
             route="comsol_java_mph"
             def __init__(self,*,python,scope,row,run_id,preparation,recheck):
                 self.row=row;self.scope=scope;self.prep=preparation;self.recheck=recheck
-                self.identity=dict(sid=outer.identity["sid"],pid=101,birth_ns=outer.now)
+                self.identity=dict(sid=outer.identity["sid"],pid=101,birth_ns=WALL_TIME_NS())
                 self.job=Job()
                 self.controller=NativeOwnedController(self.job,job_id=row["job_id"],
                       operation_id=scope["operation_id"],native_run_id=run_id)
@@ -929,7 +929,7 @@ class ProductionComposition(TestCase):
         self.assertTrue(fixed.verify("ua_original_resource_receipt",original_payload))
         self.deny_live_project=True
         self.assertFalse(fixed.verify("ua_project_grant_live",{}))
-        signed_calls=[]; scientific_clock_phases=[]; scientific_initializations=[]
+        signed_calls=[]; scientific_clock_phases=[]; scientific_initializations=[]; scientific_fact_calls=[]
         # Capture real wall time before execute() patches the native worker
         # clock. The live verifier uses real time, not the simulated solver.
         wall_clock=WALL_TIME_NS
@@ -943,16 +943,22 @@ class ProductionComposition(TestCase):
             # commissioning opener. Only the independently enrolled service
             # OS identity, transport and evidence evaluator are controlled.
             with patch("server.ua_live_authority.local_process_identity",return_value=identity):
-                from server.ua_live_authority import bind_protected_clock_observations,bind_protected_first_clock_contract
+                from server.ua_live_authority import (bind_protected_clock_observations,bind_protected_first_clock_contract,
+                    bind_protected_worker_resource_facts)
                 def scientific(kind,payload):
                     if kind=="native_clock_event":
                         scientific_clock_phases.append(payload["phase"])
                     if kind=="native_clock_initialize":
                         scientific_initializations.append(payload)
+                    if kind in {"ua_native_prepared_worker","ua_current_resource_observation"}:
+                        scientific_fact_calls.append(kind)
                     return self.authority.verify(kind,payload)
                 science=ReviewAuthority(self.authority.plan_sha256,self.authority.index_sha256,scientific)
                 evaluator=bind_protected_clock_observations(science,self.config_path,sha_file(self.config_path),
                     self.admin,protect=lambda p,sid:Path(p),now_ns=lambda:self.now)
+                evaluator=bind_protected_worker_resource_facts(evaluator,self.config_path,
+                    sha_file(self.config_path),self.admin,protect=lambda p,sid:Path(p),now_ns=wall_clock,
+                    observe_process=lambda pid: self.workers[-1].identity)
                 if delegated_first:
                     evaluator=bind_protected_first_clock_contract(evaluator,self.config_path,
                         sha_file(self.config_path),self.admin,self.c.path,protect=lambda p,sid:Path(p))
@@ -1067,6 +1073,8 @@ class ProductionComposition(TestCase):
                                                      if c["kind"]=="native_clock_event"})
         self.assertIn("terminal",scientific_clock_phases)
         self.assertFalse({"reserve","start","end"} & set(scientific_clock_phases))
+        self.assertEqual(scientific_fact_calls,[])
+        self.assertTrue({"ua_native_prepared_worker","ua_current_resource_observation"} <= {c["kind"] for c in signed_calls})
         self.assertIn("ua_native_independent_review_record",{c["kind"] for c in signed_calls})
         self.assertEqual(len({c["nonce"] for c in signed_calls}),len(signed_calls))
         resumed=ClosedLoopController(self.cases).state("case")

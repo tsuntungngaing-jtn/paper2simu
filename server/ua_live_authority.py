@@ -475,6 +475,125 @@ def bind_protected_first_clock_contract(evaluator,config_path,config_sha256,admi
     return ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify)
 
 
+def bind_protected_worker_resource_facts(evaluator,config_path,config_sha256,administrator_sid,
+                                          *,protect=protected,now_ns=time.time_ns,
+                                          observe_process=local_process_identity):
+    """Consume deterministic A04 facts without asking the scientific evaluator.
+
+    Resource inventory is observed once by the existing trusted A04 program;
+    this verifies its protected normalized receipt and original resource
+    binding, not a second independent full OS inventory. Worker identity is
+    independently observed again. No grant or scientific judgement is issued.
+    """
+    from pathlib import Path
+    import hashlib
+    from .ua_production_host import validate_host_configuration,read_local_resource_receipt
+    from .ua_case_cycle import APPEND_SCHEMA,project_sha256
+    require(isinstance(evaluator,ReviewAuthority) and callable(evaluator.verify)
+            and digest(config_sha256),"actual independent evaluator and configuration pin required")
+    path=protect(config_path,administrator_sid)
+    protect(path.parent,administrator_sid)
+    ref=dict(path=str(path),sha256=config_sha256)
+    kinds={"ua_native_prepared_worker","ua_current_resource_observation"}
+
+    def verify(kind,payload):
+        if kind not in kinds:
+            return evaluator.verify(kind,payload)
+        try:
+            protect(path.parent,administrator_sid)
+            config=read_ref(ref,administrator_sid,protect=protect)
+            validate_host_configuration(config)
+            project=config["project"];scope=payload["scope"];oid=scope["operation_id"]
+            matches=[(case,trial) for case in project["cases"] for trial in case["trials"]
+                     if trial["scope"]==scope]
+            require(len(matches)==1 and scope["plan_sha256"]==evaluator.plan_sha256
+                    and project["plan_sha256"]==evaluator.plan_sha256,
+                    "original deterministic fact scope required")
+            case,trial=matches[0]
+            op=config["operations"][oid]
+            pp=protect(op["review_policy"],administrator_sid)
+            protect(pp.parent,administrator_sid)
+            raw=pp.read_bytes();policy=json.loads(raw);peer=policy["a04_peer"]
+            require(peer["role"]=="A04" and peer["worker_id"]==scope["actor_id"]
+                    and peer["session_id"]==scope["session_id"] and peer["endpoint_id"]==scope["endpoint_id"]
+                    and policy["case_id"]==scope["case_id"] and policy["plan_sha256"]==scope["plan_sha256"]
+                    and policy["resource_id"]==scope["resource_id"] and policy.get("human_hold") is False
+                    and now_ns()<scope["expires_ns"],
+                    "original current fact writer scope required")
+            sid=peer["sid"]
+            require(sid!=administrator_sid,"separate original fact writer required")
+            host={k:peer[k] for k in ("sid","pid","birth_ns")}
+            root=protect(op["clock_evidence_root"],sid)
+            require(root.is_dir() and not root.is_relative_to(Path(scope["output_root"])),
+                    "original private fact root required")
+            receipt=protect(root/("fact-"+content_digest(dict(kind=kind,payload=payload))+".json"),sid)
+            receipt_raw=receipt.read_bytes()
+            record=json.loads(receipt_raw)
+            now=now_ns()
+            require(isinstance(record,dict) and set(record)=={
+                        "kind","payload","host","details","policy_sha256","recorded_ns"}
+                    and record["kind"]==kind and record["payload"]==payload
+                    and record["host"]==host
+                    and record["policy_sha256"]==hashlib.sha256(raw).hexdigest()
+                    and type(record["recorded_ns"]) is int
+                    and 0<host["birth_ns"]<=record["recorded_ns"]<=now
+                    and now-record["recorded_ns"]<=MAX_DECISION_NS,
+                    "original fresh deterministic fact receipt differs")
+            if kind=="ua_native_prepared_worker":
+                require(set(payload)=={"scope","preparation","prepared","phase_review","worker_identity"}
+                        and payload["preparation"]==op["preparation"],
+                        "original prepared worker binding required")
+                phase=read_ref(op["phase_review"],administrator_sid,protect=protect)
+                require(payload["phase_review"]==phase
+                        and phase["decision"]=="ORIGINAL_CONTRACT_PHASE_VERIFIED"
+                        and phase["production_mph_sha256"]==scope["model_sha256"]
+                        and phase["contract_sha256"]==case["clock_contract_sha256"]
+                        and phase["source_sha256"]==config["source_sha256"]
+                        and phase["worker_python_sha256"]==config["worker_python_sha256"],
+                        "original independently approved phase required")
+                prepared=payload["prepared"];worker=payload["worker_identity"]
+                hello=record["details"]["hello"]
+                require(set(record["details"])=={"hello"} and hello["source_sha256"]==config["source_sha256"]
+                        and Path(hello["python"])==Path(config["worker_python"])
+                        and prepared["held"] is True
+                        and prepared["parameter_readback"]==op["preparation"]["parameter_updates"]
+                        and prepared["vendor_build"]==phase["vendor_build"]
+                        and prepared["solver_tag"]==phase["production_solver_tag"]
+                        and prepared["comsol_version"]==op["preparation"]["version"]
+                        and set(worker)=={"sid","pid","birth_ns"} and worker["sid"]==sid
+                        and type(worker["pid"]) is int and worker["pid"]>0 and worker["pid"]!=host["pid"]
+                        and type(worker["birth_ns"]) is int and 0<worker["birth_ns"]<=now
+                        and observe_process(worker["pid"])==worker,
+                        "actual held Worker identity/readback differs")
+            else:
+                require(set(payload)=={"scope","observation"} and record["details"] is None,
+                        "exact original normalized resource observation required")
+                resource=read_local_resource_receipt(config,administrator_sid,scope["resource_id"],protect=protect)
+                admission=resource["current_admission"];obs=payload["observation"]
+                require(set(obs)=={"epoch_id","operation_id","observed_ns","boot","excluded_entries","idle_observed"}
+                        and admission["resource_id"]==scope["resource_id"]
+                        and obs["epoch_id"]==admission["epoch_id"] and obs["operation_id"]==oid
+                        and obs["excluded_entries"]==sorted(e["entry_id"] for e in admission["excluded_entries"])
+                        and type(obs["idle_observed"]) is bool and type(obs["observed_ns"]) is int
+                        and 0<obs["observed_ns"]<=record["recorded_ns"]
+                        and now-obs["observed_ns"]<=MAX_DECISION_NS
+                        and isinstance(obs["boot"],str) and bool(obs["boot"]),
+                        "original resource fact scope or freshness differs")
+                if admission["schema"]=="current-resource-admission/2":
+                    require(project["schema"]==APPEND_SCHEMA
+                            and admission["project_sha256"]==project_sha256(project)
+                            and admission["records"]==[],"original project resource scope differs")
+                else:
+                    require(admission["schema"]=="current-resource-admission/1"
+                            and oid in admission["operation_ids"],"original operation resource scope differs")
+            return (protect(pp,administrator_sid).read_bytes()==raw
+                    and read_ref(ref,administrator_sid,protect=protect)==config
+                    and protect(receipt,sid).read_bytes()==receipt_raw)
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):
+            return False
+    return ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify)
+
+
 def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,commissioning_ref,*,
                                   evaluator,private_key,audit_dir,endpoint_id,installed_manifest=None):
     """Local-only transport for the existing independently commissioned service.
@@ -502,6 +621,7 @@ def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,co
                                         config["project"]["resource_id"],protect=protected)
     evaluator=bind_protected_host_configuration(evaluator,path,config_sha256,administrator_sid)
     evaluator=bind_protected_clock_observations(evaluator,path,config_sha256,administrator_sid)
+    evaluator=bind_protected_worker_resource_facts(evaluator,path,config_sha256,administrator_sid)
     if installed_manifest is not None:
         from .ua_host_entry import _load_installed_binding
         require(isinstance(installed_manifest,dict) and set(installed_manifest)=={"path","sha256"},
