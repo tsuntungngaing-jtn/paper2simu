@@ -31,8 +31,14 @@ class Persistence(TestCase):
                         reference=100,tolerance=.15,unit="K")]),
                       missing_information=[dict(quantity_id="T",description="unknown temperature",
                                                 affects=["solve"])])
-            # Interrupt after atomic creation but before the first transition.
-            with patch.object(controller.store,"transition",side_effect=OSError("controlled crash")):
+            # The PR66 controller publishes the complete initial state in
+            # one write. Simulate loss of the response after that durable write,
+            # not a transition call which no longer exists.
+            create = controller.store.create
+            def lost_response(*args, **kwargs):
+                create(*args, **kwargs)
+                raise OSError("controlled crash")
+            with patch.object(controller.store,"create",side_effect=lost_response):
                 with self.assertRaisesRegex(OSError,"controlled crash"):
                     controller.start("case",spec)
             resumed=ClosedLoopController(root)
@@ -41,7 +47,7 @@ class Persistence(TestCase):
             self.assertEqual(state["spec"],spec)
             self.assertEqual(state["pending_decisions"][0]["quantity_id"],"T")
             self.assertEqual(state["budgets"]["solve_count"],0)
-            self.assertEqual(state["workflow_state"],"NEW")
+            self.assertEqual(state["workflow_state"],"WAITING_FOR_USER")
             with self.assertRaisesRegex(ValueError,"contract differs"):
                 resumed.resume("case",dict(spec,acceptance_spec=None))
 

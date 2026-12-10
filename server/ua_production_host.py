@@ -328,7 +328,7 @@ def _validate_preparation(case,trial,op):
     require(isinstance(bindings,dict) and set(bindings)=={a["quantity_id"] for a in assignments},
             "exact approved physical parameter bindings required")
     expected={}
-    from .pc10_research_plan import NAME, UNIT, number
+    from .pc10_research import NAME, UNIT, number
     for a in assignments:
         b=bindings[a["quantity_id"]]
         require(isinstance(b,dict) and set(b)=={"name","unit"} and isinstance(b["name"],str)
