@@ -595,7 +595,8 @@ def bind_protected_worker_resource_facts(evaluator,config_path,config_sha256,adm
 
 
 def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,commissioning_ref,*,
-                                  evaluator,private_key,audit_dir,endpoint_id,installed_manifest=None):
+                                  evaluator,private_key,audit_dir,endpoint_id,installed_manifest=None,
+                                  scientific_gateway=None,observe_scientific_process=None):
     """Local-only transport for the existing independently commissioned service.
 
     Called by trusted independent service code with its actual evaluator/key.
@@ -619,6 +620,18 @@ def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,co
             "actual commissioned independent service deployment differs")
     resource=read_local_resource_receipt(config,administrator_sid,
                                         config["project"]["resource_id"],protect=protected)
+    if scientific_gateway is not None:
+        from .ua_scientific_gateway import bind_gateway_scientific_evaluator
+        registry_path=protected(config["a04_registry"],administrator_sid)
+        protected(registry_path.parent,administrator_sid)
+        writer_rows=json.loads(registry_path.read_bytes())
+        require(isinstance(writer_rows,list) and bool(writer_rows)
+                and all(row.get("role")=="A04" and isinstance(row.get("sid"),str)
+                        for row in writer_rows),"actual original writer registry required")
+        evaluator=bind_gateway_scientific_evaluator(evaluator,scientific_gateway,
+            service_sid=local_process_identity(os.getpid())["sid"],
+            writer_sids={row["sid"] for row in writer_rows},administrator_sid=administrator_sid,
+            native_roots=resource["roots"],observe_process=observe_scientific_process)
     evaluator=bind_protected_host_configuration(evaluator,path,config_sha256,administrator_sid)
     evaluator=bind_protected_clock_observations(evaluator,path,config_sha256,administrator_sid)
     evaluator=bind_protected_worker_resource_facts(evaluator,path,config_sha256,administrator_sid)

@@ -115,6 +115,14 @@ STRICT_ENTRY_MUTANTS = {
         'require(_match_original_operation(config,case_id,operation_id) is not None,',
         'require(True,'),
 }
+SCIENCE_MUTANTS = {
+    'scientific_ignore_output_scope': ('ua_scientific_gateway.py',
+        'and decision["scope_sha256"]==key',
+        ''),
+    'scientific_ignore_provider_receipt_authority': ('ua_scientific_gateway.py',
+        'and gateway.authority.verify("round12_worker_receipt",receipt) is True,',
+        ','),
+}
 NODE_MUTANTS = {
     'delegate_publication_ignore_exact_slot': ('ua_node_delegation.py',
         'require(Path(ref["path"])==expected and str(ref["path"])==str(expected),',
@@ -155,6 +163,7 @@ def run(root=ROOT):
             ("server", ["tests/test_pc10_delegated_run.py"], ENTRY_MUTANTS),
             ("server", ["tests/test_ua_live_authority.py"], LIVE_MUTANTS),
             ("server", ["tests/test_ua_node_delegation.py"], NODE_MUTANTS),
+            ("server", ["tests/test_ua_scientific_gateway.py"], SCIENCE_MUTANTS),
             ("server", ["tests/test_ua_host_entry.py"], STRICT_ENTRY_MUTANTS),
             ("server", ["tests/test_native_clock_terminal_settlement.py"], CLOCK_MUTANTS),
         )

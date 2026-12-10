@@ -1,0 +1,123 @@
+"""Actual Gateway SQLite/receipt and signed protocol; controlled provider/OS."""
+import base64
+import hashlib
+import json
+import socket
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+from types import SimpleNamespace
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+from server.host_gateway import HostGateway
+from server.historical_evidence import canonical
+from server.review_authority import ReviewAuthority,content_digest
+from server.ua_live_authority import SignedLiveDecisionProducer,PROTOCOL
+from server.ua_scientific_gateway import scientific_prompt,bind_gateway_scientific_evaluator
+from server.pc10_host_primitives import sha_file
+
+H="a"*64
+I="b"*64
+ADMIN="S-1-5-21-100-200-300-1001"
+WRITER="S-1-5-21-100-200-300-1002"
+SERVICE="S-1-5-21-100-200-300-1003"
+PROVIDER="S-1-5-21-100-200-300-1004"
+
+class ScientificGatewayTests(TestCase):
+    def setUp(self):
+        d=TemporaryDirectory();self.addCleanup(d.cleanup);self.root=Path(d.name).resolve()
+        self.out=self.root/"out";self.out.mkdir()
+        self.workspace=self.root/"evidence";self.workspace.mkdir()
+        self.data=self.workspace/"source.json";self.data.write_bytes(b'{"physical":true}')
+        self.evidence=[dict(path=str(self.data),sha256=sha_file(self.data))]
+        self.enrollment=dict(host_id="h",provider_id="codex-app-server",provider_instance="scientist",
+            roles=["A05"],native_writes=False,provider_acl="READ_ONLY_ENFORCED",expires_at=time.time()+300)
+        self.obs=dict(pid=77,process_birth_id="123",os_identity=PROVIDER,provider_instance="scientist")
+        self.actual=dict(self.obs);self.calls=[];self.base_calls=[];self.mode="ALLOW"
+        self.kind="ua_case_trial";self.payload=dict(case="case",candidate="original")
+        self.request_sha=content_digest(dict(kind=self.kind,payload=self.payload))
+        self.prompt=scientific_prompt(self.kind,self.payload,self.evidence)
+        b=dict(task_id="t",plan_sha256=H,dispatch_id="science",operation_id="op",
+               host_id="h",host_enrollment_sha256=content_digest(self.enrollment),
+               role="A05",scope="independent_review")
+        b["idempotency_key"]=content_digest({k:b[k] for k in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+        self.binding=b
+        self.provider_authority=ReviewAuthority(H,I,lambda k,p:True)
+        self.base=ReviewAuthority(H,I,lambda k,p:self.base_calls.append(k) or False)
+        self.client=SimpleNamespace(start_thread=self.start,start_turn=self.turn,read_turn=self.read)
+        self.gateway=HostGateway(self.root/"gateway.sqlite",enrollment=self.enrollment,
+            roster={b["idempotency_key"]:dict(binding=b,prompt=self.prompt)},
+            authority=self.provider_authority,client=self.client,cwd=self.workspace,
+            receipt_key=b"x"*32,isolation_admission=dict(observation=self.obs))
+    def start(self,cwd):
+        self.calls.append("start");return "thread"
+    def turn(self,thread,prompt):
+        self.calls.append("turn")
+        if self.mode=="LOST":raise OSError("original response unknown")
+        return "turn"
+    def read(self,thread,turn):
+        self.calls.append("read")
+        decision=dict(decision=self.mode if self.mode!="FORGED" else "ALLOW",
+            scope_sha256=self.request_sha if self.mode!="FORGED" else "f"*64,
+            reason="controlled independent judgement",evidence_sha256=[self.evidence[0]["sha256"]])
+        return dict(thread_id=thread,turn_id=turn,status="completed",
+            outputs=[dict(text=json.dumps(decision))],input_sha256=hashlib.sha256(self.prompt.encode()).hexdigest())
+    def bind(self):
+        return bind_gateway_scientific_evaluator(self.base,self.gateway,service_sid=SERVICE,
+            writer_sids={WRITER},administrator_sid=ADMIN,native_roots=[self.out],
+            observe_process=lambda client:dict(self.actual),protect=lambda p,sid:Path(p))
+    def test_actual_gateway_allow_and_original_readback_no_replay(self):
+        a=self.bind()
+        self.assertIs(a.verify(self.kind,self.payload),True)
+        self.assertIs(a.verify(self.kind,self.payload),True)
+        self.assertEqual(self.calls,["start","turn","read"])
+        self.assertIsNone(a.verify(self.kind,dict(self.payload,candidate="different")))
+        self.assertEqual(self.calls,["start","turn","read"])
+        self.assertFalse(a.verify("ua_project_grant_live",{}))
+        self.assertEqual(self.base_calls,["ua_project_grant_live"])
+        self.data.write_bytes(b"changed")
+        self.assertIsNone(a.verify(self.kind,self.payload))
+        self.assertEqual(self.calls,["start","turn","read"])
+    def test_deny_is_signed_and_not_converted_to_allow(self):
+        self.mode="DENY"
+        evaluator=self.bind()
+        key=Ed25519PrivateKey.generate()
+        trust=dict(host_id=socket.gethostname().casefold(),resource_id="r",principals={
+            "independent":dict(role="independent_reviewer",public_key=base64.b64encode(
+                key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode())})
+        enrollment=dict(pipe=r"\\.\pipe\Paper2Simu-A04-science",
+            server_identity=dict(sid=SERVICE,pid=99,birth_ns=1),principal="independent",
+            allowed_kinds=[self.kind],timeout_seconds=3)
+        producer=SignedLiveDecisionProducer(enrollment=enrollment,trust=trust,administrator_sid=ADMIN,
+            project_sha256="c"*64,plan_sha256=H,index_sha256=I,resource_id="r",
+            source_sha256="d"*64,private_key=key,evaluator=evaluator,recheck=lambda:True)
+        request=dict(protocol=PROTOCOL,scope=producer.scope,kind=self.kind,payload=self.payload,
+                     nonce="a"*64,requested_ns=time.time_ns())
+        response=producer.respond(request,observe_peer=lambda:dict(role="A04",sid=WRITER))
+        self.assertEqual(response["statement"]["decision"],"DENY")
+        key.public_key().verify(base64.b64decode(response["signature"]),canonical(response["statement"]))
+        self.assertIs(evaluator.verify(self.kind,self.payload),False)
+        self.assertEqual(self.calls,["start","turn","read"])
+    def test_forged_scope_holds(self):
+        self.mode="FORGED"
+        self.assertIsNone(self.bind().verify(self.kind,self.payload))
+    def test_lost_original_turn_holds_without_replay(self):
+        self.mode="LOST";a=self.bind()
+        self.assertIsNone(a.verify(self.kind,self.payload))
+        self.assertIsNone(a.verify(self.kind,self.payload))
+        self.assertEqual(self.calls,["start","turn"])
+    def test_writer_provider_denied_and_identity_drift_holds(self):
+        self.actual["os_identity"]=WRITER
+        self.gateway.isolation_admission["observation"]["os_identity"]=WRITER
+        with self.assertRaises(PermissionError):self.bind()
+        self.actual=dict(self.obs)
+        self.gateway.isolation_admission["observation"]=dict(self.obs)
+        a=self.bind();self.actual["process_birth_id"]="changed"
+        self.assertIsNone(a.verify(self.kind,self.payload))
+        self.assertEqual(self.calls,[])
+    def test_provenance_veto_holds(self):
+        self.gateway.authority=ReviewAuthority(H,I,lambda k,p:k!="round12_worker_receipt")
+        self.assertIsNone(self.bind().verify(self.kind,self.payload))
