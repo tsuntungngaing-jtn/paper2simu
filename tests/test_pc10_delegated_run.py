@@ -60,3 +60,41 @@ class DelegatedRun(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         entry.main()
                     run.assert_not_called()
+
+
+class SchedulerFailureRegression(unittest.TestCase):
+    digest = "2" * 64
+
+    def exercise(self, stage, outer, inner, expected):
+        client = Mock()
+        class COMError(OSError):
+            hresult = outer
+            excepinfo = (0, None, None, None, 0, inner) if inner is not None else None
+        scheduler = client.Dispatch.return_value
+        folder = scheduler.GetFolder.return_value
+        task = folder.GetTask.return_value
+        targets = {"connect": scheduler.Connect, "folder": scheduler.GetFolder,
+                   "task": folder.GetTask, "run": task.Run}
+        targets[stage].side_effect = COMError()
+        modules = {"pywintypes": SimpleNamespace(com_error=COMError),
+                   "win32com": SimpleNamespace(client=client), "win32com.client": client}
+        with patch.dict(sys.modules, modules), patch.object(entry, "run") as direct:
+            with self.assertRaises(expected):
+                entry.request_registered_run(self.digest)
+            direct.assert_not_called()
+        if stage == "run":
+            task.Run.assert_called_once_with(None)
+        else:
+            task.Run.assert_not_called()
+
+    def test_wrapped_missing_folder(self):
+        self.exercise("folder", -2147352567, -2147024894, FileNotFoundError)
+
+    def test_wrapped_access_denied(self):
+        self.exercise("task", -2147352567, -2147024891, PermissionError)
+
+    def test_connect_missing_is_not_missing_registration(self):
+        self.exercise("connect", -2147024894, None, RuntimeError)
+
+    def test_run_missing_is_not_missing_registration(self):
+        self.exercise("run", -2147024894, None, RuntimeError)
