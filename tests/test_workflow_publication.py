@@ -18,7 +18,9 @@ def test_replace_failure_preserves_last_snapshot(tmp_path, monkeypatch, operatio
             if operation == "create":
                 store.create("new")
             elif operation == "save":
-                store.save(dict(original, last_failure="new"))
+                draft = store.get("original")
+                draft["last_failure"] = "new"
+                store.save(draft)
             else:
                 getattr(store, operation)("original", "BLOCKED")
 

@@ -214,7 +214,7 @@ def _read_never_started(c,clock,trial,row,authority):
     s=trial["scope"]; oid=s["operation_id"]; run=trial["native_run_id"]
     req=row["request"]; contract,phases=clock.attempt(oid)
     release=row["proof"]
-    require(row["kind"]=="native_solve" and row["released"] and row["state"]=="reserved"
+    require(row["kind"]=="native_solve" and row["released"] and row["state"] in {"reserved","launching"}
             and req.get("scope")==s and req.get("native_run_id")==run
             and req.get("clock_path")==str(clock.path) and req.get("ua_contract")==UA_CONTRACT
             and isinstance(req.get("initial_native_review"),dict)
@@ -230,6 +230,7 @@ def _read_never_started(c,clock,trial,row,authority):
             and isinstance(proof,dict) and proof.get("job_id")==row["job_id"]
             and proof.get("native_run_id")==run and proof.get("never_started") is True
             and proof.get("original_launcher_fenced") is True
+            and proof.get("claim_phase","reserved")==row["state"]
             and type(proof.get("active_processes")) is int and proof["active_processes"]==0
             and digest(proof.get("evidence_sha256")) and event["evidence_sha256"]==proof["evidence_sha256"]
             and not Path(trial["summary_path"]).exists(),"original recovery proof or output conflicts")

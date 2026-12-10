@@ -858,6 +858,79 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertEqual(len(self.c.inspect()),1)
         self.assertFalse(Path(trial["summary_path"]).exists())
 
+
+    def test_case_cycle_consumes_original_launching_recovery_without_solve(self):
+        from server.ua_case_cycle import execute_case_cycle, SCHEMA
+        from server.native_execution_bridge import reconcile_reserved
+        from server.orchestrator import ClosedLoopController
+        from server.autonomous_exploration import validate_candidate
+        scope=self.scope("comsol")
+        scope["expires_ns"]=1000*NS
+        root=self.root/"controller";root.mkdir()
+        self.clock=PersistentNativeClock(self.root/"ua-clock.sqlite",self.authority,now_ns=lambda:self.now)
+        self.contract=dict(self.contract,budget_seconds=14400)
+        self.clock.initialize(self.contract)
+        spec=dict(ua_contract="UA-20261208",interaction_mode="AI_ONLY",
+            execution_profile="STRICT_MULTI_AGENT",review_requirement="INDEPENDENT_REQUIRED",
+            current_task="solve",exploration_policy=dict(mode="UNATTENDED_CONDITIONAL",
+            authorization_ref="controlled",max_candidates=1),missing_information=[
+                dict(quantity_id="T",description="unknown temperature",kind="paper_boundary",
+                     unit="K",affects=["solve","claim_validation"])],
+            acceptance_spec=dict(criteria=[dict(id="T",metric="relative_error",reference=100,
+                                                tolerance=.15,unit="K")]))
+        assignment=dict(quantity_id="T",value=100,unit="K",origin="assumption",range=[80,100],
+            basis="controlled",constraints=["positive"],evidence_refs=["controlled"],
+            falsifier="controlled",calibration_refs=[],validation_refs=[])
+        trial=dict(scope=scope,capability=dict(self.capability(scope),ua_contract="UA-20261208"),
+                   native_run_id="run1",assignments=[assignment],summary_path=str(self.root/"never.json"))
+        case=dict(case_id=scope["case_id"],spec=spec,clock_path=str(self.clock.path),
+                  clock_contract_sha256=H,trials=[trial])
+        project=dict(schema=SCHEMA,project_id="controlled",plan_sha256=H,resource_id="resource",
+                     controller_root=str(root),expires_ns=scope["expires_ns"],cases=[case])
+        calls=[]
+        def interrupted(case,trial,clock):
+            calls.append("pre-reservation")
+            raise RuntimeError("controlled interruption after binding")
+        def run(factory=interrupted,auth=self.authority):
+            return execute_case_cycle(project,runtime=self.runtime,authority=auth,
+                administrator_sid="controlled",bridge_factory=factory,now_ns=lambda:self.now,
+                protect=lambda p,sid:Path(p))
+        with self.assertRaisesRegex(RuntimeError,"after binding"):
+            run()
+        request=dict(scope=scope,output_root=str(self.out),case_id=scope["case_id"],
+                     native_run_id="run1",clock_path=str(self.clock.path),grant_sha256=H,
+                     ua_contract="UA-20261208",initial_native_review={"controlled":True})
+        row=self.c.reserve(scope["operation_id"],request,scope["actor_id"],"native_solve")
+        self.assertEqual(run()["status"],"HOLD_ORIGINAL_NATIVE_OPERATION")
+        reserve=dict(operation_id=scope["operation_id"],native_run_id="run1",at_ns=self.now,
+            evidence_sha256=H,provider=scope["route"],claim_id=row["job_id"],owner=row["owner"],
+            resource_id="resource",case_id=scope["case_id"],grant_sha256=H)
+        self.clock.append("reserve", reserve)
+        self.c.transition(row["job_id"],row["owner"],"launching")
+        self.assertEqual(run()["status"],"HOLD_ORIGINAL_NATIVE_OPERATION")
+        self.now+=NS
+        event=dict(operation_id=scope["operation_id"],native_run_id="run1",at_ns=self.now,evidence_sha256=H)
+        proof=dict(job_id=row["job_id"],native_run_id="run1",never_started=True,
+                   original_launcher_fenced=True,claim_phase="launching",active_processes=0,evidence_sha256=H)
+        reconcile_reserved(runtime=self.runtime,clock=self.clock,authority=self.authority,
+            operation_id=scope["operation_id"],reserve_event=reserve,never_started_event=event,proof=proof)
+        deny=ReviewAuthority(H,H,lambda kind,payload:kind!="native_solve_reserved_reconciliation")
+        with self.assertRaisesRegex(ValueError,"verification rejected"):
+            run(auth=deny)
+        result=run()
+        self.assertEqual(result["status"],"APPROVED_CASES_COMPLETED")
+        state=ClosedLoopController(root).state(scope["case_id"])
+        self.assertEqual(state["budgets"]["solve_count"],0)
+        self.assertEqual(state["runs"]["run1"]["status"],"NOT_RUN")
+        self.assertEqual(state["native_candidate_archive"][scope["operation_id"]]["comparison"]["status"],"NOT_RUN")
+        self.assertEqual(state["ua_cycle_final"]["status"],"CANDIDATES_SETTLED_WITH_RECOVERY")
+        self.assertEqual(state["ua_cycle_final"]["scientific_status"],"NOT_PASS")
+        self.assertEqual(self.clock.status()["remaining_settled_ns"],14400*NS)
+        self.assertEqual(run(),result)
+        self.assertEqual(calls,["pre-reservation"])
+        self.assertEqual(len(self.c.inspect()),1)
+        self.assertFalse(Path(trial["summary_path"]).exists())
+
     def test_native_clock_route_is_separate(self):
         scope=self.scope()
         request=dict(solver="fluent",operation="solve",original_job_state="VERIFIED_IDLE",
