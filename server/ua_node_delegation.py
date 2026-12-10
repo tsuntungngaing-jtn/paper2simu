@@ -203,6 +203,9 @@ def _project_publication_target(root,config,administrator_sid,purpose,node,trust
     variant=root/(base.stem+"-"+content_digest(pins)+".json")
     backup=root/".original-publications"/base.name
     def validate_original(actual):
+        require(isinstance(actual,dict) and set(actual)=={"statement","review","approval"}
+                and isinstance(actual["statement"],dict) and set(pins)<=set(actual["statement"]),
+                "invalid original deployment commissioning receipt")
         statement=actual["statement"]
         original_pins={k:statement[k] for k in pins}
         require(all(digest(x) for x in original_pins.values()),
