@@ -242,3 +242,60 @@ Completion == <> (phase = "DONE")
         assert result.returncode!=0 and "temporal" in output.lower() and "violat" in output.lower(),output
         assert "FIXTURE_COMPLETE" in output,output
     print("EDR009_TLC", "AUTO_REVIEW_ASSUMPTION_PASS" if automatic else "CURRENT_MISSING_PRODUCER_COUNTEREXAMPLE")
+
+
+def _mutate_function(fn, anchor, replacement):
+    """Compile one explicit source mutant in isolated function globals."""
+    import inspect
+    import textwrap
+    src=textwrap.dedent(inspect.getsource(fn))
+    assert src.count(anchor)==1, "mutation anchor missing or ambiguous"
+    scope=dict(fn.__globals__)
+    exec(compile(src.replace(anchor,replacement,1),"<edr009-test-mutant>","exec"),scope)
+    return scope[fn.__name__]
+
+
+def test_edr009_mutant_reject_verified_busy_claim_is_killed():
+    from test_pc10_native_entry import EntryIntegration
+    # First establish the unmutated positive oracle.
+    with fixture_context(EntryIntegration) as f:
+        f.test_busy_owned_claim_releases_then_original_fixture_runs()
+    mutant=_mutate_function(entry.wait_for_known_claim,
+        'time.sleep(.2)\n    return row["job_id"]',
+        'raise PermissionError("mutant rejects verified live claim")')
+    with fixture_context(EntryIntegration) as f, patch.object(entry,"wait_for_known_claim",mutant):
+        with pytest.raises(PermissionError,match="mutant rejects verified live claim"):
+            f.test_busy_owned_claim_releases_then_original_fixture_runs()
+
+
+def test_edr009_mutant_restore_common_deadline_is_killed():
+    from test_pc10_native_entry import EntryIntegration
+    with fixture_context(EntryIntegration) as f:
+        f.test_queue_distinct_explicit_task_lifetimes()
+    mutant=_mutate_function(entry.run_queue,'if not lifetime_queue:','if True:')
+    with fixture_context(EntryIntegration) as f, patch.object(entry,"run_queue",mutant):
+        with pytest.raises(PermissionError,match="queue effective management windows differ"):
+            f.test_queue_distinct_explicit_task_lifetimes()
+
+
+def test_edr009_mutant_restore_duplicate_window_is_killed():
+    from test_pc10_registered_window import RegisteredWindow
+    with fixture_context(RegisteredWindow) as f:
+        f.test_explicit_task_lifetime_no_second_window_or_renewal()
+    mutant=_mutate_function(policy.LocalPolicy.check_submission_window,
+        'expiry is None or time.time_ns() < expiry',
+        'expiry is not None and time.time_ns() < expiry')
+    with fixture_context(RegisteredWindow) as f, patch.object(policy.LocalPolicy,"check_submission_window",mutant):
+        with pytest.raises(PermissionError,match="SUBMISSION_WINDOW_EXPIRED"):
+            f.test_explicit_task_lifetime_no_second_window_or_renewal()
+
+
+def test_edr009_mutant_ignore_expired_window_is_killed():
+    from test_pc10_registered_window import RegisteredWindow
+    with fixture_context(RegisteredWindow) as f:
+        f.test_expired_blocks_then_actual_attachment_allows_submission()
+    mutant=_mutate_function(policy.LocalPolicy.check_submission_window,
+        'expiry is None or time.time_ns() < expiry','True')
+    with fixture_context(RegisteredWindow) as f, patch.object(policy.LocalPolicy,"check_submission_window",mutant):
+        with pytest.raises(AssertionError,match="PermissionError not raised"):
+            f.test_expired_blocks_then_actual_attachment_allows_submission()
