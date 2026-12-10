@@ -356,6 +356,7 @@ def _publish_original(target,value,validate,administrator_sid,protect):
         return dict(path=str(p),sha256=hashlib.sha256(raw).hexdigest())
     if os.path.lexists(target):
         return existing()
+    require(value is not None,"previously observed original publication disappeared; reconcile")
     fd,name=tempfile.mkstemp(prefix=".ua-delegate-",suffix=".tmp",dir=root)
     stage=Path(name)
     try:
@@ -378,6 +379,32 @@ def _publish_original(target,value,validate,administrator_sid,protect):
             stage.unlink()
 
 
+def _delegate_startup(service_ref,administrator_sid,protect):
+    from .pc10_host_primitives import source_digest
+    startup=read_ref(service_ref,administrator_sid,protect=protect)
+    require(isinstance(startup,dict) and set(startup) in (SERVICE_FIELDS,SERVICE_FIELDS|{"request_root"})
+            and startup["schema"]==SERVICE_SCHEMA
+            and startup["administrator_sid"]==administrator_sid
+            and startup["source_sha256"]==source_digest(),
+            "original enrolled node delegate deployment required")
+    roots=_coordinator_roots(startup["roots"])
+    require(_private_ref(service_ref,administrator_sid,roots,protect)==startup,
+            "original delegate startup changed")
+    return startup,roots
+
+
+def _delegate_request_root(startup,administrator_sid,roots,protect):
+    require("request_root" in startup,"no original enrolled delegate request inbox")
+    root=protect(startup["request_root"],administrator_sid)
+    protect(root.parent,administrator_sid)
+    others=[*roots,Path(startup["publication_root"]),Path(startup["key_path"]).parent]
+    require(root.is_dir() and all(not root.is_relative_to(p) and not p.is_relative_to(root) for p in others)
+            and all(not Path(startup[name]["path"]).is_relative_to(root)
+                    for name in ("node_delegation","project_grant_trust","recovery_trust")),
+            "delegate inbox must be separate from native, publication and trust state")
+    return root
+
+
 def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=protected,
                          now_ns=time.time_ns):
     """Run an actual enrolled delegate request using retained protected inputs.
@@ -387,19 +414,13 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
     Existing approved resource, grant and commissioning consumers take the
     published references; no native execution is authorized by this entry.
     """
-    from .pc10_host_primitives import source_digest
     from .ua_production_host import validate_host_configuration
-    startup=read_ref(service_ref,administrator_sid,protect=protect)
-    require(isinstance(startup,dict) and set(startup)==SERVICE_FIELDS
-            and startup["schema"]==SERVICE_SCHEMA
-            and startup["administrator_sid"]==administrator_sid
-            and startup["source_sha256"]==source_digest(),
-            "original enrolled node delegate deployment required")
-    roots=_coordinator_roots(startup["roots"])
-    # Trust inputs remain administrator-controlled; publication is separately
-    # signed and writable only by the actual enrolled delegate identity.
-    require(_private_ref(service_ref,administrator_sid,roots,protect)==startup,
-            "original delegate startup changed")
+    startup,roots=_delegate_startup(service_ref,administrator_sid,protect)
+    if "request_root" in startup:
+        inbox=_delegate_request_root(startup,administrator_sid,roots,protect)
+        require(isinstance(request_ref,dict) and digest(request_ref.get("sha256"))
+                and request_ref.get("path")==str(inbox/(request_ref["sha256"]+".json")),
+                "exact immutable original delegate inbox request required")
     request=_private_ref(request_ref,administrator_sid,roots,protect)
     require(isinstance(request,dict) and set(request) in (REQUEST_FIELDS,REQUEST_FIELDS|{"review_bootstrap"})
             and request["schema"]==REQUEST_SCHEMA and request["purpose"] in PURPOSES
@@ -442,11 +463,16 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
                 live_authority=request["live_authority"],protect=protect,now_ns=now_ns)
         else:
             review=_private_ref(request["review"],administrator_sid,roots,protect)
-        value=issue_delegated_packet(config,administrator_sid,roots,purpose=purpose,
-            index_sha256=request["index_sha256"],review=review,private_key=key,
-            live_authority=request["live_authority"],protect=protect,now_ns=now_ns)
+        _,_,statement=reviewable_delegated_statement(config,administrator_sid,roots,purpose=purpose,
+            index_sha256=request["index_sha256"],live_authority=request["live_authority"],
+            protect=protect,now_ns=now_ns)
+        value=None
+        if not os.path.lexists(target):
+            value=issue_delegated_packet(config,administrator_sid,roots,purpose=purpose,
+                index_sha256=request["index_sha256"],review=review,private_key=key,
+                live_authority=request["live_authority"],protect=protect,now_ns=now_ns)
         def validate(actual):
-            delegated_packet_signers(actual,trust,value["statement"],node)
+            delegated_packet_signers(actual,trust,statement,node)
             return canonical(actual["review"])==canonical(review)
     def recheck():
         if "review_bootstrap" in request:
@@ -454,6 +480,8 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
                 administrator_sid,roots,purpose=purpose,index_sha256=request["index_sha256"],
                 live_authority=request["live_authority"],protect=protect,now_ns=now_ns)!=review:
                 return False
+        elif purpose!="RESOURCE" and _private_ref(request["review"],administrator_sid,roots,protect)!=review:
+            return False
         return (_private_ref(service_ref,administrator_sid,roots,protect)==startup
                 and _private_ref(request_ref,administrator_sid,roots,protect)==request
                 and _private_ref(request["host_config"],administrator_sid,roots,protect)==config
@@ -467,19 +495,76 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
                 reference=ref,native_execution="NOT_RUN")
 
 
+def scan_delegate_inbox(service_ref,administrator_sid,*,protect=protected,now_ns=time.time_ns):
+    """Sweep retained requests, not a new queue DB or grant.
+    Invalid individual requests are isolated; global enrollment loss stops.
+    """
+    startup,roots=_delegate_startup(service_ref,administrator_sid,protect)
+    inbox=_delegate_request_root(startup,administrator_sid,roots,protect)
+    node=_private_ref(startup["node_delegation"],administrator_sid,roots,protect)
+    trust=_private_ref(startup["project_grant_trust"],administrator_sid,roots,protect)
+    statement=node["statement"]
+    _dual(node,trust,statement,"resource_admin")
+    sid=statement["delegate_sid"]
+    require(statement["purpose"]=="UA_NODE_DELEGATION"
+            and statement["host_id"]==trust["host_id"]==socket.gethostname().casefold()
+            and statement["administrator_sid"]==administrator_sid
+            and statement["trust_sha256"]==startup["project_grant_trust"]["sha256"]
+            and statement["recovery_trust"]==startup["recovery_trust"]
+            and statement["publication_root"]==startup["publication_root"]
+            and statement["not_before_ns"]<=now_ns()<statement["expires_ns"]
+            and local_process_identity(os.getpid())["sid"]==sid,
+            "actual current local delegate service enrollment required")
+    keypath=protect(startup["key_path"],sid,secret=True)
+    protect(keypath.parent,sid)
+    identity=_delegate_identity(node,trust,Ed25519PrivateKey.from_private_bytes(keypath.read_bytes()))
+    results=[]
+    for entry in sorted(inbox.iterdir(),key=lambda p:p.name):
+        if entry.suffix!=".json":
+            continue
+        require(_delegate_startup(service_ref,administrator_sid,protect)[0]==startup
+                and _private_ref(startup["node_delegation"],administrator_sid,roots,protect)==node
+                and _private_ref(startup["project_grant_trust"],administrator_sid,roots,protect)==trust
+                and local_process_identity(os.getpid())==identity
+                and now_ns()<statement["expires_ns"],"original delegate service enrollment changed")
+        try:
+            require(digest(entry.stem),"immutable request digest filename required")
+            result=run_delegate_request(service_ref,dict(path=str(entry),sha256=entry.stem),
+                administrator_sid,protect=protect,now_ns=now_ns)
+            results.append(dict(request=entry.name,**result))
+        except (OSError,ValueError,KeyError,TypeError,AttributeError,InvalidSignature) as exc:
+            results.append(dict(request=entry.name,status="REQUEST_BLOCKED",error_type=type(exc).__name__,
+                                native_execution="NOT_RUN"))
+    return dict(status="DELEGATE_INBOX_SCANNED",results=results,native_execution="NOT_RUN")
+
+
 def main():
     import argparse
-    parser=argparse.ArgumentParser(description="Publish one authorized local node delegate artifact")
+    parser=argparse.ArgumentParser(description="Publish authorized local node delegate artifacts")
     parser.add_argument("--service",required=True)
     parser.add_argument("--service-sha256",required=True)
-    parser.add_argument("--request",required=True)
-    parser.add_argument("--request-sha256",required=True)
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--request")
+    mode.add_argument("--scan-inbox",action="store_true")
+    mode.add_argument("--watch-inbox",action="store_true")
+    parser.add_argument("--request-sha256")
     parser.add_argument("--administrator-sid",required=True)
+    parser.add_argument("--poll-seconds",type=int,default=10)
     args=parser.parse_args()
     require(os.name=="nt","actual local Windows delegate service required")
-    result=run_delegate_request(dict(path=args.service,sha256=args.service_sha256),
-        dict(path=args.request,sha256=args.request_sha256),args.administrator_sid)
-    print(json.dumps(result,ensure_ascii=False))
+    service=dict(path=args.service,sha256=args.service_sha256)
+    if args.request:
+        require(digest(args.request_sha256),"exact original request SHA-256 required")
+        print(json.dumps(run_delegate_request(service,dict(path=args.request,sha256=args.request_sha256),
+            args.administrator_sid),ensure_ascii=False),flush=True)
+        return
+    require(args.request_sha256 is None and 1<=args.poll_seconds<=300,"bounded local inbox polling required")
+    while True:
+        result=scan_delegate_inbox(service,args.administrator_sid)
+        print(json.dumps(result,ensure_ascii=False),flush=True)
+        if not args.watch_inbox:
+            return
+        time.sleep(args.poll_seconds)
 
 
 if __name__=="__main__":

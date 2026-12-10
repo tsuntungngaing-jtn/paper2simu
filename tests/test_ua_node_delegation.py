@@ -232,7 +232,9 @@ class NodeDelegationTests(TestCase):
         request=make_request("UA_PROJECT_GRANT",grant_review)
         grant=run(request)
         original=Path(grant["reference"]["path"]).read_bytes()
-        self.assertEqual(run(request),grant)
+        with patch("server.ua_node_delegation.issue_delegated_packet",
+                   side_effect=AssertionError("retained grant must not be signed again")):
+            self.assertEqual(run(request),grant)
         self.assertEqual(Path(grant["reference"]["path"]).read_bytes(),original)
         self.config["project_grant_receipt"]=grant["reference"]
         self.assertTrue(signed_project_authority(self.config,self.base(),ADMIN,[self.output],
@@ -604,3 +606,61 @@ class NodeDelegationTests(TestCase):
                 purpose="UA_PROJECT_GRANT",index_sha256=index_sha,protect=self.protect,now_ns=lambda:self.now)
         self.assertEqual(calls.count("turn"),1)
         self.assertEqual(calls.count("turn2"),1)
+
+
+    def test_delegate_inbox_isolates_bad_requests_and_preserves_receipts(self):
+        import hashlib
+        from server.ua_node_delegation import scan_delegate_inbox,run_delegate_request,SERVICE_SCHEMA,REQUEST_SCHEMA
+        from server.pc10_host_primitives import source_digest
+        from cryptography.hazmat.primitives.serialization import PrivateFormat,NoEncryption
+        inbox=self.root/"inbox";inbox.mkdir()
+        keys=self.root/"delegate-keys";keys.mkdir()
+        publication=self.root/"published-inbox";publication.mkdir()
+        self.node["publication_root"]=str(publication);self.install_node()
+        key=keys/"delegate.key";key.write_bytes(self.keys["node_delegate"].private_bytes(
+            Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+        self.config["source_sha256"]=source_digest()
+        startup=self.write("inbox-service.json",dict(schema=SERVICE_SCHEMA,administrator_sid=ADMIN,
+            node_delegation=self.config["node_delegation"],project_grant_trust=self.config["project_grant_trust"],
+            recovery_trust=self.config["recovery_trust"],roots=[str(self.output)],key_path=str(key),
+            publication_root=str(publication),source_sha256=self.config["source_sha256"],request_root=str(inbox)))
+        def submit(raw):
+            sha=hashlib.sha256(raw).hexdigest()
+            path=inbox/(sha+".json");path.write_bytes(raw)
+            return dict(path=str(path),sha256=sha)
+        cr=self.write("inbox-resource-config.json",self.config)
+        resource=submit(canonical(dict(schema=REQUEST_SCHEMA,host_config=cr,purpose="RESOURCE",
+            index_sha256=I,review=None,live_authority=None)))
+        blocked=submit(b"{invalid JSON")
+        (inbox/"unfinished.tmp").write_bytes(b"not committed")
+        def scan():
+            with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
+                return scan_delegate_inbox(startup,ADMIN,protect=self.protect,now_ns=lambda:self.now)
+        rows={x["request"]:x for x in scan()["results"]}
+        self.assertEqual(rows[Path(blocked["path"]).name]["status"],"REQUEST_BLOCKED")
+        r=rows[Path(resource["path"]).name]
+        self.assertEqual(r["status"],"DELEGATED_ARTIFACT_PUBLISHED")
+        self.config["resource_receipt"]=r["reference"]
+        review=self.write("inbox-grant-review.json",self.sign("independent_reviewer",grant_statement(self.config,ADMIN,I)))
+        cr2=self.write("inbox-grant-config.json",self.config)
+        grant=submit(canonical(dict(schema=REQUEST_SCHEMA,host_config=cr2,purpose="UA_PROJECT_GRANT",
+            index_sha256=I,review=review,live_authority=None)))
+        rows={x["request"]:x for x in scan()["results"]}
+        g=rows[Path(grant["path"]).name]
+        self.assertEqual(g["status"],"DELEGATED_ARTIFACT_PUBLISHED")
+        original=Path(g["reference"]["path"]).read_bytes()
+        with patch("server.ua_node_delegation.issue_delegated_packet",
+                   side_effect=AssertionError("retained grant cannot be signed again")):
+            self.assertEqual({x["request"]:x for x in scan()["results"]},rows)
+        self.assertEqual(Path(g["reference"]["path"]).read_bytes(),original)
+        copied=self.write("outside-inbox.json",json.loads(Path(grant["path"]).read_bytes()))
+        with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
+            with self.assertRaisesRegex(PermissionError,"exact immutable original delegate inbox request"):
+                run_delegate_request(startup,copied,ADMIN,protect=self.protect,now_ns=lambda:self.now)
+        Path(blocked["path"]).write_bytes(b"tampered")
+        self.assertEqual({x["request"]:x for x in scan()["results"]}[Path(blocked["path"]).name]["status"],
+                         "REQUEST_BLOCKED")
+        with patch("server.ua_node_delegation.local_process_identity",return_value=dict(self.identity,sid=WRITER)):
+            with self.assertRaises(PermissionError):
+                scan_delegate_inbox(startup,ADMIN,protect=self.protect,now_ns=lambda:self.now)
+        self.assertEqual(len(list(publication.iterdir())),2)
