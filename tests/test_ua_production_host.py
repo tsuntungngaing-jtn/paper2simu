@@ -981,7 +981,8 @@ class ProductionComposition(TestCase):
                 if delegated_first:
                     from server.ua_live_authority import bind_protected_trial_inventory
                     evaluator=bind_protected_trial_inventory(evaluator,self.config_path,sha_file(self.config_path),
-                        self.admin,protect=lambda p,sid:Path(p),now_ns=lambda:self.now)
+                        self.admin,protect=lambda p,sid:Path(p),now_ns=lambda:self.now,
+                        coordination_db=self.c.path)
                     evaluator=bind_protected_first_clock_contract(evaluator,self.config_path,
                         sha_file(self.config_path),self.admin,self.c.path,protect=lambda p,sid:Path(p))
                 producer=open_live_decision_producer(self.config,resource,self.admin,

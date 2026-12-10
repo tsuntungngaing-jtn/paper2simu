@@ -590,8 +590,10 @@ class LiveAuthority(TestCase):
             now=time.time_ns();admin="admin";sid="writer"
             scope=dict(operation_id="op",actor_id="writer",session_id="session",endpoint_id="endpoint",
                        output_root=str(out),expires_ns=now+100_000_000_000)
-            trial=dict(scope=scope,assignments=[{"controlled":True}])
-            case=dict(case_id="case",spec={"original":True},sealed=False,trials=[trial])
+            trial=dict(scope=scope,assignments=[{"controlled":True}],native_run_id="run",
+                       summary_path=str(root/"summary.json"))
+            case=dict(case_id="case",spec={"original":True},sealed=False,trials=[trial],
+                      clock_origin="FIRST",clock_path=str(root/"clock.sqlite"))
             project=dict(schema=APPEND_SCHEMA,project_id="p",resource_id="r",plan_sha256="a"*64,
                 controller_root=str(controller),expires_ns=scope["expires_ns"],cases=[case])
             registry=root/"registry.json";registry.write_bytes(canonical([dict(role="A04",sid=sid,
@@ -612,8 +614,11 @@ class LiveAuthority(TestCase):
                 if kind=="ua_case_trial":
                     return decision[0] and payload==trial_approval(project,case,trial)
                 return None
+            from server.coordination import initialize
+            ledger=root/"coord.sqlite";initialize(ledger,"r",roots=[out])
             verify=bind_protected_trial_inventory(ReviewAuthority("a"*64,"b"*64,science),
-                path,sha_file(path),admin,protect=lambda p,sid:Path(p),now_ns=lambda:now).verify
+                path,sha_file(path),admin,protect=lambda p,sid:Path(p),now_ns=lambda:now,
+                coordination_db=ledger).verify
             payload=dict(project_sha256=project_sha256(project),case_id="case",previous=None,
                          current=_inventory(project,case),trials=[trial])
             self.assertTrue(verify("ua_trial_inventory_append",payload))
@@ -622,6 +627,18 @@ class LiveAuthority(TestCase):
             decision[0]=False
             self.assertFalse(verify("ua_trial_inventory_append",payload))
             decision[0]=True
+            # Empty FIRST task directory is legitimate only with the original
+            # ledger, no clock, and no case-specific prior execution evidence.
+            snap.unlink()
+            self.assertTrue(verify("ua_trial_inventory_append",payload))
+            self.assertFalse(snap.exists())
+            Path(case["clock_path"]).touch()
+            self.assertFalse(verify("ua_trial_inventory_append",payload))
+            Path(case["clock_path"]).unlink()
+            Path(trial["summary_path"]).touch()
+            self.assertFalse(verify("ua_trial_inventory_append",payload))
+            Path(trial["summary_path"]).unlink()
+            self.assertTrue(verify("ua_trial_inventory_append",payload))
             # An existing sealed/changed prefix cannot be treated as FIRST.
             state["ua_trial_inventory"]=dict(project_sha256=project_sha256(project),trials=["f"*64],sealed=True)
             snap.write_bytes(canonical(state))

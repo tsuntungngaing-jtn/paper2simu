@@ -595,19 +595,28 @@ def bind_protected_worker_resource_facts(evaluator,config_path,config_sha256,adm
 
 
 def bind_protected_trial_inventory(evaluator,config_path,config_sha256,administrator_sid,*,
-                                   protect=protected,now_ns=time.time_ns):
+                                   protect=protected,now_ns=time.time_ns,coordination_db=None):
     """Independently read the original controller snapshot and exact append.
     Reuse the original inventory invariant; never initialize, mutate or
     replace controller state. Each trial needs its actual scientific review.
     """
     from pathlib import Path
-    from .ua_case_cycle import APPEND_SCHEMA,_inventory,_verify_inventory,project_sha256
+    from .ua_case_cycle import (APPEND_SCHEMA,_inventory,_verify_inventory,project_sha256,
+                                _assert_no_prior_case_execution)
+    from .coordination import Coordinator
     from .ua_production_host import validate_host_configuration
     from .pc10_host_primitives import canonical as canonical_path
     path=protect(config_path,administrator_sid);protect(path.parent,administrator_sid)
     require(isinstance(evaluator,ReviewAuthority) and digest(config_sha256),
             "original protected inventory evaluator required")
     ref=dict(path=str(path),sha256=config_sha256)
+    ledger=canonical_path(coordination_db) if coordination_db is not None else None
+    identity=None
+    if ledger is not None:
+        st=ledger.stat()
+        require(ledger.is_file(),"original Coordinator file required")
+        identity=(st.st_dev,st.st_ino)
+
     def verify(kind,payload):
         if kind!="ua_trial_inventory_append":
             return evaluator.verify(kind,payload)
@@ -646,10 +655,31 @@ def bind_protected_trial_inventory(evaluator,config_path,config_sha256,administr
             require(root.is_dir() and not any(root.is_relative_to(canonical_path(t["scope"]["output_root"]))
                 for c in project["cases"] for t in c["trials"]),
                 "private original controller state required")
-            snap=protect(root/(cid+".json"),sid)
-            raw=snap.read_bytes();state=json.loads(raw)
-            require(state["case_id"]==cid and state.get("initial_spec",state.get("spec"))==case["spec"],
-                    "original case contract differs")
+            snap=root/(cid+".json")
+            def assert_first_without_snapshot():
+                require(case.get("clock_origin")=="FIRST" and ledger is not None,
+                        "explicit FIRST and original Coordinator required for absent snapshot")
+                require(not os.path.lexists(snap),"original case snapshot appeared")
+                clock=canonical_path(case["clock_path"],False)
+                protect(clock.parent,sid)
+                require(not os.path.lexists(clock),"original clock exists without snapshot")
+                current_ledger=protect(ledger,sid)
+                protect(current_ledger.parent,sid)
+                st=current_ledger.stat()
+                require(current_ledger==ledger and current_ledger.is_file()
+                        and (st.st_dev,st.st_ino)==identity
+                        and not any(ledger.is_relative_to(canonical_path(t["scope"]["output_root"]))
+                            for c in project["cases"] for t in c["trials"]),
+                        "original private Coordinator identity changed")
+                _assert_no_prior_case_execution(case,Coordinator(
+                    ledger,project["resource_id"],read_only=True))
+            if os.path.lexists(snap):
+                raw=protect(snap,sid).read_bytes();state=json.loads(raw)
+                require(state["case_id"]==cid and state.get("initial_spec",state.get("spec"))==case["spec"],
+                        "original case contract differs")
+            else:
+                assert_first_without_snapshot()
+                raw=None;state={}
             old=state.get("ua_trial_inventory");current=_inventory(project,case)
             expected=dict(project_sha256=project_sha256(project),case_id=cid,
                           previous=old,current=current,trials=case["trials"])
@@ -665,8 +695,11 @@ def bind_protected_trial_inventory(evaluator,config_path,config_sha256,administr
             scoped=ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify_transition)
             require(_verify_inventory(scoped,project,case,state)==current,
                     "original append and scientific review rejected")
-            return (protect(snap,sid).read_bytes()==raw
-                    and protect(registry,administrator_sid).read_bytes()==registry_raw
+            if raw is None:
+                assert_first_without_snapshot()
+            elif protect(snap,sid).read_bytes()!=raw:
+                return False
+            return (protect(registry,administrator_sid).read_bytes()==registry_raw
                     and read_ref(ref,administrator_sid,protect=protect)==config)
         except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError):
             return False
@@ -810,7 +843,6 @@ def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,co
     evaluator=bind_protected_host_configuration(evaluator,path,config_sha256,administrator_sid)
     evaluator=bind_protected_clock_observations(evaluator,path,config_sha256,administrator_sid)
     evaluator=bind_protected_worker_resource_facts(evaluator,path,config_sha256,administrator_sid)
-    evaluator=bind_protected_trial_inventory(evaluator,path,config_sha256,administrator_sid)
     evaluator=bind_protected_native_review_context(evaluator,path,config_sha256,administrator_sid)
     if installed_manifest is not None:
         from .ua_host_entry import _load_installed_binding
@@ -825,6 +857,8 @@ def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,co
                 "original installed manifest differs from live authority startup")
         evaluator=bind_protected_first_clock_contract(evaluator,path,config_sha256,
             administrator_sid,manifest["coordination_db"])
+    evaluator=bind_protected_trial_inventory(evaluator,path,config_sha256,administrator_sid,
+        coordination_db=manifest["coordination_db"] if installed_manifest is not None else None)
     producer=open_live_decision_producer(config,resource,administrator_sid,commissioning_ref,
                                           evaluator=evaluator,private_key=private_key)
     me=local_process_identity(os.getpid())
