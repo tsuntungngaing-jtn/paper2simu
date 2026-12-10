@@ -475,6 +475,38 @@ class EntryIntegration(unittest.TestCase):
         }))
         self.policy.data["phase_review"] = {"path": str(review), "sha256": sha_file(review)}
 
+    def test_preapproved_phase_method_qualifies_without_manual_attachment(self):
+        from server.review_authority import content_digest
+        from server.pc10_native_policy import sha_file
+        p=self.policy
+        evidence=self.root/"independent-method-evidence.txt"
+        evidence.write_text("controlled method interpretation; not vendor evidence")
+        review=self.root/"approved-method.json"
+        approved=dict(schema="pc10-approved-phase-method/1",method="COMSOL_RUNALL_CALL",
+            decision="ORIGINAL_CONTRACT_METHOD_APPROVED_FOR_QUALIFICATION",
+            contract_sha256=p.data["clock_contract"]["contract_sha256"],
+            production_mph_sha256=p.data["production"]["preparation"]["mph_sha256"],
+            source_sha256=p.data["source_sha256"],worker_python_sha256=p.data["worker_python_sha256"],
+            fixture_plan_sha256=content_digest(p.data["fixtures"]),
+            vendor_build="test-build",production_solver_tag="sol1",reviewer="controlled independent method evidence",
+            phase_observations=[dict(path=str(evidence),sha256=sha_file(evidence))])
+        review.write_text(json.dumps(approved))
+        p.receipt={"phase_method_review":dict(path=str(review),sha256=sha_file(review))}
+        result=self.entry.run(p)
+        self.assertEqual(result["production"]["status"],"OBSERVATION_COMPLETE")
+        self.assertTrue(result["production"]["resource_released"])
+        self.assertEqual(result["production"]["case_clock"]["budget_ns"],14400*10**9)
+        self.assertGreater(result["production"]["case_clock"]["verified_elapsed_ns"],0)
+        self.assertIsNone(p.data["phase_review"])
+        self.assertFalse((p.audit/"attached-phase-review.json").exists())
+        self.assertEqual(len(ControlledWorker.created),3)
+        self.assertEqual(self.entry.run(p),result)
+        self.assertEqual(len(ControlledWorker.created),3)
+        evidence.write_text("changed")
+        with self.assertRaisesRegex(PermissionError,"approved method evidence changed"):
+            self.entry.run(p)
+        self.assertEqual(len(ControlledWorker.created),3)
+
     def test_worker_disappears_after_start_retains_original_claim_and_clock(self):
         from unittest.mock import patch
         self.prepare_reviewed_production()

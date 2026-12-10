@@ -20,7 +20,7 @@ from .persistent_native_clock import PersistentNativeClock
 from .pc10_comsol_host import OwnedComsolWorker
 from .pc10_native_policy import (LocalPolicy, canonical, durable, protected, read_ref,
                                  require, sha_file, source_digest, windows_admin, register_policy, fixture_only, fixture_grant_digest,
-                                 task_lifetime, DeploymentMismatch)
+                                 task_lifetime, DeploymentMismatch, approved_phase_method)
 from .review_authority import content_digest
 
 
@@ -188,6 +188,10 @@ def production_phase_review(policy, results, *, supplied_ref=None):
     if ref is None:
         return None
     review = read_ref(ref, policy.sid)
+    return validate_phase_review(policy, results, review)
+
+
+def validate_phase_review(policy, results, review):
     expected = [content_digest(r) for r in results]
     if "research" in policy.data:
         require(review.get("research_sha256") == content_digest(policy.data["research"]),
@@ -209,6 +213,70 @@ def production_phase_review(policy, results, *, supplied_ref=None):
         require(sha_file(protected(item["path"], policy.sid)) == item["sha256"],
                 "native phase observation changed")
     return review
+
+
+def qualify_preapproved_phase(policy, c, results):
+    """Re-use a genuine pre-reviewed method plus fresh retained observations.
+
+    An administrator's original protected receipt must explicitly reference
+    independent method evidence. The actual vendor interpretation is not
+    inferred from runAll/exit or substituted by a test. The trusted native
+    host deterministically verifies the qualification observations and
+    records their derived decision in the existing operation audit.
+    """
+    method = approved_phase_method(policy.data, getattr(policy, "receipt", {}), policy.sid)
+    if method is None:
+        return None
+    require(len(results) == len(policy.data["fixtures"])
+            and {r.get("mode") for r in results} == {"normal", "stop"},
+            "both approved phase observation modes required")
+    observations = list(method["phase_observations"])
+    for result in results:
+        op = result["operation"]
+        require(op in policy.data["fixtures"] and prior_fixture(policy, c, op) == result,
+                "qualification requires exact original fixture evidence")
+        row = c.get(operation_id=op["operation_id"])
+        terminal = result.get("terminal") or {}
+        require(row and row["released"] and row["request"].get("policy_sha256") == policy.sha
+                and result.get("resource_released") is True
+                and (row.get("proof") or {}).get("evidence") == terminal
+                and terminal.get("active_processes") == 0
+                and type(result.get("call_window_ns")) is int and result["call_window_ns"] > 0,
+                "original fixture ownership, clock or release not established")
+        settlements = []
+        for ref in result["evidence"]:
+            event = read_ref(ref, policy.sid)
+            require(event.get("policy_sha256") == policy.sha,
+                    "original qualification evidence belongs to another policy")
+            if event.get("kind") == "call_clock_settlement":
+                settlements.append((ref, event["payload"]))
+        require(len(settlements) == 1, "exact original call settlement required")
+        ref, settlement = settlements[0]
+        require(settlement.get("basis") == "CALL_BOUNDARY_OBSERVATION"
+                and settlement.get("armed") and settlement.get("started")
+                and settlement.get("terminal") == terminal
+                and settlement.get("call_window_ns") == result["call_window_ns"],
+                "original phase boundary evidence differs")
+        if op["mode"] == "normal":
+            saved = result.get("saved") or {}
+            require(terminal.get("exit_code") == 0 and not result.get("error")
+                    and settlement.get("returned") and saved.get("reopened_nonempty") is True
+                    and any(a["path"] == saved.get("result_path")
+                            and a["sha256"] == saved.get("result_sha256") for a in result["artifacts"]),
+                    "normal method qualification lacks completed reopened result")
+        else:
+            require(terminal.get("exit_code") == 124 and not settlement.get("returned")
+                    and (settlement.get("stop") or {}).get("reason") == "SOLVE_BUDGET"
+                    and (result.get("stop") or {}).get("reason") == "SOLVE_BUDGET",
+                    "stop method qualification lacks original controlled cutoff")
+        observations.append(ref)
+    review = {k: v for k, v in method.items() if k not in {"schema", "fixture_plan_sha256"}}
+    review.update(decision="ORIGINAL_CONTRACT_PHASE_VERIFIED",
+                  fixture_digests=[content_digest(r) for r in results],
+                  phase_observations=observations,
+                  qualification_basis="PREAPPROVED_METHOD_AND_ORIGINAL_FIXTURE_OBSERVATIONS",
+                  method_review=getattr(policy, "receipt")["phase_method_review"])
+    return validate_phase_review(policy, results, review)
 
 
 def _observe_busy_worker(expected):
@@ -337,6 +405,8 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
         request = dict(scope=scope, case_id=op["case_id"], output_root=p["output_root"],
                        native_run_id=op["run_id"], clock_path=p["production_clock"] if production else str(audit_path),
                        policy_sha256=policy.sha, preparation=prep, mode=op["mode"])
+        if production and phase_review.get("qualification_basis"):
+            request["phase_review_sha256"] = content_digest(phase_review)
         try:
             row = c.reserve(op["operation_id"], request, p["executor_id"],
                             "native_solve" if production else "native_fixture", check_history=admit)
@@ -348,6 +418,8 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
     require(not row["existing"], "original operation already reserved; no duplicate")
     audit = RunAudit(policy.audit, op["operation_id"], policy.identity, policy.sha)
     record("reservation", row)
+    if production and phase_review.get("qualification_basis"):
+        record("phase_qualification", phase_review)
     if waited:
         record("resource_wait", {"original_claim_ids": sorted(waited)})
     if current_observation:
@@ -614,6 +686,8 @@ def run(policy):
         return fixtures
     results = fixtures["fixtures"]
     review = production_phase_review(policy, results)
+    if review is None:
+        review = qualify_preapproved_phase(policy, c, results)
     if review is None:
         return {"status": "PHASE_CONTRACT_UNVERIFIED", "fixtures": results, "production": "NOT_RUN",
                 "next_action": "Review retained actual vendor phase/stop observations against original contract; no inferred VERIFIED."}

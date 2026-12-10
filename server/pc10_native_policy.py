@@ -301,6 +301,47 @@ def read_ref(ref, sid):
     return json.loads(raw)
 
 
+def approved_phase_method(p, receipt, sid):
+    """Optional, explicitly pre-reviewed method; never infer from fixture success.
+
+    The existing protected administrator receipt selects the independent method
+    evidence. Its frozen scientific/technical interpretation must cover the
+    exact original contract and execution method. This is not a new resource
+    grant or an automatic claim of numerical equivalence.
+    """
+    ref = receipt.get("phase_method_review")
+    if ref is None:
+        return None
+    require(not fixture_only(p), "fixture grant cannot qualify production")
+    review = read_ref(ref, sid)
+    fields = {"schema", "method", "decision", "contract_sha256", "production_mph_sha256",
+              "source_sha256", "worker_python_sha256", "fixture_plan_sha256", "vendor_build",
+              "production_solver_tag", "reviewer", "phase_observations"}
+    if "research" in p:
+        fields.add("research_sha256")
+    require(isinstance(review, dict) and set(review) == fields
+            and review["schema"] == "pc10-approved-phase-method/1"
+            and review["method"] == "COMSOL_RUNALL_CALL"
+            and review["decision"] == "ORIGINAL_CONTRACT_METHOD_APPROVED_FOR_QUALIFICATION"
+            and review["contract_sha256"] == p["clock_contract"]["contract_sha256"]
+            and review["production_mph_sha256"] == p["production"]["preparation"]["mph_sha256"]
+            and review["source_sha256"] == p["source_sha256"]
+            and review["worker_python_sha256"] == p["worker_python_sha256"]
+            and review["fixture_plan_sha256"] == content_digest(p["fixtures"])
+            and ("research" not in p or review["research_sha256"] == content_digest(p["research"]))
+            and all(isinstance(review[k], str) and review[k].strip()
+                    for k in ("vendor_build", "production_solver_tag", "reviewer"))
+            and isinstance(review["phase_observations"], list) and review["phase_observations"],
+            "actual independently reviewed phase method does not cover original task")
+    for item in review["phase_observations"]:
+        require(isinstance(item, dict) and set(item) == {"path", "sha256"}
+                and digest(item["sha256"]), "actual method evidence reference required")
+        path = protected(item["path"], sid)
+        require(path.stat().st_size > 0 and sha_file(path) == item["sha256"],
+                "original approved method evidence changed")
+    return review
+
+
 class DeploymentMismatch(RuntimeError):
     """The approved execution path cannot run with the observed deployment."""
 
@@ -364,6 +405,8 @@ class LocalPolicy:
             verify_fixture_binding(p, receipt, self.sid)
         self.receipt = receipt
         task_lifetime(p, receipt)
+        if not observation_only:
+            approved_phase_method(p, receipt, self.sid)
         if p.get("window_authorization") is not None:
             from .pc10_enrollment import read_window
             read_window(p,p["window_authorization"],self.sid)

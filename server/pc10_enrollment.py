@@ -15,7 +15,7 @@ import time
 from .pc10_native_policy import (POLICY_FIELDS, OPTIONAL_POLICY_FIELDS, canonical,
                                  protected, require, sha_file, source_digest,
                                  read_ref, windows_admin, validate_policy, fixture_only, fixture_grant_digest,
-                                 valid_fixture_plan, task_lifetime)
+                                 valid_fixture_plan, task_lifetime, approved_phase_method)
 from .review_authority import content_digest
 from .native_first import digest
 from .native_solve_accounting import project
@@ -316,6 +316,8 @@ def prepare_registration(request, receipt_path=None, *, window_path=None):
     if not blockers and actual_receipt is not None:
         observe("resource_receipt",lambda:verify_current_scope(p,actual_receipt,sid),
                 "CURRENT_RESOURCE_SCOPE_INVALID")
+        observe("resource_receipt",lambda:approved_phase_method(p,actual_receipt,sid),
+                "PHASE_METHOD_SCOPE_INVALID")
     require(path.read_bytes()==raw,"original draft changed during read-only preparation")
     phase="DEFERRED_UNTIL_ORIGINAL_FIXTURE_OBSERVATIONS" if p.get("phase_review") is None else "REFERENCE_PRESENT_NOT_YET_VALIDATED"
     return {"status":"REGISTRATION_DRAFT_READY" if not blockers else "REGISTRATION_DRAFT_BLOCKED",
@@ -396,6 +398,7 @@ def verify_registration_binding(p,sid):
     evidence=resolve_binding(p,receipt,sid)
     task_lifetime(p,receipt)
     verify_current_scope(p,receipt,sid)
+    approved_phase_method(p,receipt,sid)
     require(all(p[k]==evidence[k] for k in ("resource_id",*BINDINGS,"clock_contract"))
             and p["production"]["case_id"]==evidence["production.case_id"],
             "registration differs from actual retained enrollment binding")
