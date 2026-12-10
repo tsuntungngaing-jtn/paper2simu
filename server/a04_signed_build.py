@@ -35,7 +35,8 @@ def check(ok,why):
 def _json_clone(value):
     return json.loads(canonical(value))
 
-def verify_approvals(scope,approvals,trust,now):
+def verify_approvals(scope,approvals,trust,now,*,protocol="paper2simu-a04-build/1"):
+    check(protocol in {"paper2simu-a04-build/1","paper2simu-a04-native/1"},"unsupported signature domain")
     check(isinstance(approvals,list) and len(approvals)==2,"exact two signed independent decisions required")
     check(isinstance(trust,dict) and set(trust)=={"resource_id","endpoint_id","reviewers"},"protected trust schema invalid")
     check(trust["resource_id"]==scope["resource_id"] and trust["endpoint_id"]==scope["endpoint_id"],"trust scope mismatch")
@@ -52,7 +53,7 @@ def verify_approvals(scope,approvals,trust,now):
             key=base64.b64decode(reviewer["public_key"],validate=True)
             sig=base64.b64decode(a["signature"],validate=True)
             body={k:v for k,v in a.items() if k!="signature"}
-            Ed25519PublicKey.from_public_bytes(key).verify(sig,canonical({"protocol":"paper2simu-a04-build/1","decision":body}))
+            Ed25519PublicKey.from_public_bytes(key).verify(sig,canonical({"protocol":protocol,"decision":body}))
         except (ValueError,InvalidSignature,TypeError) as exc:
             raise PermissionError("independent signature invalid") from exc
         check(key not in keys and principal not in principals,"independent keys and principals required")

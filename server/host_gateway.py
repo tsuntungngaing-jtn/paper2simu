@@ -22,7 +22,7 @@ def canonical(value):
     return json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False).encode()
 
 class HostGateway:
-    def __init__(self,db,*,enrollment,roster,authority,client,cwd,receipt_key,isolation_admission=None):
+    def __init__(self,db,*,enrollment,roster,authority,client,cwd,receipt_key,isolation_admission=None,append_project_sha256=None):
         self.db=Path(db).resolve()
         self.enrollment=json.loads(canonical(enrollment))
         self.roster=json.loads(canonical(roster))
@@ -42,7 +42,13 @@ class HostGateway:
         # sandbox flags alone are not proof of role or MCP permissions.
         require_verified(authority,"round12_gateway_isolation",self.enrollment)
         require_verified(authority,"round12_gateway_roster",{"enrollment_sha256":content_digest(self.enrollment),"roster":self.roster})
+        if append_project_sha256 is not None:
+            from .native_first import digest
+            if (not digest(append_project_sha256) or len(self.enrollment.get("roles",[]))!=1
+                    or self.enrollment["roles"][0] not in {"A05","A07"}):
+                raise ValueError("strict original project and independent role required for roster append")
         with self._db() as c:
+            c.execute("BEGIN IMMEDIATE")
             c.execute("CREATE TABLE IF NOT EXISTS calls (k TEXT PRIMARY KEY, binding BLOB NOT NULL, state TEXT NOT NULL, thread TEXT, turn TEXT, receipt BLOB)")
             c.execute("CREATE TABLE IF NOT EXISTS start_intents (k TEXT PRIMARY KEY, intent BLOB NOT NULL, accepted BLOB, recovery BLOB)")
             c.execute("CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY CHECK(id=1), enrollment TEXT NOT NULL)")
@@ -52,7 +58,28 @@ class HostGateway:
             c.execute("CREATE TABLE IF NOT EXISTS roster_entries (k TEXT PRIMARY KEY, task BLOB NOT NULL)")
             retained={k:json.loads(v) for k,v in c.execute("SELECT k,task FROM roster_entries")}
             if retained and retained!=self.roster:
-                raise ValueError("durable roster changed; use approved additive extension")
+                if append_project_sha256 is None:
+                    raise ValueError("durable roster changed; use approved additive extension")
+                if any(self.roster.get(k)!=v for k,v in retained.items()):
+                    raise ValueError("original durable roster changed or removed")
+                delta={k:v for k,v in self.roster.items() if k not in retained}
+                self._validate_addition(delta,authority)
+                if (any(t["binding"].get("plan_sha256")!=authority.plan_sha256
+                        for t in retained.values())
+                        or any(t["binding"]["scope"]!="independent_review" for t in delta.values())):
+                    raise ValueError("strict additive review roster must retain original plan and role")
+                require_verified(authority,"ua_gateway_roster_resume_append",{
+                    "project_sha256":append_project_sha256,
+                    "enrollment_sha256":content_digest(self.enrollment),
+                    "previous_roster_sha256":content_digest(retained),
+                    "addition_sha256":content_digest(delta),
+                    "current_roster_sha256":content_digest(self.roster),
+                    "plan_sha256":authority.plan_sha256,"index_sha256":authority.index_sha256,
+                    "previous":retained,"addition":delta})
+                # Verify and commit within the original gateway transaction;
+                # no new call or receipt is created by extending the roster.
+                c.executemany("INSERT INTO roster_entries VALUES(?,?)",
+                              [(k,canonical(t)) for k,t in delta.items()])
             if not retained and self.roster:
                 if c.execute("SELECT count(*) FROM calls").fetchone()[0]:
                     require_verified(authority,"round13_legacy_roster_migration",{"enrollment_sha256":content_digest(self.enrollment),"roster":self.roster})
@@ -71,12 +98,12 @@ class HostGateway:
     def as_host(self):
         return EnrolledHost(self.enrollment,self.invoke_readonly,self.lookup_original)
 
-    def extend_roster(self,delta,*,new_authority):
-        """Independently approved additive tasks; never change old inputs."""
-        if not isinstance(delta,dict) or not delta or set(delta)&set(self.roster) or not isinstance(new_authority,ReviewAuthority):
+    def _validate_addition(self,addition,new_authority):
+        if not isinstance(addition,dict) or not addition or not isinstance(new_authority,ReviewAuthority):
             raise ValueError("additive roster and independent authority required")
-        addition=json.loads(canonical(delta))
         for k,task in addition.items():
+            if not isinstance(task,dict):
+                raise ValueError("unapproved new roster binding")
             b=task.get("binding",{})
             if (b.get("idempotency_key")!=k or b.get("host_id")!=self.enrollment["host_id"]
                     or b.get("host_enrollment_sha256")!=content_digest(self.enrollment)
@@ -88,6 +115,12 @@ class HostGateway:
             expected=content_digest({name:b[name] for name in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
             if k!=expected:
                 raise ValueError("new roster idempotency mismatch")
+    def extend_roster(self,delta,*,new_authority):
+        """Independently approved additive tasks; never change old inputs."""
+        if not isinstance(delta,dict) or set(delta)&set(self.roster):
+            raise ValueError("additive roster and independent authority required")
+        addition=json.loads(canonical(delta))
+        self._validate_addition(addition,new_authority)
         merged=dict(self.roster,**addition)
         transition={"enrollment_sha256":content_digest(self.enrollment),"old_roster_sha256":content_digest(self.roster),
                     "delta_sha256":content_digest(addition),"new_roster_sha256":content_digest(merged),
@@ -137,7 +170,7 @@ class HostGateway:
             if cur.rowcount!=1:
                 raise ValueError("original identity already bound")
 
-    def invoke_readonly(self,binding):
+    def invoke_readonly(self,binding,*,wait=False):
         k,task=self._admit(binding)
         with self._db() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -149,7 +182,12 @@ class HostGateway:
             c.execute("INSERT INTO calls(k,binding,state) VALUES(?,?,'RESERVED')",(k,canonical(binding)))
         # Persist each provider ID immediately. Lost thread/start or turn/start
         # response before persistence is deliberately UNKNOWN, never replayed.
-        thread=self.client.start_thread(self.cwd)
+        # Installed role transports bind the same durable roster identity
+        # before starting the provider thread. Legacy enrolled App Server
+        # clients retain their original supported lifecycle.
+        start_approved=getattr(type(self.client),"start_approved_thread",None)
+        thread=(start_approved(self.client,binding,task["prompt"],self.cwd)
+                if callable(start_approved) else self.client.start_thread(self.cwd))
         self._persist(k,"thread",thread)
         # Persist intent before sending turn/start. Recovery cannot create this
         # marker retrospectively. A crash before the RPC is intentionally UNKNOWN.
@@ -168,7 +206,23 @@ class HostGateway:
             c.execute("UPDATE start_intents SET accepted=? WHERE k=?",(canonical(accepted),k))
         # No wait under the transport lock. Other independent threads may be
         # admitted while this one is running; poll the original only.
-        return self.lookup_original(binding)
+        return self.lookup_original(binding,wait=wait)
+
+    def dispatch_or_lookup(self,binding):
+        """Use the immutable roster and original durable call identity.
+
+        No retry on an unresolved provider response. A later invocation
+        reads the original thread/turn, never submits another turn.
+        """
+        key,_=self._admit(binding,lookup=True)
+        if self._row(key) is not None:
+            return self.lookup_original(binding,wait=True)
+        return self.invoke_readonly(binding,wait=True)
+
+    def approved_prompt(self,binding):
+        """Read original immutable roster input without starting a turn."""
+        _key,task=self._admit(binding,lookup=True)
+        return task["prompt"]
 
     def recover_thread_only(self,binding):
         """Only a separately verified unique readback can bind an unknown turn."""
@@ -208,7 +262,7 @@ class HostGateway:
         return {"status":"ORIGINAL_TURN_BOUND","thread_id":row[2],"turn_id":turn,"native_execution_authorized":False}
 
 
-    def lookup_original(self,binding):
+    def lookup_original(self,binding,*,wait=False):
         k,task=self._admit(binding,lookup=True)
         row=self._row(k)
         if not row or row[0]!=canonical(binding) or not row[2]:
@@ -219,6 +273,13 @@ class HostGateway:
         if row[4] is not None:
             return row[4]
         observed=self.client.read_turn(row[2],row[3])
+        if (wait and observed.get("thread_id")==row[2] and observed.get("turn_id")==row[3]
+                and observed.get("status")=="inProgress"):
+            waiter=getattr(self.client,"wait_terminal",None)
+            if not callable(waiter):
+                raise ValueError("original provider wait unavailable")
+            waiter(row[2],row[3])
+            observed=self.client.read_turn(row[2],row[3])
         if observed.get("thread_id")!=row[2] or observed.get("turn_id")!=row[3] or observed.get("status") not in TERMINAL:
             raise ValueError("original turn not terminal")
         if observed.get("input_sha256")!=hashlib.sha256(task["prompt"].encode()).hexdigest():

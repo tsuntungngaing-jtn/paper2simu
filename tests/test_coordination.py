@@ -56,6 +56,22 @@ def test_missing_receipt_retains_claim_after_reopen(ledger):
     assert reopened.get(operation_id="op")["state"] == "launching"
 
 
+def test_launching_release_requires_bound_native_preparation_proof(ledger):
+    job=ledger.reserve("op", {"native_run_id":"run"}, "A", "native_solve")["job_id"]
+    ledger.transition(job,"A","launching")
+    evidence=dict(job_id=job,native_run_id="run",claim_phase="launching",
+                  never_started=True,original_launcher_fenced=True,
+                  active_processes=0,evidence_sha256="a"*64)
+    for bad in (dict(evidence,claim_phase="reserved"),dict(evidence,native_run_id="other"),
+                dict(evidence,original_launcher_fenced=False),dict(evidence,active_processes=1)):
+        with pytest.raises(CoordinationError):
+            ledger.release(job,"A",{"never_started":True,"evidence":bad})
+    with pytest.raises(CoordinationError):
+        ledger.release(job,"B",{"never_started":True,"evidence":evidence})
+    assert ledger.release(job,"A",{"never_started":True,"evidence":evidence})["released"]
+    assert ledger.reserve("next",{},"B","shared")["state"]=="reserved"
+
+
 def test_owner_receipt_and_proof_gate_release(ledger):
     job = ledger.reserve("op", {}, "A", "isolated")["job_id"]
     with pytest.raises(CoordinationError):

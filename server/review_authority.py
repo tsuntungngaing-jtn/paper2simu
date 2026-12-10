@@ -15,6 +15,11 @@ def content_digest(value):
                                      ensure_ascii=False,allow_nan=False).encode("utf-8")).hexdigest()
 
 
+def require_permission(ok, message):
+    if not ok:
+        raise PermissionError(message)
+
+
 @dataclass(frozen=True)
 class ReviewAuthority:
     plan_sha256: str
