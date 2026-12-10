@@ -125,6 +125,146 @@ def request_fixed_action(policy_sha256):
             "policy_sha256": policy_sha256, "native_execution": "UNVERIFIED"}
 
 
+SERVICE_EXECUTABLES={
+    "delegate":"paper2simu-ua-node-delegate.exe",
+    "project_review":"paper2simu-ua-science-review.exe",
+    "role":"paper2simu-ua-role.exe",
+    "live":"paper2simu-ua-science-live.exe",
+}
+SERVICE_MODULES={"delegate":"server.ua_node_delegation",
+                 "project_review":"server.ua_gateway_bootstrap","role":"server.ua_role_service"}
+
+
+def _service_action(task,entry,administrator_sid):
+    """Check original pinned definition, executable, principal and fixed CLI."""
+    import hashlib
+    from pathlib import PureWindowsPath
+    from .pc10_host_primitives import canonical,sha_file
+    from .review_authority import require_permission as require
+    from .native_first import digest
+    require(hashlib.sha256(task.Xml.encode("utf-8")).hexdigest()==entry["definition_sha256"],
+            "original enrolled service task definition changed")
+    definition=task.Definition
+    require(definition.Actions.Count==1 and definition.Settings.MultipleInstances==2
+            and bool(definition.Settings.Enabled),
+            "one enabled original service action with ignore-new instance policy required")
+    action=definition.Actions.Item(1)
+    require(action.Type==0 and isinstance(action.Path,str)
+            and PureWindowsPath(action.Path).is_absolute()
+            and digest(entry["executable_sha256"])
+            and sha_file(canonical(action.Path))==entry["executable_sha256"],
+            "original pinned service executable required")
+    import win32security
+    principal=definition.Principal.UserId
+    if principal.startswith("S-1-"):
+        sid=win32security.ConvertSidToStringSid(win32security.ConvertStringSidToSid(principal))
+    else:
+        sid=win32security.ConvertSidToStringSid(win32security.LookupAccountName(None,principal)[0])
+    require(sid==entry["service_sid"] and sid!=administrator_sid,
+            "original separately enrolled service account required")
+    name=PureWindowsPath(action.Path).name.casefold()
+    args=_windows_argv(action.Arguments or "")
+    kind=entry["kind"]
+    if name in {"python.exe","pythonw.exe"}:
+        require(kind in SERVICE_MODULES and args[:3]==["-I","-m",SERVICE_MODULES[kind]],
+                "original fixed service module required")
+        args=args[3:]
+    else:
+        require(name==SERVICE_EXECUTABLES[kind],"original fixed service entry required")
+    pairs={
+        "delegate":{"--service","--service-sha256","--administrator-sid","--poll-seconds"},
+        "project_review":{"--watch-inbox","--root","--administrator-sid","--poll-seconds"},
+        "role":{"--config","--config-sha256","--administrator-sid"},
+        "live":{"--manifest","--manifest-sha256","--bootstrap","--bootstrap-sha256",
+                "--administrator-sid","--audit-dir","--endpoint-id"},
+    }[kind]
+    required=pairs-{"--poll-seconds"}
+    flags={};watch=False;i=0
+    while i<len(args):
+        arg=args[i];i+=1
+        if kind=="delegate" and arg=="--watch-inbox" and not watch:
+            watch=True;continue
+        require(arg in pairs and i<len(args) and args[i] and not args[i].startswith("--")
+                and (arg not in flags or (kind=="project_review" and arg=="--root")),
+                "unexpected original service argument")
+        flags.setdefault(arg,[]).append(args[i]);i+=1
+    require(required<=set(flags) and flags["--administrator-sid"]==[administrator_sid]
+            and (kind!="delegate" or watch),"exact original service watcher arguments required")
+    for arg,values in flags.items():
+        if arg.endswith("-sha256"):
+            require(all(digest(v) for v in values),"original service input fingerprint required")
+        elif arg in {"--service","--config","--manifest","--bootstrap","--audit-dir","--watch-inbox","--root"}:
+            require(all(PureWindowsPath(v).is_absolute() for v in values),"absolute original service input required")
+        elif arg=="--poll-seconds":
+            require(len(values)==1 and values[0].isdigit() and 1<=int(values[0])<=300,
+                    "bounded original service watcher required")
+
+
+def ensure_enrolled_services(layout_ref,administrator_sid,*,protect=None):
+    """Start existing pinned services, never register, elevate or infer isolation.
+
+    A Run request is unverified. Unknown requests are not repeated within
+    a pass; a later pass observes actual scheduler state with ignore-new.
+    """
+    from .pc10_host_primitives import protected,read_ref,source_digest
+    from .review_authority import require_permission as require
+    from .native_first import digest
+    protect=protected if protect is None else protect
+    layout=read_ref(layout_ref,administrator_sid,protect=protect)
+    protect(Path(layout_ref["path"]).parent,administrator_sid)
+    require(isinstance(layout,dict) and set(layout)=={"schema","administrator_sid","host_id","source_sha256","services"}
+            and layout["schema"]=="ua-enrolled-service-layout/1"
+            and layout["administrator_sid"]==administrator_sid
+            and layout["host_id"]==socket.gethostname().casefold()
+            and layout["source_sha256"]==source_digest()
+            and isinstance(layout["services"],list) and layout["services"],
+            "original local enrolled service layout required")
+    names=set()
+    for entry in layout["services"]:
+        require(isinstance(entry,dict) and set(entry)=={"kind","task_name","definition_sha256",
+                    "executable_sha256","service_sid"} and entry["kind"] in SERVICE_EXECUTABLES
+                and isinstance(entry["task_name"],str)
+                and re.fullmatch(r"[A-Za-z0-9_-]{1,120}",entry["task_name"])
+                and entry["task_name"].casefold() not in names
+                and digest(entry["definition_sha256"]) and digest(entry["executable_sha256"])
+                and isinstance(entry["service_sid"],str) and re.fullmatch(r"S-1-[0-9]+(?:-[0-9]+)+",entry["service_sid"]),
+                "exact distinct original service task required")
+        names.add(entry["task_name"].casefold())
+    import win32com.client
+    import pywintypes
+    scheduler=win32com.client.Dispatch("Schedule.Service");scheduler.Connect()
+    folder=scheduler.GetFolder(r"\Paper2Simu")
+    results=[]
+    for entry in layout["services"]:
+        result=dict(kind=entry["kind"],task_name=entry["task_name"],service_identity="UNVERIFIED")
+        stage="task"
+        try:
+            require(read_ref(layout_ref,administrator_sid,protect=protect)==layout,
+                    "original service layout changed")
+            task=folder.GetTask(entry["task_name"])
+            _service_action(task,entry,administrator_sid)
+            stage="instance"
+            state=int(task.State);instances=int(task.GetInstances(0).Count)
+            if state in {2,4} or instances>0:
+                results.append(dict(result,status="ORIGINAL_SERVICE_ACTIVE_OR_QUEUED"))
+                continue
+            require(state==3 and instances==0,"original service state is not ready")
+            _service_action(task,entry,administrator_sid)
+            require(read_ref(layout_ref,administrator_sid,protect=protect)==layout
+                    and int(task.State)==3 and int(task.GetInstances(0).Count)==0,
+                    "original service state changed before request")
+            stage="run";instance=task.Run(None);stage="instance"
+            instance_id=str(instance.InstanceGuid)
+            require(bool(instance_id),"service request instance unknown")
+            results.append(dict(result,status="ORIGINAL_SERVICE_START_REQUESTED",instance=instance_id))
+        except pywintypes.com_error as exc:
+            results.append(dict(result,**_failure(exc,stage)))
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError) as exc:
+            results.append(dict(result,status="REQUEST_UNCONFIRMED" if stage in {"run","instance"}
+                                else "SERVICE_BLOCKED",error_type=type(exc).__name__))
+    return dict(status="ENROLLED_SERVICES_CHECKED",services=results,native_execution_authorized=False)
+
+
 def _windows_argv(arguments):
     """Use the actual Windows parser; do not interpret shell syntax."""
     import ctypes

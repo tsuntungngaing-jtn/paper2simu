@@ -295,3 +295,59 @@ class StrictLocalDiscovery(unittest.TestCase):
         from server.local_execution_entry import _windows_argv
         self.assertEqual(_windows_argv(r'-I -m server.ua_host_entry --manifest "C:\Private\host manifest.json"'),
                          ["-I","-m","server.ua_host_entry","--manifest",r"C:\Private\host manifest.json"])
+
+
+class EnrolledServices(unittest.TestCase):
+    def test_actual_scheduler_start_rechecks_ready_and_isolates_ambiguous_request(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import hashlib,json,socket
+        from server import local_execution_entry as local
+        from server.pc10_host_primitives import sha_file,source_digest
+        with TemporaryDirectory() as td:
+            root=Path(td);admin="S-1-5-21-1000";sid="S-1-5-21-1001"
+            exe=root/"paper2simu-ua-node-delegate.exe";exe.write_bytes(b"controlled exe")
+            args=["--service",r"C:\\site\\service.json","--service-sha256","a"*64,
+                  "--administrator-sid",admin,"--watch-inbox"]
+            tasks={}
+            def make(name,state,xml="original"):
+                task=Mock();task.Xml=xml;task.State=state
+                task.GetInstances.return_value.Count=1 if state==4 else 0
+                task.Definition.Actions.Count=1;task.Definition.Actions.Item.return_value=SimpleNamespace(
+                    Type=0,Path=r"C:\\site\\paper2simu-ua-node-delegate.exe",Arguments="controlled")
+                task.Definition.Settings.MultipleInstances=2;task.Definition.Settings.Enabled=True
+                task.Definition.Principal.UserId=sid
+                task.Run.return_value.InstanceGuid="instance-"+name
+                tasks[name]=task
+                return dict(kind="delegate",task_name=name,definition_sha256=hashlib.sha256(b"original").hexdigest(),
+                            executable_sha256=sha_file(exe),service_sid=sid)
+            entries=[make("active",4),make("changed",3,"changed"),make("lost",3),make("ready",3)]
+            class Lost(OSError):
+                hresult=-2147024894
+            tasks["lost"].Run.side_effect=Lost()
+            data=dict(schema="ua-enrolled-service-layout/1",administrator_sid=admin,
+                host_id=socket.gethostname().casefold(),source_sha256=source_digest(),services=entries)
+            p=root/"layout.json";p.write_text(json.dumps(data),encoding="utf-8")
+            ref=dict(path=str(p),sha256=sha_file(p))
+            com=Mock();com.Dispatch.return_value.GetFolder.return_value.GetTask.side_effect=lambda n:tasks[n]
+            sec=SimpleNamespace(ConvertStringSidToSid=lambda s:s,ConvertSidToStringSid=lambda s:s)
+            modules={"win32com":SimpleNamespace(client=com),"win32com.client":com,
+                     "pywintypes":SimpleNamespace(com_error=Lost),"win32security":sec}
+            with patch.dict(sys.modules,modules),patch.object(local,"_windows_argv",return_value=args), \
+                 patch("server.pc10_host_primitives.canonical",return_value=exe):
+                report=local.ensure_enrolled_services(ref,admin,protect=lambda p,s:Path(p))
+                self.assertEqual([x["status"] for x in report["services"]],[
+                    "ORIGINAL_SERVICE_ACTIVE_OR_QUEUED","SERVICE_BLOCKED","REQUEST_UNCONFIRMED",
+                    "ORIGINAL_SERVICE_START_REQUESTED"])
+                self.assertFalse(report["native_execution_authorized"])
+                tasks["active"].Run.assert_not_called();tasks["changed"].Run.assert_not_called()
+                tasks["lost"].Run.assert_called_once_with(None);tasks["ready"].Run.assert_called_once_with(None)
+                tasks["ready"].State=4;tasks["ready"].GetInstances.return_value.Count=1
+                tasks["lost"].State=4;tasks["lost"].GetInstances.return_value.Count=1
+                local.ensure_enrolled_services(ref,admin,protect=lambda p,s:Path(p))
+                tasks["ready"].Run.assert_called_once_with(None);tasks["lost"].Run.assert_called_once_with(None)
+                tasks["ready"].State=3;tasks["ready"].GetInstances.return_value.Count=0
+                tasks["ready"].Definition.Actions.Item.return_value.Path=r"C:\\site\\cmd.exe"
+                report=local.ensure_enrolled_services(ref,admin,protect=lambda p,s:Path(p))
+                self.assertEqual(report["services"][-1]["status"],"SERVICE_BLOCKED")
+                tasks["ready"].Run.assert_called_once_with(None)

@@ -24,6 +24,9 @@ MUTANTS={
 # Actual source mutations in the local entry resolver. Reuse its existing
 # controlled boundary regression tests; do not mutate production files.
 ENTRY_MUTANTS = {
+    'enrolled_service_ignore_definition_pin': ('local_execution_entry.py',
+        'require(hashlib.sha256(task.Xml.encode("utf-8")).hexdigest()==entry["definition_sha256"],',
+        'require(True,'),
     'ignore_inner_scheduler_code': ('local_execution_entry.py',
         'effective = inner if outer == 0x80020009 and inner is not None else outer',
         'effective = outer'),

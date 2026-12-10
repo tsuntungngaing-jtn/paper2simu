@@ -837,6 +837,8 @@ def main():
     mode.add_argument("--rebind-manifest")
     mode.add_argument("--scan-projects")
     mode.add_argument("--watch-projects")
+    mode.add_argument("--ensure-services")
+    mode.add_argument("--watch-services")
     mode.add_argument("--scan-manifests")
     mode.add_argument("--watch-manifests")
     mode.add_argument("--batch",action="store_true",help="advance original cases separately")
@@ -870,6 +872,20 @@ def main():
                         break
                     print(json.dumps(result,ensure_ascii=False,allow_nan=False),flush=True)
                     time.sleep(args.poll_seconds)
+        elif args.ensure_services or args.watch_services:
+            import time
+            from .local_execution_entry import ensure_enrolled_services
+            require(_windows_host() and args.administrator_sid and digest(args.project_sha256)
+                    and not any((args.manifest,args.manifest_sha256,args.case,args.operation,
+                                 args.discover_case,args.discover_operation)) and 1<=args.poll_seconds<=300,
+                    "exact local enrolled service layout required")
+            while True:
+                result=ensure_enrolled_services(dict(path=args.ensure_services or args.watch_services,
+                    sha256=args.project_sha256),args.administrator_sid)
+                if args.ensure_services:
+                    break
+                print(json.dumps(result,ensure_ascii=False,allow_nan=False),flush=True)
+                time.sleep(args.poll_seconds)
         elif args.scan_manifests or args.watch_manifests:
             import time
             require(args.administrator_sid and not any((args.manifest,args.manifest_sha256,
