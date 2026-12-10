@@ -101,6 +101,27 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             validate_policy(p)
 
+    def test_variable_fixture_plan_preserves_scope_and_identity(self):
+        p = self.policy()
+        extra = copy.deepcopy(p["fixtures"][0])
+        extra.update(operation_id="repeat-normal", run_id="repeat-run", case_id="fixture:repeat")
+        extra["preparation"].update(result_path="repeat-result", progress_path="repeat-progress")
+        p["fixtures"].append(extra)
+        self.assertEqual(len(validate_policy(p)["fixtures"]), 3)
+        for mode in ("production", "unknown"):
+            bad = copy.deepcopy(p)
+            bad["fixtures"][-1]["mode"] = mode
+            with self.assertRaises(PermissionError):
+                validate_policy(bad)
+        bad = copy.deepcopy(p)
+        bad["fixtures"][-1]["operation_id"] = bad["fixtures"][0]["operation_id"]
+        with self.assertRaises(PermissionError):
+            validate_policy(bad)
+        bad = copy.deepcopy(p)
+        bad["fixtures"] = [bad["fixtures"][0]]
+        with self.assertRaises(PermissionError):
+            validate_policy(bad)
+
     def test_exact_separate_operation_ids(self):
         p = self.policy()
         p["fixtures"][0]["operation_id"] = p["production"]["operation_id"]
@@ -292,6 +313,33 @@ class EntryIntegration(unittest.TestCase):
             self.assertEqual(len(ControlledWorker.created), 2)
             self.assertEqual(self.entry.run_fixtures(self.policy), result)
             self.assertEqual(len(ControlledWorker.created), 2)
+
+    def test_two_normal_and_one_stop_use_original_executor(self):
+        p = self.policy.data
+        extra = copy.deepcopy(p["fixtures"][0])
+        extra.update(operation_id="repeat-normal", run_id="repeat-run", case_id="fixture:repeat")
+        extra["preparation"].update(result_path=str(self.output / "repeat.mph"),
+                                    progress_path=str(self.output / "repeat.log"))
+        p["fixtures"].append(extra)
+        validate_policy(p)
+        result = self.entry.run_fixtures(self.policy)
+        self.assertEqual(result["status"], "FIXTURE_OBSERVATIONS_COMPLETE")
+        self.assertEqual([row["mode"] for row in result["fixtures"]], ["normal", "normal", "stop"])
+        self.assertEqual(len(ControlledWorker.created), 3)
+        self.assertEqual(result["production"], "NOT_RUN")
+        self.assertFalse(Path(p["production_clock"]).exists())
+        self.assertEqual(self.entry.run_fixtures(self.policy), result)
+        self.assertEqual(len(ControlledWorker.created), 3)
+
+    def test_unlisted_fixture_rejected_before_reservation(self):
+        p = self.policy.data
+        op = copy.deepcopy(p["fixtures"][0])
+        op["operation_id"] = "outside-original-plan"
+        c, check = self.entry.open_domain(self.policy)
+        with self.assertRaisesRegex(PermissionError, "outside approved fixture scope"):
+            self.real_runner(self.policy, c, check, op, worker_factory=ControlledWorker)
+        self.assertEqual(c.inspect(), [])
+        self.assertEqual(ControlledWorker.created, [])
 
     def independent_fixture_policy(self):
         from server.pc10_native_policy import FIXTURE_SCHEMA, PRODUCTION_FIELDS

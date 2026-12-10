@@ -14,7 +14,8 @@ import time
 
 from .pc10_native_policy import (POLICY_FIELDS, OPTIONAL_POLICY_FIELDS, canonical,
                                  protected, require, sha_file, source_digest,
-                                 read_ref, windows_admin, validate_policy, fixture_only, fixture_grant_digest)
+                                 read_ref, windows_admin, validate_policy, fixture_only, fixture_grant_digest,
+                                 valid_fixture_plan)
 from .review_authority import content_digest
 from .native_first import digest
 from .native_solve_accounting import project
@@ -215,8 +216,8 @@ def prepare_registration(request, receipt_path=None, *, window_path=None):
     ops=[("production",prod)]
     if isinstance(fixtures,list):
         ops.extend(("fixtures."+str(i),o) for i,o in enumerate(fixtures))
-        if len(fixtures)!=2 or not all(isinstance(o,dict) for o in fixtures) or {o.get("mode") for o in fixtures}!={"normal","stop"}:
-            block("fixtures","FIXTURE_SCOPE_INVALID","Preserve original separately authorized normal and stop operations")
+        if not valid_fixture_plan(fixtures, require_both=True):
+            block("fixtures","FIXTURE_SCOPE_INVALID","Preserve approved fixture scope and both production phase evidence modes")
     else:
         block("fixtures","FIXTURE_SCOPE_INVALID","Original fixture list required")
     from .pc10_native_policy import PREPARATION

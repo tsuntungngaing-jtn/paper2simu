@@ -1,0 +1,30 @@
+# EDR-008 — User-confirmed authorization simplification
+
+Decision DEC-20261210-001; DT-020; base b2ac6d8725b53b92de9ff55b132b26e62dea9163. Target requirements, not a new authority or production gate.
+
+| Requirement | User-confirmed target | Source-confirmed legacy conflict | Current increment / remaining |
+|---|---|---|---|
+| REQ-M0708-Q1 | Standing node delegation for legal scientific work | LocalPolicy loads an elevated administrator policy and exclusive receipt | Not implemented; retain real issuer, node, account, resource and revocation constraints |
+| REQ-M0708-Q2 | AI plans new experiments within delegated scope | current_resource_admission._controls enumerates operation_ids; pc10_research.planned_trials bounds candidates | Variable fixture shape implemented; runtime delegation and dynamic operation binding pending |
+| REQ-M0708-Q3 | Schedule or queue according to actual license, capacity, model and conflicts | current_resource_admission._controls uses exclusive allocation and host-wide process exclusion | Preserve existing Coordinator; scoped capacity and queue progress pending |
+| REQ-M0708-Q4 | Automatic recovery under valid authority and adequate evidence | historical risk gates and protected recovery paths | PR61/62 retained; PR59 standing recovery selective integration pending |
+| REQ-M0708-Q5 | AI scientific review without duplicate resource approval | phase_reference / production_phase_review and protected attachment | Separate method evidence from authorization; implementation pending |
+| REQ-M0708-Q6 | Authorization covers approved research lifecycle | LocalPolicy.check_submission separate submission-window expiry and renewal | Real external expiry stays; internal redundant window migration pending |
+| REQ-M0708-Q7 | Versions inherit applicable permission | LocalPolicy.__init__ requires source/interpreter pins; fixture_grant_digest binds policy | Separate trusted deployment identity and grant scope, never trust arbitrary code; pending |
+| REQ-M0708-Q8 | Only associated real risk blocks work | Exclusive current observation and historical checks | PR61 associated claim recovery retained; further resource-scoped verification pending |
+
+## Classification and dependencies (source review, not full AST/DSM)
+
+USER_REQUIRED: original 14400-second cumulative case deadline; original QoI/threshold, pause, explicit veto and audit lineage. EXTERNAL_REQUIRED: actual license rights, resource owner delegation and OS permissions. TECHNICALLY_REQUIRED: immutable operation identity, live process/pipe identity, model write exclusion, original Coordinator and Native Clock, genuine evidence. LEGACY_ASSUMPTION: exact two-fixture cardinality; version as authority identity; host-wide exclusion as universal resource conflict; explicit per-operation allowlist as universal delegation. UNKNOWN until issuer evidence: whether any particular old submission window or exact-operation restriction was externally mandated. Do not expand it; do not silently delete actual narrow grant restrictions.
+
+Observed path: enrollment -> validate_policy -> LocalPolicy -> protected resource receipt -> current admission -> Coordinator -> owned Worker -> Native Clock / evidence -> scientific review. Old fixture binding includes the exact policy digest. A new list shape is not a new grant. Old signed/protected inputs remain immutable.
+
+## Increment A: remove fixed fixture cardinality
+
+One shared shape predicate replaces duplicated exact-count assumptions. Standalone fixture plans may contain any nonempty normal/stop list; production-linked plans still need both evidence modes. Existing operation/run/output uniqueness, cap, isolation, exact grant digest, submission limit, production clock and resource gates remain. The native entry now rejects unlisted fixture operations even on the production-linked policy. Existing execution loop already handles arbitrary list lengths and returns normal results before stop results.
+
+Tests added in test_pc10_enrollment.py and test_pc10_native_entry.py: three-operation enrollment, actual controlled native entry and Coordinator replay, invalid modes and duplicate identities, unlisted operation denied before reservation. Controlled Worker is not a commercial solver. Test results not asserted here. T03 is partial until a genuine delegated task can express the plan. T01–T20 overall remain unverified. No claim of formal/mutation or Windows commercial validation.
+
+## Remaining integration
+
+Use actual protected existing grant or one genuine new standing delegation if scope is narrower; do not migrate an expired or fixed grant by inference. Reuse Coordinator and original Native Clock, not a new authority store. Deployment change is technical evidence; preserve trusted execution provenance and OS checks. Resource conflict analysis must use actual allocation; no invented resource IDs. Reuse PR64/65 measured-call/release contracts and PR59 verified recovery where compatible, not entire stacked branches. Issue #63 interpreter redirector is a deployment issue, not missing permission. B01 remains NOT_RUN; later use genuine approved test scope, two normals and one stop, save/reopen and QoI readback, original evidence. NATIVE_VERIFICATION_PENDING.

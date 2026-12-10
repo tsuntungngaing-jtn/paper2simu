@@ -5382,6 +5382,19 @@
       "refs": [],
       "depends_on": [],
       "source": "docs/architecture-integrity.md"
+    },
+    {
+      "id": "DEC-20261210-001",
+      "name": "Apply user-confirmed M07/M08 standing delegated authorization requirements Q1–Q8",
+      "refs": [
+        "DT-020",
+        "SPEC-006",
+        "SPEC-007",
+        "SPEC-008",
+        "SPEC-010"
+      ],
+      "depends_on": [],
+      "source": "docs/edr-008-authorization-contract.md"
     }
   ]
 }

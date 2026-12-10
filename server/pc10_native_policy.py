@@ -160,6 +160,16 @@ def protected(path, sid):
     return p
 
 
+def valid_fixture_plan(fixtures, *, require_both):
+    """Validate plan shape, not authority. The protected grant still binds its exact contents."""
+    if not isinstance(fixtures, list) or not fixtures:
+        return False
+    if not all(isinstance(f, dict) and f.get("mode") in ("normal", "stop")
+               for f in fixtures):
+        return False
+    return not require_both or {f["mode"] for f in fixtures} == {"normal", "stop"}
+
+
 def validate_policy(p):
     require(isinstance(p, dict), "exact local task policy required")
     standalone = fixture_only(p)
@@ -198,8 +208,8 @@ def validate_policy(p):
         require(isinstance(cc, dict) and set(cc) == {"case_id", "budget_seconds", "contract_sha256", "history"}
                 and cc["budget_seconds"] == 14400 and digest(cc["contract_sha256"])
                 and isinstance(cc["history"], list), "original P044 cumulative native-time contract required")
-    require(isinstance(p["fixtures"], list) and len(p["fixtures"]) == 2
-            and {f.get("mode") for f in p["fixtures"]} == {"normal", "stop"}, "exact normal and stop fixtures required")
+    require(valid_fixture_plan(p["fixtures"], require_both=not standalone),
+            "nonempty normal/stop fixture plan required; production phase evidence needs both modes")
     ops = p["fixtures"] if standalone else [*p["fixtures"], p["production"]]
     require(len({o["operation_id"] for o in ops}) == len(ops) and len({o["run_id"] for o in ops}) == len(ops),
             "distinct immutable operation/run IDs required")

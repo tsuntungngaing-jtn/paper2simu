@@ -70,6 +70,17 @@ class Preparation(unittest.TestCase):
         self.assertFalse(Path(r["draft"]["production_clock"]).exists())
         self.assertEqual(r["draft"]["clock_contract"],self.p["clock_contract"])
 
+    def test_registration_accepts_two_normal_and_one_stop(self):
+        extra = copy.deepcopy(self.p["fixtures"][0])
+        extra.update(operation_id="repeat-normal", run_id="repeat-run", case_id="fixture:repeat")
+        extra["preparation"].update(result_path="repeat-result", progress_path="repeat-progress")
+        self.p["fixtures"].append(extra)
+        self.request.write_text(json.dumps(self.p))
+        result = enrollment.prepare_registration(self.request, self.receipt)
+        self.assertEqual(result["status"], "REGISTRATION_DRAFT_READY")
+        self.assertEqual(len(result["draft"]["fixtures"]), 3)
+        self.assertFalse(result["native_execution_authorized"])
+
     def test_expired_window_not_renewed(self):
         self.p["submission_window_expires_ns"]=1
         self.request.write_text(json.dumps(self.p))

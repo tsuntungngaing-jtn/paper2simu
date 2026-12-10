@@ -212,10 +212,10 @@ def production_phase_review(policy, results, *, supplied_ref=None):
 def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_review=None,
             worker_factory=OwnedComsolWorker):
     p = policy.data
-    if fixture_only(p):
-        require(op in p["fixtures"] and op["mode"] in {"normal", "stop"},
-                "operation outside independently approved fixture scope")
     production = op["mode"] == "production"
+    if fixture_only(p) or not production:
+        require(op in p["fixtures"] and op["mode"] in {"normal", "stop"},
+                "operation outside approved fixture scope")
     require(production == (clock is not None and contract is not None and phase_review is not None),
             "wrong independent clock domain or missing production phase review")
     if production:
