@@ -169,6 +169,8 @@ SCIENCE_MUTANTS = {
         'if False:'),
 }
 NODE_MUTANTS = {
+    'deployment_overwrite_original_commissioning_slot': ('ua_node_delegation.py',
+        '    return variant\n\n\ndef read_project_artifact', '    return base\n\n\ndef read_project_artifact'),
     'scientific_roster_replace_original_task': ('ua_scientific_gateway.py',
         'require(prior is None or prior==task,"original scientific review task cannot be replaced")',
         'require(True,"original scientific review task cannot be replaced")'),

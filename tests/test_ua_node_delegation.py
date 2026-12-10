@@ -284,6 +284,46 @@ class NodeDelegationTests(TestCase):
             self.assertEqual(backup.read_bytes(),b"{}")
             self.assertEqual(Path(c["reference"]["path"]).read_bytes(),saved)
         backup.write_bytes(saved)
+        import copy
+        previous=copy.deepcopy(self.config)
+        original_publications={p.name:p.read_bytes() for p in publication.glob("*.json")}
+        self.config["source_sha256"]="d"*64
+        self.config["worker_python_sha256"]="e"*64
+        upgraded_service=self.write("upgraded-service.json",dict(
+            json.loads(Path(service["path"]).read_bytes()),source_sha256=self.config["source_sha256"]))
+        upgraded_review=self.write("upgraded-review.json",self.sign("independent_reviewer",
+            commissioning_statement(self.config,ADMIN,self.live)))
+        upgraded_config=self.write("upgraded-config.json",self.config)
+        upgraded_request=self.write("upgraded-request.json",dict(schema=REQUEST_SCHEMA,
+            host_config=upgraded_config,purpose="UA_PROJECT_COMMISSIONING",index_sha256=I,
+            review=upgraded_review,live_authority=self.live))
+        from server.ua_node_delegation import read_project_artifact
+        with patch("server.pc10_host_primitives.source_digest",return_value="d"*64), \
+             patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
+            with self.assertRaises(PermissionError):
+                read_project_artifact(self.config,ADMIN,c["reference"],"UA_PROJECT_COMMISSIONING",
+                    roots=[self.output],protect=acl,now_ns=lambda:self.now)
+            upgraded=run_delegate_request(upgraded_service,upgraded_request,ADMIN,
+                protect=acl,now_ns=lambda:self.now)
+            self.assertNotEqual(upgraded["reference"],c["reference"])
+            self.assertTrue(open_commissioned_authority(self.config,self.resource,self.base(),ADMIN,
+                upgraded["reference"],protect=acl,now_ns=lambda:self.now).verify(
+                    "ua_original_resource_receipt",dict(reference=original_ref,receipt=self.resource)))
+            with patch("server.ua_node_delegation.issue_delegated_packet",
+                       side_effect=AssertionError("versioned receipt must not be signed again")):
+                self.assertEqual(run_delegate_request(upgraded_service,upgraded_request,ADMIN,
+                    protect=acl,now_ns=lambda:self.now),upgraded)
+        upgraded_path=Path(upgraded["reference"]["path"])
+        self.assertEqual(upgraded_path.read_bytes(),(archive/upgraded_path.name).read_bytes())
+        self.assertEqual({name:(publication/name).read_bytes() for name in original_publications},
+                         original_publications)
+        self.config=previous
+        self.assertEqual(read_project_artifact(self.config,ADMIN,c["reference"],"UA_PROJECT_COMMISSIONING",
+            roots=[self.output],protect=acl,now_ns=lambda:self.now)[1],json.loads(saved))
+        with self.assertRaises(PermissionError):
+            read_project_artifact(self.config,ADMIN,upgraded["reference"],"UA_PROJECT_COMMISSIONING",
+                roots=[self.output],protect=acl,now_ns=lambda:self.now)
+        self.assertEqual(run(c_request),c)
         self.assertEqual(list(key_dir.iterdir()),[key_path])
         # An already published conflicting artifact is never replaced.
         target=Path(c["reference"]["path"]);target.write_bytes(b"{}")

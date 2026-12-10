@@ -184,6 +184,46 @@ def read_node_delegation(config,administrator_sid,roots,*,protect=protected,now_
     return packet,trust,template,derived
 
 
+def _project_publication_target(root,config,administrator_sid,purpose,node,trust,protect):
+    """Keep original grant/resource and additive signed deployment receipts.
+
+    Technical version changes do not change the original project grant.
+    Authenticate the original commissioning before selecting an additive
+    source/interpreter slot. Downgrade selects original bytes. Existing
+    consumers still check the exact current live enrollment.
+    """
+    from .review_authority import content_digest
+    from .ua_commissioning_authority import commissioning_statement
+    base=root/(project_sha256(config["project"])+"-"+purpose.lower()+".json")
+    if purpose!="UA_PROJECT_COMMISSIONING":
+        return base
+    sid=node["statement"]["delegate_sid"]
+    pins={k:config[k] for k in ("source_sha256","worker_python_sha256")}
+    require(all(digest(x) for x in pins.values()),"exact deployment fingerprints required")
+    variant=root/(base.stem+"-"+content_digest(pins)+".json")
+    backup=root/".original-publications"/base.name
+    def validate_original(actual):
+        statement=actual["statement"]
+        original_pins={k:statement[k] for k in pins}
+        require(all(digest(x) for x in original_pins.values()),
+                "original commissioning deployment fingerprints required")
+        expected=commissioning_statement(dict(config,**original_pins),administrator_sid,
+                                         statement.get("live_authority"))
+        delegated_packet_signers(actual,trust,expected,node)
+        return True
+    if backup.parent.exists():
+        protect(backup.parent,sid)
+    original=_read_original_publication(base,backup,validate_original,sid,protect)
+    if original is None:
+        require(not any(root.glob(base.stem+"-*.json"))
+                and not any(backup.parent.glob(base.stem+"-*.json")),
+                "original deployment commissioning unavailable; reconcile")
+        return base
+    if all(original["statement"][k]==v for k,v in pins.items()):
+        return base
+    return variant
+
+
 def read_project_artifact(config,administrator_sid,ref,purpose,*,roots=None,protect=protected,
                           now_ns=time.time_ns):
     """Load an exact protected reference from the signed publication lane.
@@ -208,12 +248,12 @@ def read_project_artifact(config,administrator_sid,ref,purpose,*,roots=None,prot
         template=_private_ref(packet["statement"]["resource_template"],administrator_sid,(),protect)
         roots=template["roots"]
     roots=_coordinator_roots(roots)
-    node,_,_,derived=read_node_delegation(config,administrator_sid,roots,protect=protect,now_ns=now_ns)
+    node,trust,_,derived=read_node_delegation(config,administrator_sid,roots,protect=protect,now_ns=now_ns)
     statement=node["statement"]
     if "publication_root" in statement:
         sid=statement["delegate_sid"]
         root=protect(statement["publication_root"],sid)
-        expected=root/(project_sha256(config["project"])+"-"+purpose.lower()+".json")
+        expected=_project_publication_target(root,config,administrator_sid,purpose,node,trust,protect)
         require(Path(ref["path"])==expected and str(ref["path"])==str(expected),
                 "artifact outside exact signed delegate publication slot")
     else:
@@ -507,7 +547,7 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
     identity=_delegate_identity(node,trust,key)
     purpose=request["purpose"]
     project_digest=project_sha256(config["project"])
-    target=root/(project_digest+"-"+purpose.lower()+".json")
+    target=_project_publication_target(root,config,administrator_sid,purpose,node,trust,protect)
     archive=_original_publication_archive(target,sid,protect)
     if purpose=="RESOURCE":
         require(request["review"] is None and request["live_authority"] is None
@@ -582,7 +622,7 @@ def advance_project_publication(service_ref,config_ref,administrator_sid,*,purpo
     n=node["statement"];project_id=project_sha256(config["project"])
     root=protect(startup["publication_root"],n["delegate_sid"])
     require(n.get("publication_root")==str(root),"original delegate publication lane differs")
-    target=root/(project_id+"-"+purpose.lower()+".json")
+    target=_project_publication_target(root,config,administrator_sid,purpose,node,trust,protect)
     request=dict(schema=REQUEST_SCHEMA,host_config=config_ref,purpose=purpose,index_sha256=index_sha256,
                  review=None,live_authority=None)
     def recheck():
