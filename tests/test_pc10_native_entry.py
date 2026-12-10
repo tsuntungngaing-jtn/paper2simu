@@ -197,7 +197,10 @@ class ControlledWorker:
                 break
             if time.perf_counter() >= limit:
                 raise AssertionError("controlled clocks did not advance")
-            time.sleep(.002)
+            # Resource-wait tests patch time.sleep at the module boundary;
+            # use an independent Event wait for the controlled Worker clock.
+            from threading import Event
+            Event().wait(.002)
         returned({"call_end_ns": end_wall, "call_end_mono_ns": end_mono})
 
     def save_and_close(self, record):
