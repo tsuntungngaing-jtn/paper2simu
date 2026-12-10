@@ -2,6 +2,7 @@
 import copy
 import os
 import json
+import time
 from pathlib import Path
 import unittest
 from unittest.mock import Mock
@@ -778,6 +779,36 @@ class EntryIntegration(unittest.TestCase):
                 self.entry.run_queue(queue)
             run.assert_not_called()
 
+
+    def test_busy_owned_claim_releases_then_original_fixture_runs(self):
+        from unittest.mock import patch
+        p=self.policy
+        c, check=self.entry.open_domain(p)
+        expected={"pid":4321,"birth_ns":123,"sid":p.sid}
+        old=c.reserve("other-op",{"scope":{"resource_id":c.resource_id,
+                        "expires_ns":time.time_ns()+10**12}},"other-owner","native_fixture")
+        c.transition(old["job_id"],old["owner"],"launching")
+        c.transition(old["job_id"],old["owner"],"running",details={"worker":expected})
+        def settle(_delay):
+            c.release(old["job_id"],old["owner"],{"native_stopped":True,"evidence":{"controlled":True}})
+        with patch.object(self.entry,"_observe_busy_worker",return_value=expected) as observe, \
+             patch.object(self.entry.time,"sleep",side_effect=settle):
+            result=self.real_runner(p,c,check,p.data["fixtures"][0],worker_factory=ControlledWorker)
+        self.assertEqual(result["status"],"OBSERVATION_COMPLETE")
+        self.assertEqual(observe.call_count,1)
+        self.assertTrue(c.get(job_id=old["job_id"])["released"])
+        self.assertEqual(len(ControlledWorker.created),1)
+        self.assertFalse(Path(p.data["production_clock"]).exists())
+
+    def test_unknown_busy_claim_does_not_start_or_release(self):
+        p=self.policy
+        c, check=self.entry.open_domain(p)
+        old=c.reserve("unknown",{},"other-owner","native_fixture")
+        with self.assertRaisesRegex(PermissionError,"no verified live local owner"):
+            self.real_runner(p,c,check,p.data["fixtures"][0],worker_factory=ControlledWorker)
+        self.assertFalse(c.get(job_id=old["job_id"])["released"])
+        self.assertEqual(len(c.inspect()),1)
+        self.assertEqual(ControlledWorker.created,[])
 
     def test_queue_distinct_explicit_task_lifetimes(self):
         from unittest.mock import patch

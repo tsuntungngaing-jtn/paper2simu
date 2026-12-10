@@ -14,7 +14,7 @@ from threading import Event, Lock, Thread, Timer
 import time
 
 from . import shared_guard
-from .coordination import Coordinator, initialize
+from .coordination import Coordinator, ResourceBusy, initialize
 from .native_solve_accounting import NS
 from .persistent_native_clock import PersistentNativeClock
 from .pc10_comsol_host import OwnedComsolWorker
@@ -211,6 +211,55 @@ def production_phase_review(policy, results, *, supplied_ref=None):
     return review
 
 
+def _observe_busy_worker(expected):
+    from .a04_windows_peer import local_process_identity
+    return local_process_identity(expected["pid"])
+
+
+def wait_for_known_claim(policy, c):
+    """Wait for a proven live cooperating native claim, never release it.
+
+    Unknown/unobserved, expired or differently owned claims still require
+    original recovery evidence. The Coordinator remains the sole allocator.
+    No native clock time is charged to the waiting operation.
+    """
+    policy.recheck()
+    policy.check_submission_window()
+    active = [row for row in c.inspect() if not row["released"]]
+    if not active:
+        return None
+    require(len(active) == 1, "resource ownership is ambiguous; retain original claims")
+    row = active[0]
+    details = row.get("details") or {}
+    expected = details.get("worker") if isinstance(details, dict) else None
+    scope = row["request"].get("scope") or {}
+    require(row["kind"] in {"native_fixture", "native_solve"}
+            and row["state"] in {"running", "stopping"}
+            and isinstance(scope, dict) and scope.get("resource_id") == c.resource_id
+            and type(scope.get("expires_ns")) is int and time.time_ns() < scope["expires_ns"]
+            and isinstance(expected, dict) and set(expected) == {"pid", "birth_ns", "sid"}
+            and type(expected["pid"]) is int and expected["pid"] > 0
+            and type(expected["birth_ns"]) is int and expected["birth_ns"] > 0
+            and expected["sid"] == policy.sid,
+            "unreleased resource claim has no verified live local owner; recover original claim")
+    try:
+        actual = _observe_busy_worker(expected)
+    except Exception:
+        actual = None
+    if actual != expected:
+        # A normal exit may race the release transaction. Give the already
+        # observed claim a short settlement opportunity, never infer release.
+        for _ in range(10):
+            policy.recheck()
+            policy.check_submission_window()
+            if c.get(job_id=row["job_id"])["released"]:
+                return row["job_id"]
+            time.sleep(.2)
+        raise PermissionError("original native process not confirmed live or released; recover original claim")
+    time.sleep(.2)
+    return row["job_id"]
+
+
 def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_review=None,
             worker_factory=OwnedComsolWorker):
     require(not getattr(policy, "observation_only", False), "observation-only policy cannot run native operations")
@@ -241,8 +290,6 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
     for key in ("result_path", "progress_path"):
         path = canonical(prep[key], False)
         require(path.is_relative_to(Path(p["output_root"])) and not path.exists(), "fresh scoped output required")
-    scope = scope_for(policy, op)
-    require(scope["expires_ns"] > time.time_ns(), "no current grant time")
     audit_path = policy.audit / ("run-" + content_digest(op["operation_id"]))
     require(not audit_path.exists(), "original operation evidence already exists; reconcile")
     refs = []
@@ -250,9 +297,6 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
         ref = audit.record(kind, data)
         refs.append(ref)
         return ref
-    request = dict(scope=scope, case_id=op["case_id"], output_root=p["output_root"],
-                   native_run_id=op["run_id"], clock_path=p["production_clock"] if production else str(audit_path),
-                   policy_sha256=policy.sha, preparation=prep, mode=op["mode"])
     current_observation = {}
     def admit(roots, rows):
         observation = history_check(roots, rows, op["operation_id"])
@@ -265,11 +309,33 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
                 if q.get("case_id") == op["case_id"] or q.get("task_case_id") == op["case_id"]:
                     require(j["kind"] == "native_solve" and q.get("clock_path") == p["production_clock"],
                             "incompatible prior case/clock binding")
-    row = c.reserve(op["operation_id"], request, p["executor_id"],
-                    "native_solve" if production else "native_fixture", check_history=admit)
+    waited = set()
+    while True:
+        # Re-observe budget and create the operation cap only at each actual
+        # reservation attempt; queue wait does not renew a task deadline.
+        if production:
+            state = clock.status()
+            require(state["can_reserve"] and state["remaining_settled_ns"] > 0,
+                    "original native clock not admissible")
+            remaining = state["remaining_settled_ns"]
+        scope = scope_for(policy, op)
+        require(scope["expires_ns"] > time.time_ns(), "no current grant time")
+        request = dict(scope=scope, case_id=op["case_id"], output_root=p["output_root"],
+                       native_run_id=op["run_id"], clock_path=p["production_clock"] if production else str(audit_path),
+                       policy_sha256=policy.sha, preparation=prep, mode=op["mode"])
+        try:
+            row = c.reserve(op["operation_id"], request, p["executor_id"],
+                            "native_solve" if production else "native_fixture", check_history=admit)
+            break
+        except ResourceBusy:
+            claim_id = wait_for_known_claim(policy, c)
+            if claim_id is not None:
+                waited.add(claim_id)
     require(not row["existing"], "original operation already reserved; no duplicate")
     audit = RunAudit(policy.audit, op["operation_id"], policy.identity, policy.sha)
     record("reservation", row)
+    if waited:
+        record("resource_wait", {"original_claim_ids": sorted(waited)})
     if current_observation:
         record("current_resource_admission", current_observation)
     worker = worker_factory(python=policy.python, scope=scope, row=row, run_id=op["run_id"],
