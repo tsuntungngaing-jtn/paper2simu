@@ -17,7 +17,8 @@ from server.historical_evidence import canonical
 from server.review_authority import ReviewAuthority,content_digest
 from server.ua_live_authority import SignedLiveDecisionProducer,PROTOCOL
 from server.ua_scientific_gateway import (scientific_prompt,bind_gateway_scientific_evaluator,
-    scientific_rubric,parse_scientific_prompt,prepare_live_scientific_evaluator)
+    scientific_rubric,parse_scientific_prompt,prepare_live_scientific_evaluator,
+    LiveScientificPreparation,bind_current_project_review)
 from server.pc10_host_primitives import sha_file
 
 H="a"*64
@@ -122,6 +123,67 @@ class ScientificGatewayTests(TestCase):
         # or permission inheritance inside the 30-second challenge.
         self.assertIsNone(live.verify(self.kind,self.payload))
         self.assertEqual(self.calls,["start","turn","read"])
+
+    def test_pending_original_turn_recovers_outside_live_challenge(self):
+        self.mode="LOST"
+        def verify(kind,payload):
+            if kind=="round13_thread_only_binding":
+                return self.gateway.verify_original_thread_binding(payload)
+            return True
+        self.gateway.authority=ReviewAuthority(H,I,verify)
+        preparation=LiveScientificPreparation(self.base,self.gateway,recheck=lambda:True,
+            service_sid=SERVICE,writer_sids={WRITER},administrator_sid=ADMIN,native_roots=[self.out],
+            observe_process=lambda client:dict(self.actual),protect=lambda p,sid:Path(p))
+        preparation.refresh()
+        self.assertTrue(preparation.pending)
+        self.assertIsNone(preparation.authority.verify(self.kind,self.payload))
+        self.assertEqual(self.calls,["start","turn"])
+        self.mode="ALLOW"
+        self.client.discover_original_turn=lambda thread:self.read(thread,"turn")
+        with patch.object(self.gateway,"invoke_readonly",side_effect=AssertionError("original turn must not replay")):
+            preparation.refresh()
+            self.assertFalse(preparation.pending)
+            self.assertIs(preparation.authority.verify(self.kind,self.payload),True)
+        self.assertEqual(self.calls.count("start"),1)
+        self.assertEqual(self.calls.count("turn"),1)
+        self.assertEqual(self.gateway._row(self.binding["idempotency_key"])[1],"TERMINAL")
+        with patch.object(self.gateway,"dispatch_or_lookup",side_effect=AssertionError("terminal must not refresh")):
+            preparation.refresh()
+        self.assertFalse(preparation.pending)
+
+    def test_project_live_scope_and_independent_denial(self):
+        from server.ua_case_cycle import APPEND_SCHEMA,project_sha256
+        project=dict(schema="ua-case-cycle/1",project_id="p",plan_sha256=H)
+        config=dict(project=project,project_grant_receipt={"path":"original","sha256":H},
+                    project_grant_trust={"path":"trust","sha256":I})
+        payload=dict(project_sha256=project_sha256(project),receipt=config["project_grant_receipt"],
+                     trust=config["project_grant_trust"])
+        valid=[True];decision=[True]
+        evaluator=bind_current_project_review(ReviewAuthority(H,I,lambda k,p:decision[0]),
+            config,recheck=lambda:valid[0])
+        self.assertIs(evaluator.verify("ua_project_grant_live",payload),True)
+        self.assertIsNone(evaluator.verify("ua_project_grant_live",dict(payload,receipt={})))
+        decision[0]=False
+        self.assertIs(evaluator.verify("ua_project_grant_live",payload),False)
+        valid[0]=False
+        self.assertIsNone(evaluator.verify("ua_project_grant_live",payload))
+
+    def test_thread_only_binding_rejects_forged_start_intent(self):
+        self.mode="LOST"
+        with self.assertRaises(OSError):self.gateway.dispatch_or_lookup(self.binding)
+        self.mode="ALLOW"
+        self.client.discover_original_turn=lambda thread:self.read(thread,"turn")
+        key=self.binding["idempotency_key"]
+        with self.gateway._db() as conn:
+            intent=json.loads(conn.execute("SELECT intent FROM start_intents WHERE k=?",(key,)).fetchone()[0])
+        proof=dict(original_start_intent=intent,provider_readback=self.read("thread","turn"),
+            enrollment_sha256=content_digest(self.enrollment))
+        self.assertTrue(self.gateway.verify_original_thread_binding(proof))
+        self.assertFalse(self.gateway.verify_original_thread_binding(dict(proof,
+            original_start_intent=dict(intent,attempted_at=intent["attempted_at"]-1))))
+        self.assertFalse(self.gateway.verify_original_thread_binding(dict(proof,
+            provider_readback=dict(proof["provider_readback"],turn_id="foreign"))))
+        self.assertIsNone(self.gateway._row(key)[3])
 
     def test_live_lookup_only_never_dispatches_and_uses_original_terminal(self):
         live=self.bind(receipt_only=True)

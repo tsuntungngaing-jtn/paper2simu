@@ -241,6 +241,10 @@ def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
                     previous_roster_sha256=content_digest(previous),addition_sha256=content_digest(addition),
                     current_roster_sha256=content_digest(roster),plan_sha256=s["plan_sha256"],
                     index_sha256=index_sha,previous=previous,addition=addition)
+            if kind=="round13_thread_only_binding":
+                gateway=state.get("gateway")
+                return (gateway is not None and gateway.verify_original_thread_binding(payload)
+                        and original() and dict(client.observation(),initialize=client.initialize_observation)==observation)
             if kind=="round12_worker_receipt":
                 gateway=state.get("gateway")
                 b=payload["host_binding"];actual_id=payload["actual_identity"]
@@ -469,8 +473,8 @@ def run_installed_scientific_live_service(manifest_ref,bootstrap_ref,administrat
     from .ua_commissioning_authority import read_commissioning
     from .ua_live_authority import (_matches_live_instance,validate_enrollment,
                                     serve_enrolled_live_authority)
-    from .ua_scientific_gateway import (SCIENCE_KINDS,prepare_live_scientific_evaluator,
-                                        scientific_project_index)
+    from .ua_scientific_gateway import (LIVE_SCIENCE_KINDS,LiveScientificPreparation,
+                                        bind_current_project_review,scientific_project_index)
     require(isinstance(manifest_ref,dict) and set(manifest_ref)=={"path","sha256"},
             "exact original installed manifest reference required")
     path,manifest,output,config_path,config=_load_installed_binding(
@@ -546,7 +550,7 @@ def run_installed_scientific_live_service(manifest_ref,bootstrap_ref,administrat
         # unrelated live kinds. The existing deterministic fact wrappers
         # and signed commissioning remain separate.
         base=ReviewAuthority(project["plan_sha256"],index_sha,lambda k,p:None)
-        kinds=SCIENCE_KINDS&set(enrollment["allowed_kinds"])
+        kinds=LIVE_SCIENCE_KINDS&set(enrollment["allowed_kinds"])
         require(bool(kinds),"commissioning has no enrolled static scientific decision kinds")
         args=dict(service_sid=sid,writer_sids=writers|{node["statement"]["delegate_sid"]},
             administrator_sid=administrator_sid,native_roots=roots,
@@ -554,15 +558,38 @@ def run_installed_scientific_live_service(manifest_ref,bootstrap_ref,administrat
         # Both long provider turns and authenticated terminal readbacks
         # happen before the bounded challenge. Live requests recheck exact
         # retained receipt bytes and current host facts without provider RPC.
-        evaluator=prepare_live_scientific_evaluator(base,gateway,recheck=recheck,**args)
+        preparation=LiveScientificPreparation(base,gateway,recheck=recheck,**args)
+        preparation.refresh()
+        evaluator=bind_current_project_review(preparation.authority,config,recheck=recheck)
         def verify(kind,payload):
             if not recheck():
                 return None
             return evaluator.verify(kind,payload)
         guarded=ReviewAuthority(base.plan_sha256,base.index_sha256,verify)
-        return serve_enrolled_live_authority(config_path,cr["sha256"],administrator_sid,
-            manifest["commissioning"],evaluator=guarded,private_key=private_key,
-            audit_dir=audit,endpoint_id=endpoint_id,installed_manifest=manifest_ref)
+        # An unresolved original turn may finish after startup. Its readback
+        # is reconciled by the independent service, never by a live request.
+        import threading
+        stop=threading.Event()
+        worker=None
+        if preparation.pending:
+            def refresh():
+                while not stop.wait(2):
+                    try:
+                        preparation.refresh(stopped=stop.is_set)
+                    except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+                        return
+                    if not preparation.pending:
+                        return
+            worker=threading.Thread(target=refresh,name="ua-scientific-readback",daemon=True)
+            worker.start()
+        try:
+            return serve_enrolled_live_authority(config_path,cr["sha256"],administrator_sid,
+                manifest["commissioning"],evaluator=guarded,private_key=private_key,
+                audit_dir=audit,endpoint_id=endpoint_id,installed_manifest=manifest_ref)
+        finally:
+            stop.set()
+            if worker is not None:
+                worker.join()
     finally:
         gateway.client.close()
 

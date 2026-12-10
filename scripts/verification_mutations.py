@@ -133,6 +133,14 @@ LIVE_CONTEXT_MUTANTS = {
         'require(audit.get("response",{}).get("decision")=="ALLOW",',
         'require(True,'),
 }
+LIVE_RECOVERY_MUTANTS = {
+    'scientific_ignore_original_intent': ('host_gateway.py',
+        'saved[0]!=canonical(intent) or saved[1] is not None or saved[2] is not None:',
+        'saved[1] is not None or saved[2] is not None:'),
+    'scientific_accept_wrong_project_live_payload': ('ua_scientific_gateway.py',
+        'if payload!=expected or not recheck():',
+        'if not recheck():'),
+}
 SCIENCE_MUTANTS = {
     'scientific_live_dispatch_unprepared': ('ua_scientific_gateway.py',
         'if receipt_only:\n                # The fixed live pipe',
@@ -218,6 +226,7 @@ def run(root=ROOT):
             ("server", ["tests/test_ua_node_delegation.py"], NODE_MUTANTS),
             ("server", ["tests/test_ua_node_delegation.py"], PUBLICATION_RECOVERY_MUTANTS),
             ("server", ["tests/test_ua_scientific_gateway.py"], SCIENCE_MUTANTS),
+            ("server", ["tests/test_ua_scientific_gateway.py"], LIVE_RECOVERY_MUTANTS),
             ("server", ["tests/test_ua_gateway_review.py"], NATIVE_REVIEW_MUTANTS),
             ("server", ["tests/test_ua_host_entry.py"], STRICT_ENTRY_MUTANTS),
             ("server", ["tests/test_native_clock_terminal_settlement.py"], CLOCK_MUTANTS),

@@ -839,15 +839,42 @@ class NodeDelegationTests(TestCase):
             outputs=[dict(text=json.dumps(decision))],input_sha256=hashlib.sha256(prompt.encode()).hexdigest())
         client=SimpleNamespace(start_thread=start,start_turn=turn,read_turn=read,
             observation=lambda:dict(obs),close=lambda:calls.append("close"))
+        live_payload=dict(project_sha256=project_sha256(self.project),
+            receipt=self.config["project_grant_receipt"],trust=self.config["project_grant_trust"])
+        live_prompt=scientific_prompt("ua_project_grant_live",live_payload,[evidence])
+        b2=dict(b,dispatch_id="project-live")
+        b2["idempotency_key"]=content_digest({key:b2[key] for key in
+            ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+        live_decision=dict(decision="ALLOW",scope_sha256=content_digest(dict(kind="ua_project_grant_live",payload=live_payload)),
+            reason="controlled independent project decision",evidence_sha256=[evidence["sha256"]])
+        def start2(cwd):
+            calls.append("start")
+            return "thread"+str(calls.count("start"))
+        def turn2(th,p):
+            calls.append("turn")
+            return "turn"
+        # The Gateway canonicalizes roster order by key; bind replies to
+        # exact dispatched prompt rather than assuming dictionary ordering.
+        started={}
+        def turn3(th,p):
+            started[th]=p
+            return turn2(th,p)
+        def read3(th,tr):
+            calls.append("read")
+            p=started[th];d=decision if p==prompt else live_decision
+            return dict(thread_id=th,turn_id=tr,status="completed",outputs=[dict(text=json.dumps(d))],
+                input_sha256=hashlib.sha256(p.encode()).hexdigest())
+        client.start_thread=start2;client.start_turn=turn3;client.read_turn=read3
         gateway=HostGateway(private/"gateway.sqlite",enrollment=enrollment,
-            roster={b["idempotency_key"]:dict(binding=b,prompt=prompt)},
+            roster={b["idempotency_key"]:dict(binding=b,prompt=prompt),
+                    b2["idempotency_key"]:dict(binding=b2,prompt=live_prompt)},
             authority=ReviewAuthority(H,index_sha,lambda k,p:True),
             client=client,cwd=workspace,receipt_key=b"x"*32,isolation_admission=dict(observation=obs))
         def serve(path,sha,admin,commissioning_ref,**kwargs):
             self.assertEqual(commissioning_ref,cref)
             self.assertEqual(kwargs["installed_manifest"],manifest)
             self.assertEqual(kwargs["endpoint_id"],"writer")
-            self.assertEqual(calls,["start","turn","read"])
+            self.assertEqual(calls,["start","turn","read"]*2)
             evaluator=kwargs["evaluator"]
             with patch("server.ua_live_authority.local_process_identity",return_value=me):
                 producer=open_live_decision_producer(self.config,self.resource,ADMIN,cref,
@@ -864,6 +891,9 @@ class NodeDelegationTests(TestCase):
                     base64.b64decode(result["signature"]),canonical(result["statement"]))
                 result=producer.respond(dict(request,kind="ua_project_grant_live",payload={}),observe_peer=lambda:peer)
                 self.assertEqual(result["statement"]["decision"],"HOLD")
+                result=producer.respond(dict(request,kind="ua_project_grant_live",payload=live_payload),observe_peer=lambda:peer)
+                self.assertEqual(result["statement"]["decision"],"ALLOW")
+                self.assertIsNone(evaluator.verify("ua_project_grant_live",dict(live_payload,receipt={})))
                 Path(evidence["path"]).write_bytes(b"changed")
                 self.assertIsNone(evaluator.verify(kind,payload))
             return "controlled live exit"
@@ -871,7 +901,7 @@ class NodeDelegationTests(TestCase):
             self.assertEqual(run_installed_scientific_live_service(manifest,proof,ADMIN,
                 audit_dir=str(audit),endpoint_id="writer",protect=self.protect,
                 now_ns=lambda:self.now,observe=lambda pid:me),"controlled live exit")
-            self.assertEqual(calls,["start","turn","read","close"])
+            self.assertEqual(calls,["start","turn","read"]*2+["close"])
             with self.assertRaisesRegex(PermissionError,"commissioned independent live identity"):
                 run_installed_scientific_live_service(manifest,proof,ADMIN,audit_dir=str(audit),
                     endpoint_id="writer",protect=self.protect,now_ns=lambda:self.now,

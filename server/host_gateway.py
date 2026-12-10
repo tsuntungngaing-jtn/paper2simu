@@ -224,6 +224,48 @@ class HostGateway:
         _key,task=self._admit(binding,lookup=True)
         return task["prompt"]
 
+    def verify_original_thread_binding(self,approval):
+        """Independent bootstrap verifier: re-observe the exact persisted intent.
+
+        The independent service's pinned provider readback is the source,
+        not the requesting gateway payload. Never accept an empty/ambiguous
+        thread, changed prompt, fabricated intent or another enrollment.
+        Does not bind the turn or authorize a native write.
+        """
+        try:
+            if not isinstance(approval,dict) or set(approval)!={
+                    "original_start_intent","provider_readback","enrollment_sha256"}:
+                return False
+            intent=approval["original_start_intent"]; observed=approval["provider_readback"]
+            if (set(intent)!={"binding","thread_id","input_sha256","provider_instance","attempted_at"}
+                    or approval["enrollment_sha256"]!=content_digest(self.enrollment)):
+                return False
+            binding=intent["binding"];key=binding["idempotency_key"]
+            task=self.roster.get(key);row=self._row(key)
+            if (task is None or task["binding"]!=binding or row is None
+                    or row[0]!=canonical(binding) or row[1]!="RESERVED"
+                    or not row[2] or row[2]!=intent["thread_id"] or row[3] is not None
+                    or intent["provider_instance"]!=self.enrollment["provider_instance"]
+                    or intent["input_sha256"]!=hashlib.sha256(task["prompt"].encode()).hexdigest()
+                    or type(intent["attempted_at"]) not in (int,float)
+                    or not 0<intent["attempted_at"]<=time.time()):
+                return False
+            with self._db() as c:
+                saved=c.execute("SELECT intent,accepted,recovery FROM start_intents WHERE k=?",(key,)).fetchone()
+            if saved is None or saved[0]!=canonical(intent) or saved[1] is not None or saved[2] is not None:
+                return False
+            discover=getattr(self.client,"discover_original_turn",None)
+            if not callable(discover):
+                return False
+            actual=discover(row[2])
+            return (actual==observed and actual["thread_id"]==row[2]
+                    and isinstance(actual["turn_id"],str) and bool(actual["turn_id"])
+                    and actual["status"] in TERMINAL|{"inProgress"}
+                    and actual["input_sha256"]==intent["input_sha256"]
+                    and self._row(key)==row)
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError):
+            return False
+
     def recover_thread_only(self,binding):
         """Only a separately verified unique readback can bind an unknown turn."""
         k,task=self._admit(binding,lookup=True)
