@@ -334,8 +334,12 @@ class NodeDelegationTests(TestCase):
     def test_scientific_gateway_bootstrap_without_commissioning_or_live_authority(self):
         from test_round13_protocol import fixture_schema
         from server.ua_role_service import SCHEMA as ROLE_SCHEMA,SCIENTIFIC_CALLER,RoleLifecycle
-        from server.ua_gateway_bootstrap import PURPOSE,open_scientific_gateway
-        from server.ua_scientific_gateway import scientific_prompt,bind_gateway_scientific_evaluator
+        from server.ua_gateway_bootstrap import (PURPOSE,open_scientific_gateway,run_project_review,
+            REVIEW_REQUEST_SCHEMA,read_project_review_artifact)
+        from server.ua_scientific_gateway import (scientific_prompt,bind_gateway_scientific_evaluator,
+            PROJECT_REVIEW_KINDS)
+        from server.ua_node_delegation import run_delegate_request,SERVICE_SCHEMA,REQUEST_SCHEMA
+        from cryptography.hazmat.primitives.serialization import PrivateFormat,NoEncryption
         from server.isolation_evidence import PROBES
         from server.ua_case_cycle import project_sha256
         from server.pc10_host_primitives import source_digest
@@ -343,6 +347,10 @@ class NodeDelegationTests(TestCase):
         from types import SimpleNamespace
         import hashlib,os
         self.config["source_sha256"]=source_digest()
+        publication=self.root/"delegate-published";publication.mkdir()
+        self.node["publication_root"]=str(publication);self.install_node()
+        self.config["resource_receipt"]=self.write("delegate-published/"+project_sha256(self.project)+"-resource.json",
+            self.resource)
         cr=self.write("bootstrap-project.json",self.config)
         provider_sid="S-1-5-21-100-200-300-1011"
         me=dict(sid=REVIEWER,pid=os.getpid(),birth_ns=1)
@@ -354,11 +362,19 @@ class NodeDelegationTests(TestCase):
         evidence_root=self.root/"isolation";evidence_root.mkdir()
         keydir=self.root/"science-key";keydir.mkdir()
         key=keydir/"receipt.key";key.write_bytes(b"k"*32)
+        review_key=keydir/"review.key"
+        review_key.write_bytes(self.keys["independent_reviewer"].private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+        review_root=self.root/"review-published";review_root.mkdir()
         source=self.write("science-work/evidence.json",{"controlled":True})
         exe=self.root/"provider.exe";exe.write_bytes(b"controlled executable")
         schema=self.write("protocol.json",fixture_schema(False))
         enrollment=dict(host_id="science-host",provider_id="codex-app-server",provider_instance="science-instance",
             roles=["A05"],native_writes=False,provider_acl="READ_ONLY_ENFORCED",expires_at=time.time()+300)
+        # The evidence index includes the process-bound isolation approval
+        # whose configuration digest includes this roster. A project grant's
+        # index must be frozen independently of that isolation index or its
+        # prompt creates a digest cycle. Use a separate candidate review
+        # here; the next increment must decouple these index roles.
         kind="ua_case_trial";payload=dict(original="case")
         prompt=scientific_prompt(kind,payload,[source])
         b=dict(task_id="task",plan_sha256=H,dispatch_id="science",operation_id="op",host_id=enrollment["host_id"],
@@ -397,7 +413,9 @@ class NodeDelegationTests(TestCase):
             project_sha256=project_sha256(self.project),plan_sha256=H,source_sha256=self.config["source_sha256"],
             role_config=rc,transport=pin,evidence_index=ir,evidence_root=str(evidence_root),
             isolation_approval_id="approval",receipt_key=dict(path=str(key),sha256=sha_file(key)),
-            service_sid=REVIEWER,expires_ns=self.project["expires_ns"])
+            service_sid=REVIEWER,expires_ns=self.project["expires_ns"],
+            review_publication_root=str(review_root),
+            project_review_key=dict(path=str(review_key),sha256=sha_file(review_key)))
         proof=self.write("isolation-proof.json",dict(statement=statement,review=self.sign("independent_reviewer",statement)))
         calls=[]
         decision=dict(decision="ALLOW",scope_sha256=content_digest(dict(kind=kind,payload=payload)),
@@ -437,8 +455,45 @@ class NodeDelegationTests(TestCase):
         processes[provider["pid"]]=dict(provider,birth_ns=4)
         self.assertIsNone(evaluator.verify(kind,payload))
         processes[provider["pid"]]=provider
+        original_probe=(evidence_root/"os_write.json").read_bytes()
         (evidence_root/"os_write.json").write_bytes(b"changed")
         self.assertFalse(gateway.authority.verify("round13_actual_isolation_probe",dict(receipt_id="os_write")))
         self.assertIsNone(evaluator.verify(kind,payload))
         self.assertEqual(calls.count("turn"),1)
         gateway.client.close()
+        # Controlled original independent signature exercises the installed
+        # publication/replay and actual delegate consumer without pretending
+        # this roster already contains the self-referential grant prompt.
+        (evidence_root/"os_write.json").write_bytes(original_probe)
+        index_sha=content_digest(index)
+        exact=grant_statement(self.config,ADMIN,index_sha)
+        review=self.sign("independent_reviewer",exact)
+        target=review_root/(content_digest(exact)+"-review.json")
+        target.write_bytes(canonical(review))
+        request=self.write("science-review-request.json",dict(schema=REVIEW_REQUEST_SCHEMA,
+            host_config=cr,bootstrap=proof,purpose="UA_PROJECT_GRANT",live_authority=None))
+        result=run_project_review(request,ADMIN,[self.output],protect=self.protect,now_ns=lambda:self.now,
+            observe=lambda pid:processes[pid],exchange=lambda *args: self.fail("replay must not start provider"))
+        self.assertEqual(result["reference"]["path"],str(target))
+        self.assertEqual(target.read_bytes(),canonical(review))
+        self.assertEqual(read_project_review_artifact(cr,proof,result["reference"],ADMIN,[self.output],
+            purpose="UA_PROJECT_GRANT",index_sha256=index_sha,protect=self.protect,now_ns=lambda:self.now),review)
+        copied=self.write("copied-review.json",review)
+        with self.assertRaisesRegex(PermissionError,"exact signed project review publication slot"):
+            read_project_review_artifact(cr,proof,copied,ADMIN,[self.output],purpose="UA_PROJECT_GRANT",
+                index_sha256=index_sha,protect=self.protect,now_ns=lambda:self.now)
+        delegate_key_dir=self.root/"delegate-private";delegate_key_dir.mkdir()
+        dk=delegate_key_dir/"delegate.key"
+        dk.write_bytes(self.keys["node_delegate"].private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+        service=self.write("delegate-service.json",dict(schema=SERVICE_SCHEMA,administrator_sid=ADMIN,
+            node_delegation=self.config["node_delegation"],project_grant_trust=self.config["project_grant_trust"],
+            recovery_trust=self.config["recovery_trust"],roots=[str(self.output)],key_path=str(dk),
+            publication_root=str(publication),source_sha256=self.config["source_sha256"]))
+        delegate_request=self.write("delegate-request.json",dict(schema=REQUEST_SCHEMA,host_config=cr,
+            purpose="UA_PROJECT_GRANT",index_sha256=index_sha,review=result["reference"],
+            review_bootstrap=proof,live_authority=None))
+        with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
+            result=run_delegate_request(service,delegate_request,ADMIN,protect=self.protect,now_ns=lambda:self.now)
+        self.config["project_grant_receipt"]=result["reference"]
+        self.assertTrue(signed_project_authority(self.config,ReviewAuthority(H,index_sha,lambda k,p:True),
+            ADMIN,[self.output],now_ns=lambda:self.now,protect=self.protect).verify("ua_project_grant",project_grant(self.project)))

@@ -124,6 +124,9 @@ SCIENCE_MUTANTS = {
         ','),
 }
 NODE_MUTANTS = {
+    'review_lane_ignore_exact_slot': ('ua_gateway_bootstrap.py',
+        'and review_ref["path"]==str(path),"exact signed project review publication slot required")',
+        ',"exact signed project review publication slot required")'),
     'scientific_bootstrap_ignore_signature': ('ua_gateway_bootstrap.py',
         '_signer(packet["review"],"independent_reviewer",trust,s)',
         'pass'),

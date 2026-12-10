@@ -33,6 +33,36 @@ FIELDS_PROOF={"purpose","node_delegation","project_sha256","plan_sha256","source
               "receipt_key","service_sid","expires_ns"}
 
 
+REVIEW_LANE_FIELDS={"review_publication_root","project_review_key"}
+
+
+def read_scientific_bootstrap(config_ref,bootstrap_ref,administrator_sid,roots,*,
+                              protect=protected,now_ns=time.time_ns):
+    """Read the existing authenticated proof without contacting a provider."""
+    from .ua_production_host import validate_host_configuration
+    roots=_coordinator_roots(roots)
+    config=_private_ref(config_ref,administrator_sid,roots,protect)
+    validate_host_configuration(config)
+    node,trust,_,_=read_node_delegation(config,administrator_sid,roots,protect=protect,now_ns=now_ns)
+    packet=_private_ref(bootstrap_ref,administrator_sid,roots,protect)
+    require(isinstance(packet,dict) and set(packet)=={"statement","review"},
+            "original independently authenticated isolation proof required")
+    s=packet["statement"];project=config["project"]
+    require(isinstance(s,dict) and set(s) in (FIELDS_PROOF,FIELDS_PROOF|REVIEW_LANE_FIELDS) and s["purpose"]==PURPOSE
+            and s["node_delegation"]==config["node_delegation"]
+            and s["project_sha256"]==project_sha256(project)
+            and s["plan_sha256"]==project["plan_sha256"]
+            and s["source_sha256"]==config["source_sha256"]==source_digest()
+            and type(s["expires_ns"]) is int and now_ns()<s["expires_ns"]<=project["expires_ns"]
+            and packet["review"]["principal"]==node["review"]["principal"],
+            "original scientific isolation proof scope differs")
+    try:
+        _signer(packet["review"],"independent_reviewer",trust,s)
+    except (KeyError,TypeError,ValueError,InvalidSignature) as exc:
+        raise PermissionError("original independent isolation signature rejected") from exc
+    return config,node,trust,packet
+
+
 def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
                             protect=protected,now_ns=time.time_ns,
                             observe=local_process_identity,exchange=None):
@@ -45,27 +75,10 @@ def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
     path never approves a scientific conclusion, native write, project veto,
     a new role identity, or unknown original turn recovery.
     """
-    from .ua_production_host import validate_host_configuration
     roots=_coordinator_roots(roots)
-    config=_private_ref(config_ref,administrator_sid,roots,protect)
-    validate_host_configuration(config)
-    node,trust,_,_=read_node_delegation(config,administrator_sid,roots,protect=protect,now_ns=now_ns)
-    packet=_private_ref(bootstrap_ref,administrator_sid,roots,protect)
-    require(isinstance(packet,dict) and set(packet)=={"statement","review"},
-            "original independently authenticated isolation proof required")
-    s=packet["statement"];project=config["project"]
-    require(isinstance(s,dict) and set(s)==FIELDS_PROOF and s["purpose"]==PURPOSE
-            and s["node_delegation"]==config["node_delegation"]
-            and s["project_sha256"]==project_sha256(project)
-            and s["plan_sha256"]==project["plan_sha256"]
-            and s["source_sha256"]==config["source_sha256"]==source_digest()
-            and type(s["expires_ns"]) is int and now_ns()<s["expires_ns"]<=project["expires_ns"]
-            and packet["review"]["principal"]==node["review"]["principal"],
-            "original scientific isolation proof scope differs")
-    try:
-        _signer(packet["review"],"independent_reviewer",trust,s)
-    except (KeyError,TypeError,ValueError,InvalidSignature) as exc:
-        raise PermissionError("original independent isolation signature rejected") from exc
+    config,node,trust,packet=read_scientific_bootstrap(config_ref,bootstrap_ref,
+        administrator_sid,roots,protect=protect,now_ns=now_ns)
+    s=packet["statement"]
     me=observe(os.getpid());sid=me["sid"]
     registry=protect(config["a04_registry"],administrator_sid)
     protect(registry.parent,administrator_sid)
@@ -209,3 +222,168 @@ def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
         evidence_root=root,evidence_index=index,isolation_approval_id=s["isolation_approval_id"])
     state["gateway"]=gateway
     return gateway
+
+
+
+REVIEW_REQUEST_FIELDS={"schema","host_config","bootstrap","purpose","live_authority"}
+REVIEW_REQUEST_SCHEMA="ua-independent-project-review-request/1"
+
+
+def _review_lane(config_ref,bootstrap_ref,administrator_sid,roots,*,purpose,index_sha256,
+                 live_authority,protect,now_ns):
+    from .ua_node_delegation import reviewable_delegated_statement
+    roots=_coordinator_roots(roots)
+    config,node,trust,packet=read_scientific_bootstrap(config_ref,bootstrap_ref,administrator_sid,
+        roots,protect=protect,now_ns=now_ns)
+    s=packet["statement"]
+    require(REVIEW_LANE_FIELDS<=set(s),"original signed independent review publication lane required")
+    index=_private_ref(s["evidence_index"],administrator_sid,roots,protect)
+    require(content_digest(index)==index_sha256,"original independent review index differs")
+    same_node,same_trust,statement=reviewable_delegated_statement(config,administrator_sid,roots,
+        purpose=purpose,index_sha256=index_sha256,live_authority=live_authority,
+        protect=protect,now_ns=now_ns)
+    require(same_node==node and same_trust==trust,"original independent review authority changed")
+    sid=s["service_sid"]
+    registry=protect(config["a04_registry"],administrator_sid)
+    protect(registry.parent,administrator_sid)
+    require(sid not in {administrator_sid,node["statement"]["delegate_sid"]}|
+                {row["sid"] for row in json.loads(registry.read_bytes())},
+            "separate original independent review service required")
+    root=protect(s["review_publication_root"],sid)
+    protect(root.parent,administrator_sid)
+    rc=_private_ref(s["role_config"],administrator_sid,roots,protect)
+    disjoint=list(roots)+[Path(config["project"]["controller_root"]),
+        Path(s["evidence_root"]),Path(rc["gateway_config"]["profile"]),
+        Path(rc["gateway_config"]["workspace"]),Path(rc["gateway_config"]["gateway_db"])]
+    if "publication_root" in node["statement"]:
+        disjoint.append(Path(node["statement"]["publication_root"]))
+    refs=(config_ref,bootstrap_ref,config["node_delegation"],config["project_grant_trust"],
+          config["recovery_trust"],node["statement"]["resource_template"],s["role_config"],
+          s["evidence_index"],s["receipt_key"],s["project_review_key"])
+    require(root.is_dir()
+            and all(not root.is_relative_to(p) and not p.is_relative_to(root) for p in disjoint)
+            and all(not Path(ref["path"]).is_relative_to(root) for ref in refs),
+            "independent review publication must be separate from authority and native state")
+    path=root/(content_digest(statement)+"-review.json")
+    return config,node,trust,packet,statement,path
+
+
+def _verify_review(review,trust,node,statement):
+    require(isinstance(review,dict) and review.get("principal")==node["review"]["principal"],
+            "original independent project reviewer required")
+    try:
+        _signer(review,"independent_reviewer",trust,statement)
+    except (KeyError,TypeError,ValueError,InvalidSignature) as exc:
+        raise PermissionError("actual independent project signature rejected") from exc
+    return True
+
+
+def read_project_review_artifact(config_ref,bootstrap_ref,review_ref,administrator_sid,roots,*,
+                                 purpose,index_sha256,live_authority=None,protect=protected,
+                                 now_ns=time.time_ns):
+    """Delegate-side read of the exact reviewer-owned lane, no provider RPC.
+
+    The original project statement and enrolled signature are mandatory.
+    A copied receipt outside its signed slot never becomes authorization.
+    """
+    _,node,trust,packet,statement,path=_review_lane(config_ref,bootstrap_ref,administrator_sid,
+        roots,purpose=purpose,index_sha256=index_sha256,live_authority=live_authority,
+        protect=protect,now_ns=now_ns)
+    require(isinstance(review_ref,dict) and set(review_ref)=={"path","sha256"}
+            and review_ref["path"]==str(path),"exact signed project review publication slot required")
+    review=_private_ref(review_ref,packet["statement"]["service_sid"],_coordinator_roots(roots),protect)
+    _verify_review(review,trust,node,statement)
+    return review
+
+
+def run_project_review(request_ref,administrator_sid,roots,*,protect=protected,now_ns=time.time_ns,
+                       observe=local_process_identity,exchange=None):
+    """Actual installed one-shot independent reviewer service action.
+
+    Inputs are retained administrator-protected task requests. No secret or
+    native tool is exposed. Replay authenticates an existing signed review
+    without dispatching another scientific turn or signing another packet.
+    """
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+    from .ua_node_delegation import _publish_original
+    from .ua_scientific_gateway import issue_independent_project_review,PROJECT_REVIEW_KINDS
+    import base64
+    roots=_coordinator_roots(roots)
+    request=_private_ref(request_ref,administrator_sid,roots,protect)
+    require(isinstance(request,dict) and set(request)==REVIEW_REQUEST_FIELDS
+            and request["schema"]==REVIEW_REQUEST_SCHEMA and request["purpose"] in PROJECT_REVIEW_KINDS,
+            "exact original independent review request required")
+    cr=request["host_config"];br=request["bootstrap"];purpose=request["purpose"]
+    live=None if request["live_authority"] is None else _private_ref(
+        request["live_authority"],administrator_sid,roots,protect)
+    _,_,_,packet=read_scientific_bootstrap(cr,br,administrator_sid,roots,protect=protect,now_ns=now_ns)
+    s=packet["statement"]
+    index_sha=content_digest(_private_ref(s["evidence_index"],administrator_sid,roots,protect))
+    def lane():
+        return _review_lane(cr,br,administrator_sid,roots,purpose=purpose,index_sha256=index_sha,
+                            live_authority=live,protect=protect,now_ns=now_ns)
+    original=lane();config,node,trust,packet,statement,path=original
+    sid=s["service_sid"];identity=observe(os.getpid())
+    require(identity["sid"]==sid,"actual original independent review service required")
+    keyref=s["project_review_key"]
+    require(isinstance(keyref,dict) and set(keyref)=={"path","sha256"} and digest(keyref["sha256"]),
+            "exact original independent project signing key required")
+    keypath=protect(keyref["path"],sid,secret=True);protect(keypath.parent,sid)
+    require(not keypath.is_relative_to(path.parent)
+            and not any(keypath.is_relative_to(root) for root in roots)
+            and keyref!=s["receipt_key"],"independent signing key outside publication and native state required")
+    rc=_private_ref(s["role_config"],administrator_sid,roots,protect)
+    require(not any(keypath.is_relative_to(Path(rc["gateway_config"][name]))
+                    for name in ("workspace","profile","gateway_db")),
+            "independent signing key outside provider state required")
+    raw=keypath.read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==keyref["sha256"],"original signing key differs")
+    key=Ed25519PrivateKey.from_private_bytes(raw)
+    principal=node["review"]["principal"]
+    require(key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)==
+            base64.b64decode(trust["principals"][principal]["public_key"],validate=True),
+            "original enrolled independent signing key required")
+    def recheck():
+        return (observe(os.getpid())==identity and lane()==original
+                and _private_ref(request_ref,administrator_sid,roots,protect)==request
+                and sha_file(protect(keypath,sid,secret=True))==keyref["sha256"]
+                and (request["live_authority"] is None or
+                    _private_ref(request["live_authority"],administrator_sid,roots,protect)==live))
+    def validate(value):
+        return _verify_review(value,trust,node,statement)
+    require(recheck(),"original independent review request changed")
+    if os.path.lexists(path):
+        p=protect(path,sid)
+        value=json.loads(p.read_bytes());validate(value)
+    else:
+        gateway=open_scientific_gateway(cr,br,administrator_sid,roots,protect=protect,now_ns=now_ns,
+                                        observe=observe,exchange=exchange)
+        try:
+            value=issue_independent_project_review(cr,administrator_sid,roots,purpose=purpose,gateway=gateway,
+                private_key=key,observe_process=lambda c:c.observation(),live_authority=live,
+                protect=protect,now_ns=now_ns)
+        finally:
+            gateway.client.close()
+    require(recheck(),"original independent review request changed before publication")
+    ref=_publish_original(path,value,validate,sid,protect)
+    require(recheck(),"original independent review request changed after publication")
+    return dict(status="INDEPENDENT_PROJECT_REVIEW_PUBLISHED",purpose=purpose,reference=ref,
+                project_sha256=project_sha256(config["project"]),native_execution="NOT_RUN")
+
+
+def main():
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--request",required=True)
+    parser.add_argument("--request-sha256",required=True)
+    parser.add_argument("--administrator-sid",required=True)
+    parser.add_argument("--root",action="append",required=True)
+    args=parser.parse_args()
+    require(os.name=="nt","actual local Windows independent review service required")
+    print(json.dumps(run_project_review(dict(path=args.request,sha256=args.request_sha256),
+        args.administrator_sid,args.root),ensure_ascii=False))
+
+
+if __name__=="__main__":
+    main()

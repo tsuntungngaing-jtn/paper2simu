@@ -401,7 +401,7 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
     require(_private_ref(service_ref,administrator_sid,roots,protect)==startup,
             "original delegate startup changed")
     request=_private_ref(request_ref,administrator_sid,roots,protect)
-    require(isinstance(request,dict) and set(request)==REQUEST_FIELDS
+    require(isinstance(request,dict) and set(request) in (REQUEST_FIELDS,REQUEST_FIELDS|{"review_bootstrap"})
             and request["schema"]==REQUEST_SCHEMA and request["purpose"] in PURPOSES
             and digest(request["index_sha256"]),"exact delegated task request required")
     config=_private_ref(request["host_config"],administrator_sid,roots,protect)
@@ -429,12 +429,19 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
     project_digest=project_sha256(config["project"])
     target=root/(project_digest+"-"+purpose.lower()+".json")
     if purpose=="RESOURCE":
-        require(request["review"] is None and request["live_authority"] is None,
+        require(request["review"] is None and request["live_authority"] is None
+                and "review_bootstrap" not in request,
                 "resource derivation is not a review or project grant")
         value=resource
         validate=lambda actual: canonical(actual)==canonical(resource)
     else:
-        review=_private_ref(request["review"],administrator_sid,roots,protect)
+        if "review_bootstrap" in request:
+            from .ua_gateway_bootstrap import read_project_review_artifact
+            review=read_project_review_artifact(request["host_config"],request["review_bootstrap"],
+                request["review"],administrator_sid,roots,purpose=purpose,index_sha256=request["index_sha256"],
+                live_authority=request["live_authority"],protect=protect,now_ns=now_ns)
+        else:
+            review=_private_ref(request["review"],administrator_sid,roots,protect)
         value=issue_delegated_packet(config,administrator_sid,roots,purpose=purpose,
             index_sha256=request["index_sha256"],review=review,private_key=key,
             live_authority=request["live_authority"],protect=protect,now_ns=now_ns)
@@ -442,6 +449,11 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
             delegated_packet_signers(actual,trust,value["statement"],node)
             return canonical(actual["review"])==canonical(review)
     def recheck():
+        if "review_bootstrap" in request:
+            if read_project_review_artifact(request["host_config"],request["review_bootstrap"],request["review"],
+                administrator_sid,roots,purpose=purpose,index_sha256=request["index_sha256"],
+                live_authority=request["live_authority"],protect=protect,now_ns=now_ns)!=review:
+                return False
         return (_private_ref(service_ref,administrator_sid,roots,protect)==startup
                 and _private_ref(request_ref,administrator_sid,roots,protect)==request
                 and _private_ref(request["host_config"],administrator_sid,roots,protect)==config
