@@ -525,6 +525,54 @@ def run_installed_batch(manifest_path,manifest_sha256,administrator_sid,expected
                 native_execution_authorized=False)
 
 
+def scan_installed_projects(root,administrator_sid,expected_execution_host=None):
+    """Advance already-published manifests using the original writer entry.
+
+    The publisher's protected content-addressed directory is the intake.
+    No new queue or authorization is inferred from a file. Old deployment
+    manifests are retained, and multiple current manifests of one original
+    project are ambiguous rather than competing execution requests.
+    """
+    from .ua_case_cycle import project_sha256
+    require(_windows_host(),"actual local installed execution host required")
+    root=protected(root,administrator_sid);protected(root.parent,administrator_sid)
+    require(root.is_dir(),"original private installed manifest directory required")
+    observed_source=source_digest()
+    reports=[];groups={}
+    for path in sorted(root.glob("*.json")):
+        try:
+            require(digest(path.stem),"exact content-addressed installed manifest required")
+            _,m,output,_,cfg=_load_installed_binding(path,path.stem,administrator_sid,expected_execution_host)
+            require(not root.is_relative_to(output) and not output.is_relative_to(root),
+                    "manifest intake overlaps native outputs")
+            project=cfg["project"];pid=project_sha256(project)
+            if m["source_sha256"]!=observed_source:
+                reports.append(dict(manifest=path.name,project_sha256=pid,
+                                    status="DEPLOYMENT_INCOMPATIBLE",native_execution="NOT_RUN"))
+                continue
+            groups.setdefault(pid,[]).append(path)
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError) as exc:
+            reports.append(dict(manifest=path.name,status="MANIFEST_BLOCKED",
+                                error_type=type(exc).__name__,native_execution="NOT_RUN"))
+    for pid,paths in groups.items():
+        if len(paths)!=1:
+            reports.append(dict(project_sha256=pid,manifests=[p.name for p in paths],
+                                status="AMBIGUOUS_CURRENT_MANIFEST",native_execution="NOT_RUN"))
+            continue
+        path=paths[0]
+        try:
+            require(source_digest()==observed_source,"deployment changed during batch scan")
+            result=run_installed_batch(path,path.stem,administrator_sid,expected_execution_host)
+            require(result["project_sha256"]==pid,"original project identity changed")
+            reports.append(dict(manifest=path.name,**result))
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,EOFError) as exc:
+            reports.append(dict(manifest=path.name,project_sha256=pid,
+                                status="ORIGINAL_PROJECT_UNRESOLVED",error_type=type(exc).__name__,
+                                native_execution="UNKNOWN"))
+    return dict(status="INSTALLED_PROJECTS_SCANNED",projects=reports,
+                scientific_acceptance="NOT_ESTABLISHED",native_execution_authorized=False)
+
+
 LOCAL_LOCATOR_ENV=("PAPER2SIMU_UA_HOST_MANIFEST","PAPER2SIMU_UA_HOST_MANIFEST_SHA256",
                    "PAPER2SIMU_UA_HOST_ADMINISTRATOR_SID")
 
@@ -700,6 +748,8 @@ def main():
     mode.add_argument("--rebind-manifest")
     mode.add_argument("--scan-projects")
     mode.add_argument("--watch-projects")
+    mode.add_argument("--scan-manifests")
+    mode.add_argument("--watch-manifests")
     mode.add_argument("--batch",action="store_true",help="advance original cases separately")
     mode.add_argument("--watch-batch",action="store_true",help="revisit original cases until settled or authorization expires")
     parser.add_argument("--project-sha256")
@@ -731,6 +781,18 @@ def main():
                         break
                     print(json.dumps(result,ensure_ascii=False,allow_nan=False),flush=True)
                     time.sleep(args.poll_seconds)
+        elif args.scan_manifests or args.watch_manifests:
+            import time
+            require(args.administrator_sid and not any((args.manifest,args.manifest_sha256,
+                args.case,args.operation,args.discover_case,args.discover_operation,args.project_sha256))
+                and 1<=args.poll_seconds<=300,"exact installed manifest directory required")
+            while True:
+                result=scan_installed_projects(args.scan_manifests or args.watch_manifests,
+                    args.administrator_sid,args.expected_execution_host)
+                if args.scan_manifests:
+                    break
+                print(json.dumps(result,ensure_ascii=False,allow_nan=False),flush=True)
+                time.sleep(args.poll_seconds)
         elif args.batch or args.watch_batch:
             import time
             supplied=[args.manifest,args.manifest_sha256,args.administrator_sid]

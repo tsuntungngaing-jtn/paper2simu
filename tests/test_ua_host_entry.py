@@ -231,3 +231,46 @@ class InstalledHost(TestCase):
                              dict(status="BATCH_PENDING"))
             batch.assert_called_once_with("manifest","b"*64,"admin",None)
             runtime.assert_not_called()
+
+
+    def test_installed_projects_isolate_ambiguous_and_failed_originals(self):
+        from tempfile import TemporaryDirectory
+        from server.ua_case_cycle import project_sha256
+        with TemporaryDirectory() as td:
+            root=Path(td)
+            out=root/"output";out.mkdir()
+            inbox=root/"manifests";inbox.mkdir()
+            projects={}
+            def make(name,project_id,source):
+                path=inbox/(name*64+".json");path.touch()
+                p=dict(schema=entry.APPEND_SCHEMA,project_id=project_id,plan_sha256="a"*64,
+                       resource_id="r",controller_root="original",expires_ns=123,cases=[])
+                projects[path]=(path,dict(source_sha256=source),out,path,dict(project=p))
+                return path,project_sha256(p)
+            a,ap=make("a","first","a"*64)
+            b,bp=make("b","second","a"*64)
+            c,cp=make("c","ambiguous","a"*64)
+            d,_=make("d","ambiguous","a"*64)
+            e,ep=make("e","second","b"*64)
+            bad=inbox/"bad.json";bad.touch()
+            def load(path,sha,admin,host):
+                self.assertEqual(sha,path.stem)
+                return projects[path]
+            def run(path,sha,admin,host):
+                if path==a:
+                    raise EOFError("original response lost")
+                self.assertEqual(path,b)
+                return dict(status="BATCH_SETTLED",project_sha256=bp,cases=[])
+            with patch.object(entry,"_windows_host",return_value=True), \
+                 patch.object(entry,"protected",side_effect=lambda p,s:Path(p)), \
+                 patch.object(entry,"source_digest",return_value="a"*64), \
+                 patch.object(entry,"_load_installed_binding",side_effect=load), \
+                 patch.object(entry,"run_installed_batch",side_effect=run) as execute:
+                report=entry.scan_installed_projects(inbox,"admin")
+                self.assertEqual({r["status"] for r in report["projects"]},{
+                    "MANIFEST_BLOCKED","DEPLOYMENT_INCOMPATIBLE","AMBIGUOUS_CURRENT_MANIFEST",
+                    "ORIGINAL_PROJECT_UNRESOLVED","BATCH_SETTLED"})
+                self.assertEqual([call.args[0] for call in execute.call_args_list],[a,b])
+                unknown=next(r for r in report["projects"] if r["status"]=="ORIGINAL_PROJECT_UNRESOLVED")
+                self.assertEqual(unknown["native_execution"],"UNKNOWN")
+                self.assertFalse(report["native_execution_authorized"])

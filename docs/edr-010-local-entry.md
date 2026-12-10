@@ -207,3 +207,8 @@ Code Clinic ARE03/06, AR10. Native-first planner intersects host-reported instal
 ### WP04/WP01–06 — rebind original installed manifest to commissioned deployment
 
 The actual --rebind-manifest consumer authenticates the retained predecessor, exact original signed grant/resource/trust and current separately commissioned deployment, inherits the original Coordinator/output and preserves full project/case/trial/clock identities, original claimed operation composition and private history paths. Uses read-only Coordinator validation, never initializes a replacement state. Existing execution re-verifies clock events and live independent authority. Controlled real signed receipt + manifest publisher/rebind test preserves old manifest and SQLite bytes, checks changed run identity refusal and exact idempotent replay. No migration of unsupported legacy database schemas or actual OS role re-enrollment is claimed. Exact-head CI pending.
+
+
+### WP06 — installed multi-project consumer
+
+The original protected content-addressed manifest publication directory now has an actual --scan-manifests / --watch-manifests writer-side consumer. Each current project is processed through the existing batch and selected-case entry. Old deployment receipts/manifests are retained, duplicate current manifests for one original project are not raced, and uncertain effects are reported UNKNOWN without re-submission. Existing authority, resource fences, Coordinator and Clock remain responsible for the actual effects. Controlled directory/entry tests and targeted mutation; no live scheduler or field execution. Exact-head CI pending.
