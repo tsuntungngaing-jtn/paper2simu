@@ -141,6 +141,13 @@ class PersistentNativeClock:
         return dict(p,pending_operations=pending,resource_id=contract["resource_id"],
                     can_reserve=not pending and p["state"]=="SETTLED_CANDIDATE")
 
+    def pristine_contract(self):
+        with self.db() as db:
+            contract, attempts=self._load(db)
+            if contract['history'] or attempts:
+                raise ValueError('original native clock is not pristine')
+            return contract
+
     def status(self):
         with self.db() as db:
             c,a=self._load(db)

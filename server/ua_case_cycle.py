@@ -1,4 +1,4 @@
-"""Host-only bounded UA case-cycle consumer; no issuer, ledger or clock creation.
+"""Host-only bounded UA case-cycle consumer; no issuer or replacement ledger.
 
 A trusted host supplies the original project authorization, enrolled strict
 bridge/adapter and independently observed terminal evidence. This module
@@ -143,7 +143,10 @@ def _validate(project, authority, coordinator, now, protect, sid, *, history_onl
     selected={case['case_id'] for case in selected_cases(project,case_id)}
     seen_cases,seen_ops,seen_runs,seen_summaries,seen_clocks=set(),set(),set(),set(),set()
     for case in project["cases"]:
-        require(isinstance(case,dict) and set(case)==(CASE_FIELDS|{"candidate_scope","sealed"} if _appendable(project) else CASE_FIELDS)
+        fields=CASE_FIELDS|{"candidate_scope","sealed"} if _appendable(project) else CASE_FIELDS
+        allowed=(fields,fields|{"clock_origin"}) if _appendable(project) else (fields,)
+        require(isinstance(case,dict) and set(case) in allowed
+                and ("clock_origin" not in case or case["clock_origin"]=="FIRST")
                 and isinstance(case["case_id"],str) and case["case_id"]
                 and case["case_id"].casefold() not in seen_cases
                 and case["case_id"] not in {".",".."}
@@ -165,8 +168,13 @@ def _validate(project, authority, coordinator, now, protect, sid, *, history_onl
         # All signed path identities and global collisions remain checked.
         # Only the selected case requires its clock to be available/readable.
         active=case["case_id"] in selected
-        path=protect(case["clock_path"],sid) if active else canonical(case["clock_path"],False)
-        require((not active or path.is_file()) and path not in seen_clocks
+        first=active and not history_only and _appendable(project) and case.get("clock_origin")=="FIRST"
+        path=canonical(case["clock_path"],False) if not active or first else protect(case["clock_path"],sid)
+        if first:
+            protect(path.parent,sid)
+            if path.exists():
+                protect(path,sid)
+        require((not active or first or path.is_file()) and path not in seen_clocks
                 and not any(path.is_relative_to(p) for p in roots),
                 "distinct existing private native clock required")
         seen_clocks.add(path)
@@ -398,6 +406,96 @@ def _live_project_authority(base, authority, project, case, trial, now_ns):
     return ReviewAuthority(base.plan_sha256,base.index_sha256,verify)
 
 
+
+def _first_clock_contract(case,c):
+    st=c.path.stat()
+    return dict(resource_id=c.resource_id,case_id=case["case_id"],budget_seconds=14400,
+                contract_sha256=case["clock_contract_sha256"],history=[],
+                coordinator_identity=content_digest(dict(path=str(c.path),device=st.st_dev,
+                    inode=st.st_ino,resource_id=c.resource_id)))
+
+
+def _assert_no_prior_case_execution(case,c):
+    """Do not infer FIRST from absent local files or from an idle resource."""
+    cid=case["case_id"]
+    ops={trial["scope"]["operation_id"] for trial in case["trials"]}
+    runs={trial["native_run_id"] for trial in case["trials"]}
+    require(c.case(cid) is None,"original legacy clock exists; never initialize a replacement")
+    for row in c.inspect():
+        request=row["request"]
+        scope=request.get("scope") or {}
+        require(not (row["operation_id"] in ops or request.get("case_id")==cid
+                     or scope.get("case_id")==cid or request.get("native_run_id") in runs
+                     or request.get("clock_path")==case["clock_path"]),
+                "original case execution evidence exists; never initialize a replacement")
+    require(not any(Path(trial["summary_path"]).exists() for trial in case["trials"]),
+            "original case summary exists; never initialize a replacement")
+
+
+def _initialize_first_clock(project,case,c,authority,ctrl,now_ns,protect,sid):
+    """Consume an explicit FIRST statement in the existing signed grant.
+
+    A marker in the original atomic case snapshot precedes initialization.
+    The existing clock's exclusive-create and snapshot CAS prevent duplicate
+    publication. A pending marker can resume only with no original execution
+    evidence and an exact pristine clock. Once active, a missing/replaced
+    clock is never re-created. No inferred grant, additional signature or DB.
+    """
+    if not (_appendable(project) and case.get("clock_origin")=="FIRST"):
+        return
+    cid=case["case_id"]
+    path=canonical(case["clock_path"],False)
+    protect(path.parent,sid)
+    contract=_first_clock_contract(case,c)
+    binding=dict(project_sha256=project_sha256(project),clock_path=str(path),
+                 contract_sha256=content_digest(contract))
+    try:
+        state=ctrl.resume(cid,case["spec"])
+    except KeyError:
+        state=None
+    marker=(state or {}).get("ua_first_clock")
+    if marker is not None:
+        require(isinstance(marker,dict) and marker.get("binding")==binding
+                and marker.get("state") in {"PENDING","ACTIVE"},
+                "original FIRST clock binding changed")
+        if marker["state"]=="ACTIVE":
+            require(path.is_file(),"original active FIRST clock unavailable; never reset")
+            p=protect(path,sid)
+            st=p.stat()
+            require(marker==dict(binding=binding,state="ACTIVE",device=st.st_dev,inode=st.st_ino),
+                    "original active FIRST clock identity changed")
+            return
+        require(marker==dict(binding=binding,state="PENDING")
+                and not state["runs"] and not state.get("native_candidate_bindings")
+                and not state.get("native_candidate_archive") and not state.get("ua_cycle_final")
+                and state["budgets"]["solve_count"]==0,
+                "FIRST pending marker conflicts with original execution state")
+    else:
+        # A pre-existing clock is ordinary retained state, never an invitation
+        # to rewrite or reset it. Missing clock plus old snapshot is UNKNOWN.
+        if path.exists():
+            protect(path,sid)
+            return
+        require(state is None,"original case snapshot exists without clock; never reset")
+    _assert_no_prior_case_execution(case,c)
+    require(project_authorized(authority,project) and now_ns()<project["expires_ns"],
+            "original FIRST authorization unavailable")
+    # This is the same initialization verification already used by the
+    # persistent clock, not a new per-experiment resource approval.
+    require_verified(authority,"native_clock_initialize",contract)
+    if marker is None:
+        state=ctrl.start(cid,case["spec"],first_clock=dict(binding=binding,state="PENDING"))
+    clock=PersistentNativeClock(path,authority,now_ns=now_ns)
+    if not path.exists():
+        clock.initialize(contract)
+    p=protect(path,sid)
+    require(clock.pristine_contract()==contract,"original pending FIRST clock is not pristine")
+    _assert_no_prior_case_execution(case,c)
+    st=p.stat()
+    state["ua_first_clock"]=dict(binding=binding,state="ACTIVE",device=st.st_dev,inode=st.st_ino)
+    ctrl.store.save(state)
+
+
 def _original_clocks(project,c,authority,now_ns,*,read_only=False,case_id=None):
     clocks={}
     for case in selected_cases(project,case_id):
@@ -512,7 +610,6 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
     for snapshot in snapshots:
         if ids is None or snapshot.exists():
             protect(snapshot,state_sid)
-    clocks=_original_clocks(project,c,authority,now_ns,case_id=case_id)
     ctrl=ClosedLoopController(root,case_ids=ids)
     completed=[]
     failed_cases=[]
@@ -525,6 +622,9 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
             except KeyError:
                 state={}
             _verify_inventory(authority,project,case,state)
+    for case in cases:
+        _initialize_first_clock(project,case,c,authority,ctrl,now_ns,protect,state_sid)
+    clocks=_original_clocks(project,c,authority,now_ns,case_id=case_id)
     for case in cases:
         cid=case["case_id"]; spec=case["spec"]
         clock,contract=clocks[cid]

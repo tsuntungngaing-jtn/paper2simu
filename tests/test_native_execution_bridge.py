@@ -369,7 +369,10 @@ class NativeBridgeTests(unittest.TestCase):
     def test_selected_case_isolates_unrelated_missing_clock_and_bad_snapshot(self):
         self._exercise_case_cycle(append=False, isolate=True)
 
-    def _exercise_case_cycle(self,*,append,isolate=False):
+    def test_signed_first_case_initializes_once_and_recovers_lost_ack(self):
+        self._exercise_case_cycle(append=True,first=True)
+
+    def _exercise_case_cycle(self,*,append,isolate=False,first=False):
         """Real SQLite claims, case snapshots, file readback; synthetic provider."""
         import base64
         import json
@@ -399,7 +402,8 @@ class NativeBridgeTests(unittest.TestCase):
                 contract["history"]=[dict(case_id=case_id,operation_id="historical-operation",
                     native_run_id="historical-run",interval_id="1",start_ns=0,end_ns=14400*NS,
                     start_evidence_sha256=H,end_evidence_sha256=H)]
-            clock.initialize(contract)
+            if not (first and case_id=="paper-b"):
+                clock.initialize(contract)
             spec=dict(ua_contract="UA-20261208",interaction_mode="AI_ONLY",
                 execution_profile="STRICT_MULTI_AGENT",review_requirement="INDEPENDENT_REQUIRED",
                 current_task="solve",exploration_policy=dict(mode="UNATTENDED_CONDITIONAL",
@@ -432,6 +436,8 @@ class NativeBridgeTests(unittest.TestCase):
                 case["sealed"]=True
             second=cases[0]["trials"].pop()
             cases[0]["sealed"]=False
+            if first:
+                cases[2]["clock_origin"]="FIRST"
             stable=project_sha256(project)
         actual_calls=[]
         fail_once=[True]
@@ -519,6 +525,51 @@ class NativeBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"verification rejected"):
             execute(deny)
         self.assertEqual(self.c.inspect(),[])
+        if first:
+            path=Path(cases[2]["clock_path"])
+            snapshot=controller_root/"paper-b.json"
+            self.assertFalse(path.exists())
+            self.assertFalse(snapshot.exists())
+            del cases[2]["clock_origin"]
+            with self.assertRaisesRegex(PermissionError,"distinct existing private native clock"):
+                execute(case_id="paper-b")
+            cases[2]["clock_origin"]="FIRST"
+            denied=ReviewAuthority(H,H,lambda kind,payload:kind!="native_clock_initialize")
+            with self.assertRaisesRegex(ValueError,"verification rejected"):
+                execute(denied,case_id="paper-b")
+            self.assertFalse(path.exists())
+            self.assertFalse(snapshot.exists())
+            self.assertEqual(self.c.inspect(),[])
+            original_initialize=PersistentNativeClock.initialize
+            def lose_response(clock,contract):
+                original_initialize(clock,contract)
+                raise OSError("controlled lost initialization response")
+            with patch.object(PersistentNativeClock,"initialize",lose_response):
+                with self.assertRaisesRegex(OSError,"lost initialization response"):
+                    execute(case_id="paper-b")
+            self.assertTrue(path.is_file())
+            pending=ClosedLoopController(controller_root).state("paper-b")
+            self.assertEqual(pending["ua_first_clock"]["state"],"PENDING")
+            self.assertEqual(self.c.inspect(),[])
+            self.assertEqual(actual_calls,[])
+            # Resume the original pristine clock, never initialize it twice.
+            with patch.object(PersistentNativeClock,"initialize",side_effect=AssertionError("duplicate initialization")):
+                result=execute(case_id="paper-b")
+                self.assertEqual(result["completed"],["paper-b"])
+                self.assertEqual(execute(case_id="paper-b"),result)
+            self.assertEqual(actual_calls,["paper-b-0"])
+            self.assertEqual(len(self.c.inspect()),1)
+            clock=PersistentNativeClock(path,authority,now_ns=lambda:self.now)
+            self.assertEqual(clock.status()["remaining_settled_ns"],14360*NS)
+            self.assertEqual(ClosedLoopController(controller_root).state("paper-b")["ua_first_clock"]["state"],"ACTIVE")
+            retained=snapshot.read_bytes()
+            path.unlink()
+            with self.assertRaisesRegex(PermissionError,"original active FIRST clock unavailable"):
+                execute(case_id="paper-b")
+            self.assertFalse(path.exists())
+            self.assertEqual(snapshot.read_bytes(),retained)
+            self.assertEqual(actual_calls,["paper-b-0"])
+            return
         if isolate:
             missing=Path(cases[0]["clock_path"])
             missing.unlink()

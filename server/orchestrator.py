@@ -23,7 +23,7 @@ class ClosedLoopController:
         self._gate = DecisionGate() if decision_gate is None else decision_gate
         self._default_budgets = dict(budgets or {})
 
-    def start(self, case_id: str, spec: dict | None = None) -> dict:
+    def start(self, case_id: str, spec: dict | None = None, *, first_clock=None) -> dict:
         spec = copy.deepcopy(spec or {})
         validate_acceptance(spec.get('acceptance_spec'))
         explore = exploration.enabled(spec)
@@ -51,6 +51,9 @@ class ClosedLoopController:
         blocked = not self._admit_case(case, task)['success']
         needs_user = any(d['requires_user'] for d in decisions if task in d['affected_tasks'])
         case['workflow_state'] = 'WAITING_FOR_USER' if blocked and (not explore or needs_user) else 'EVIDENCE_INTAKE'
+        if first_clock is not None:
+            # Host-internal initial snapshot metadata, never a caller grant.
+            case['ua_first_clock'] = copy.deepcopy(first_clock)
         return self.store.create(case_id, **case)
 
     def resume(self, case_id: str, spec: dict) -> dict:
