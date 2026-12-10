@@ -105,7 +105,7 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     from .pc10_host_primitives import protected
     from .ua_production_host import (run_ua_project, validate_host_configuration, signed_project_authority,
         _peer, _pending_trials, read_local_resource_receipt, verify_local_resource_receipt,
-        verify_local_worker_deployment, verify_local_recovery_trust)
+        verify_local_worker_deployment, verify_local_recovery_trust, enrolled_native_adapter_route)
     from .ua_case_cycle import _validate, project_authorized, project_sha256, APPEND_SCHEMA, selected_cases
     from .review_authority import require_permission as require
     from .autonomous_a04_review import KINDS
@@ -161,6 +161,10 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
                 "approved host configuration changed during original claim lookup")
         return run_ua_project(path,runtime=runtime,authority=authority,
                               administrator_sid=administrator_sid,gateways={},case_id=case_id)
+    # Only claim-free selected trials need an installed strict adapter.
+    # Original claims stay on the exact readback path.
+    for _,trial in pending:
+        enrolled_native_adapter_route(trial["scope"],trial["capability"])
     pending_peer=_peer(pending[0][1]["scope"],registry,administrator_sid)
     require(pending_peer["os_identity"]==peer["os_identity"],
             "original controller owner differs from active writer")

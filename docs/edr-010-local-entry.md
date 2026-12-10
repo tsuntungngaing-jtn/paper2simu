@@ -197,3 +197,8 @@ Baseline 8c06e70: five CI passed, 1051 pytest passed, 64/64 mutations and TLC PA
 ### WP06 — installed batch entry
 
 Code Clinic ARE02/06/08, AR05/11. The installed host automatically advances multi-case projects one original case at a time, with --batch and --watch-batch. Each case reuses existing manifest, authority, Coordinator/Clock and operation IDs; a local HOLD or exception does not suppress other cases, while shared-resource claims fence writes. Uncertain effects remain UNKNOWN; no replacement native operation. Watch stops on original authorization expiry. Controlled entry tests and two targeted mutants; actual multi-case native and independent role lifecycle remain NOT_RUN. WP04 malformed predecessor receipt regression fixed in 7728cd5, exact-head CI pending.
+
+
+### WP05 — actual adapter boundary
+
+Code Clinic ARE03/06, AR10. Native-first planner intersects host-reported installed routes with method capability observations. The actual production consumer resolves the fixed strict held-call COMSOL adapter before opening role Gateways for claim-free trials. Original claims use readback. No alternate adapter or route-changing grant is fabricated; strict route substitution remains blocked until a compatible independent adapter and signed route scope actually exist. Controlled positive/negative selection test and targeted mutation. Exact-head CI pending.

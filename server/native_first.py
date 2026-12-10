@@ -134,6 +134,13 @@ def plan_route(request):
     routes = request.get("routes")
     if not isinstance(routes, dict) or set(routes) - set(ROUTES[solver]):
         raise ValueError("route inventory must be scoped to selected solver")
+    # A verified vendor method is not an installed execution adapter.
+    # Optional host inventory constrains planning, not native permission.
+    installed=request.get("installed_routes")
+    if installed is not None:
+        if (not isinstance(installed,list) or any(not isinstance(x,str) or x not in ROUTES[solver] for x in installed)
+                or len(set(installed))!=len(installed)):
+            raise ValueError("installed adapter inventory must be scoped to selected solver")
     prior = request.get("previous_route")
     if prior is not None:
         if prior not in ROUTES[solver]:
@@ -145,6 +152,9 @@ def plan_route(request):
         if operation not in SUPPORTED[family]:
             continue
         if route == prior:
+            continue
+        if installed is not None and route not in installed:
+            result["rejections"].append({"route":route,"reason":"ADAPTER_NOT_INSTALLED"})
             continue
         cap = routes.get(route, {})
         if not isinstance(cap, dict):

@@ -323,12 +323,24 @@ def _private(path,sid,roots,*,directory=False):
     return p
 
 
+def enrolled_native_adapter_route(scope,capability):
+    """Resolve the existing strict production adapter, not tool discovery.
+
+    Route and capability belong to the immutable original trial. Never
+    change them to bypass an unavailable adapter or unresolved claim.
+    """
+    from .native_first import UA_CONTRACT
+    require(scope["solver"]=="comsol" and scope["route"]==OwnedComsolWorker.route
+            and scope["operation"]=="solve" and capability.get("route")==scope["route"]
+            and capability.get("ua_contract")==UA_CONTRACT
+            and capability.get("phase_protocol")=="OBSERVED_HELD_CALL",
+            "actual COMSOL held-call capability required: original strict native adapter unavailable")
+    return scope["route"]
+
+
 def _validate_preparation(case,trial,op):
     scope=trial["scope"]; prep=op["preparation"]
-    require(scope["solver"]=="comsol" and scope["route"]==OwnedComsolWorker.route
-            and scope["operation"]=="solve"
-            and trial["capability"].get("phase_protocol")=="OBSERVED_HELD_CALL",
-            "actual COMSOL held-call capability required")
+    enrolled_native_adapter_route(scope,trial["capability"])
     require(isinstance(prep,dict) and set(prep)==(PREPARE-{"action"})|{"parameter_updates","qoi_readbacks"}
             and prep["mph_sha256"]==scope["model_sha256"]
             and prep["output_root"]==scope["output_root"],"exact native preparation scope required")

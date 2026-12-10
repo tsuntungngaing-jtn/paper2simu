@@ -95,6 +95,10 @@ LIVE_MUTANTS = {
         'and key.public_bytes(Encoding.Raw,PublicFormat.Raw)==\n                    private_key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw),',
         ','),
 }
+ROUTE_MUTANTS = {
+    'strict_route_ignore_installed_adapter': ('native_first.py',
+        'if installed is not None and route not in installed:', 'if False:'),
+}
 STRICT_ENTRY_MUTANTS = {
     'strict_batch_stop_after_first_case': ('ua_host_entry.py',
         '    for cid in ids:\n        try:', '    for cid in ids[:1]:\n        try:'),
@@ -238,6 +242,7 @@ def run(root=ROOT):
             ("server", ["tests/test_ua_scientific_gateway.py"], LIVE_RECOVERY_MUTANTS),
             ("server", ["tests/test_ua_gateway_review.py"], NATIVE_REVIEW_MUTANTS),
             ("server", ["tests/test_ua_host_entry.py"], STRICT_ENTRY_MUTANTS),
+            ("server", ["tests/test_native_first.py"], ROUTE_MUTANTS),
             ("server", ["tests/test_native_clock_terminal_settlement.py"], CLOCK_MUTANTS),
         )
         for directory, test, mutants in campaigns:

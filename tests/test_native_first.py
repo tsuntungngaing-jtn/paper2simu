@@ -69,3 +69,22 @@ class NativeFirstTests(unittest.TestCase):
             plan_route(r)
         r["routes"] = {"fluent_journal_batch":{"state":"VERIFIED","operations":["solve"]}}
         self.assertEqual(plan_route(r)["status"], "BLOCKED")
+
+
+    def test_route_selection_requires_installed_adapter_when_known(self):
+        r=request("comsol")
+        r["routes"]={"comsol_batch":cap("solve"),"comsol_java_mph":cap("solve"),
+                     "comsol_mcp":cap("solve")}
+        r["installed_routes"]=["comsol_java_mph"]
+        out=plan_route(r)
+        self.assertEqual(out["route"],"comsol_java_mph")
+        self.assertIn(dict(route="comsol_batch",reason="ADAPTER_NOT_INSTALLED"),out["rejections"])
+        r["previous_route"]="comsol_batch";r["switch_review"]="VERIFIED"
+        self.assertEqual(plan_route(r)["route"],"comsol_java_mph")
+        r["original_job_state"]="UNKNOWN"
+        self.assertEqual(plan_route(r)["reason"],"ORIGINAL_JOB_UNRESOLVED")
+        r["original_job_state"]="VERIFIED_TERMINAL_RELEASED"
+        r["installed_routes"]=[]
+        self.assertEqual(plan_route(r)["reason"],"NO_ELIGIBLE_ROUTE")
+        r["installed_routes"]=["fluent_mcp"]
+        with self.assertRaises(ValueError):plan_route(r)
