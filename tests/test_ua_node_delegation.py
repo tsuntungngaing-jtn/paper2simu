@@ -465,9 +465,31 @@ class NodeDelegationTests(TestCase):
         self.config["source_sha256"]=source_digest()
         publication=self.root/"delegate-published";publication.mkdir()
         self.node["publication_root"]=str(publication);self.install_node()
-        self.config["resource_receipt"]=self.write("delegate-published/"+project_sha256(self.project)+"-resource.json",
-            self.resource)
-        cr=self.write("bootstrap-project.json",self.config)
+        # Begin with an empty task publication directory and no project grant.
+        # The actual delegate inbox produces the original resource first.
+        self.config["resource_receipt"]={}
+        self.project["cases"][0]["trials"][0]["scope"]["endpoint_id"]="endpoint"
+        initial_cr=self.write("initial-project.json",self.config)
+        from server.ua_node_delegation import publish_immutable_request
+        from server.ua_host_entry import advance_commissioned_project
+        from server.coordination import initialize
+        delegate_key_dir=self.root/"initial-delegate-key";delegate_key_dir.mkdir()
+        dk=delegate_key_dir/"delegate.key"
+        dk.write_bytes(self.keys["node_delegate"].private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+        producer_inbox=self.root/"initial-delegate-inbox";producer_inbox.mkdir()
+        producer_reviews=self.root/"initial-review-inbox";producer_reviews.mkdir()
+        compositions=self.root/"initial-compositions";compositions.mkdir()
+        manifests=self.root/"initial-manifests";manifests.mkdir()
+        role_configs=self.root/"initial-role-configs";role_configs.mkdir()
+        bootstraps=self.root/"initial-bootstraps";bootstraps.mkdir()
+        intake=self.root/"initial-intake";intake.mkdir()
+        initial_service=self.write("initial-delegate-service.json",dict(schema=SERVICE_SCHEMA,
+            administrator_sid=ADMIN,node_delegation=self.config["node_delegation"],
+            project_grant_trust=self.config["project_grant_trust"],recovery_trust=self.config["recovery_trust"],
+            roots=[str(self.output)],key_path=str(dk),publication_root=str(publication),
+            source_sha256=self.config["source_sha256"],request_root=str(producer_inbox)))
+        original_db=self.controller/"initial-coordinator.sqlite";initialize(original_db,"resource",[self.output])
+        original_db_bytes=original_db.read_bytes()
         provider_sid="S-1-5-21-100-200-300-1011"
         me=dict(sid=REVIEWER,pid=os.getpid(),birth_ns=1)
         server=dict(sid=provider_sid,pid=me["pid"]+1000,birth_ns=2)
@@ -497,13 +519,6 @@ class NodeDelegationTests(TestCase):
                 project_index_ref=pir,evidence_root=self.root,workspace=workspace,evidence_ids=["physical"],
                 enrollment=enrollment,previous=previous,live_authority=live,
                 protect=self.protect,now_ns=lambda:self.now)
-        first=build("UA_PROJECT_GRANT",cr)
-        payload=first["statement"];b=first["task"]["binding"];prompt=first["task"]["prompt"];roster=first["roster"]
-        self.assertEqual(payload,grant_statement(self.config,ADMIN,index_sha))
-        self.assertEqual(build("UA_PROJECT_GRANT",cr,roster),first)
-        changed=copy.deepcopy(roster);changed[b["idempotency_key"]]["prompt"]="wrong original prompt"
-        with self.assertRaisesRegex(PermissionError,"cannot be replaced"):
-            build("UA_PROJECT_GRANT",cr,changed)
         g=dict(executable=str(exe),profile=str(profile),workspace=str(workspace),gateway_db=str(private/"db.sqlite"),
             schema_file=schema["path"],executable_sha256=sha_file(exe),schema_file_sha256=schema["sha256"],
             mode="ISOLATED_READ_ONLY",permission_mode="EXTERNAL_RESTRICTED_READS",production_access=False,
@@ -511,10 +526,43 @@ class NodeDelegationTests(TestCase):
         pipe=r"\\.\pipe\Paper2Simu-A04-science-bootstrap"
         registry=self.write("science-registry.json",[dict(me,role=SCIENTIFIC_CALLER,worker_id="review",
             session_id="session",endpoint_id="endpoint",expires_ns=self.project["expires_ns"])])
-        rc=self.write("science-role.json",dict(schema=ROLE_SCHEMA,administrator_sid=ADMIN,role="A05",
+        template=self.write("science-role-template.json",dict(schema=ROLE_SCHEMA,administrator_sid=ADMIN,role="A05",
             role_sid=provider_sid,writer_sid=REVIEWER,caller_role=SCIENTIFIC_CALLER,endpoint_id="endpoint",
             pipe=pipe,source_sha256=self.config["source_sha256"],gateway_config=g,enrollment=enrollment,
-            roster=roster,registry=registry))
+            roster={},registry=registry))
+        live_ref=self.write("initial-live-enrollment.json",self.live)
+        seed=dict(schema="ua-project-intake/2",service=initial_service,host_config=initial_cr,
+            live_authority=live_ref,review_request_root=str(producer_reviews),composition_root=str(compositions),
+            manifest_root=str(manifests),coordination_db=str(original_db),output_root=str(self.output),roles={},
+            project_index=pir,evidence_root=str(self.root),evidence_ids=["physical"],role_template=template,
+            role_config_root=str(role_configs),bootstrap_root=str(bootstraps))
+        seed_ref=publish_immutable_request(intake,seed,ADMIN,protect=self.protect)
+        def staged_advance():
+            return advance_commissioned_project(seed_ref,ADMIN,protect=self.protect,now_ns=lambda:self.now)
+        self.assertEqual(list(publication.iterdir()),[])
+        self.assertEqual(list(role_configs.iterdir()),[])
+        pending=staged_advance()
+        self.assertEqual(pending["status"],"AWAITING_DELEGATE")
+        self.assertEqual(pending["purpose"],"RESOURCE")
+        with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
+            resource_result=run_delegate_request(initial_service,pending["reference"],ADMIN,
+                protect=self.protect,now_ns=lambda:self.now)
+        self.config["resource_receipt"]=resource_result["reference"]
+        stage=staged_advance()
+        self.assertEqual(stage["status"],"AWAITING_INDEPENDENT_ISOLATION")
+        self.assertEqual(stage["purpose"],"UA_PROJECT_GRANT")
+        self.assertEqual(staged_advance(),stage)
+        self.assertEqual(original_db.read_bytes(),original_db_bytes)
+        cr=stage["host_config"];rc=stage["role_config"]
+        self.assertEqual(json.loads(Path(cr["path"]).read_bytes()),self.config)
+        first=build("UA_PROJECT_GRANT",cr)
+        payload=first["statement"];b=first["task"]["binding"];prompt=first["task"]["prompt"];roster=first["roster"]
+        self.assertEqual(json.loads(Path(rc["path"]).read_bytes())["roster"],roster)
+        self.assertEqual(payload,grant_statement(self.config,ADMIN,index_sha))
+        self.assertEqual(build("UA_PROJECT_GRANT",cr,roster),first)
+        changed=copy.deepcopy(roster);changed[b["idempotency_key"]]["prompt"]="wrong original prompt"
+        with self.assertRaisesRegex(PermissionError,"cannot be replaced"):
+            build("UA_PROJECT_GRANT",cr,changed)
         pin=dict(pipe=pipe,server_identity=server,provider_identity=provider,role_config_sha256=rc["sha256"])
         full_g=dict(g,role_transport=pin)
         initialize=dict(version="controlled")
@@ -540,7 +588,10 @@ class NodeDelegationTests(TestCase):
             review_publication_root=str(review_root),
             project_review_key=dict(path=str(review_key),sha256=sha_file(review_key)),
             project_evidence_index=pir)
-        proof=self.write("isolation-proof.json",dict(statement=statement,review=self.sign("independent_reviewer",statement)))
+        # Only the OS isolation boundary is controlled. Project review and
+        # grant are produced by the actual subsequent entries, not seeded.
+        proof=self.write(str(Path(stage["bootstrap_slot"]).relative_to(self.root)),
+                         dict(statement=statement,review=self.sign("independent_reviewer",statement)))
         calls=[]
         def findings(kind):
             return [dict(criterion=row["criterion"],status="SUPPORTED",
@@ -600,7 +651,7 @@ class NodeDelegationTests(TestCase):
             return advance_project_publication(service,cfg,ADMIN,purpose=purpose,index_sha256=index_sha,
                 review_bootstrap=bootstrap,review_request_root=producer_reviews,live_authority_ref=live,
                 protect=self.protect,now_ns=lambda:self.now)
-        pending=advance_publication(cr,"UA_PROJECT_GRANT",proof)
+        pending=staged_advance()
         self.assertEqual(pending["status"],"AWAITING_INDEPENDENT_REVIEW")
         request=pending["reference"]
         with patch("server.a04_windows_peer.local_process_identity",return_value=me):
@@ -640,11 +691,11 @@ class NodeDelegationTests(TestCase):
         with self.assertRaisesRegex(PermissionError,"exact signed project review publication slot"):
             read_project_review_artifact(cr,proof,copied,ADMIN,[self.output],purpose="UA_PROJECT_GRANT",
                 index_sha256=index_sha,protect=self.protect,now_ns=lambda:self.now)
-        pending=advance_publication(cr,"UA_PROJECT_GRANT",proof)
+        pending=staged_advance()
         self.assertEqual(pending["status"],"AWAITING_DELEGATE")
         delegate_request=pending["reference"]
         with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
-            result=run_delegate_request(service,delegate_request,ADMIN,protect=self.protect,now_ns=lambda:self.now)
+            result=run_delegate_request(initial_service,delegate_request,ADMIN,protect=self.protect,now_ns=lambda:self.now)
         self.config["project_grant_receipt"]=result["reference"]
         self.assertTrue(signed_project_authority(self.config,ReviewAuthority(H,index_sha,lambda k,p:True),
             ADMIN,[self.output],now_ns=lambda:self.now,protect=self.protect).verify("ua_project_grant",project_grant(self.project)))
@@ -653,14 +704,18 @@ class NodeDelegationTests(TestCase):
         # a new controlled role instance and newly bound isolation evidence.
         grant_ref=result["reference"];original_grant=Path(grant_ref["path"]).read_bytes()
         old_row=gateway._row(b["idempotency_key"])
-        cr2=self.write("bootstrap-project-commissioning.json",self.config)
+        stage2=staged_advance()
+        self.assertEqual(stage2["status"],"AWAITING_INDEPENDENT_ISOLATION")
+        self.assertEqual(stage2["purpose"],"UA_PROJECT_COMMISSIONING")
+        cr2=stage2["host_config"]
         second=build("UA_PROJECT_COMMISSIONING",cr2,roster,self.live)
         b2=second["task"]["binding"];prompt2=second["task"]["prompt"];roster2=second["roster"]
         self.assertEqual(len(roster2),2)
         self.assertEqual(roster2[b["idempotency_key"]],roster[b["idempotency_key"]])
         self.assertEqual(second["statement"],commissioning_statement(self.config,ADMIN,self.live))
         self.assertEqual(build("UA_PROJECT_COMMISSIONING",cr2,roster2,self.live),second)
-        rc2=self.write("science-role-commissioning.json",dict(json.loads(Path(rc["path"]).read_bytes()),roster=roster2))
+        rc2=stage2["role_config"]
+        self.assertEqual(json.loads(Path(rc2["path"]).read_bytes())["roster"],roster2)
         server2=dict(server,pid=server["pid"]+2000,birth_ns=20)
         provider2=dict(provider,pid=provider["pid"]+2000,birth_ns=21)
         processes.update({server2["pid"]:server2,provider2["pid"]:provider2})
@@ -682,7 +737,7 @@ class NodeDelegationTests(TestCase):
         index2["approval"]=dict(path="approval.json",sha256=ref["sha256"])
         ir2=self.write("isolation-commissioning-index.json",index2)
         statement2=dict(statement,role_config=rc2,transport=pin2,evidence_index=ir2,evidence_root=str(evidence2))
-        proof2=self.write("isolation-commissioning-proof.json",dict(statement=statement2,
+        proof2=self.write(str(Path(stage2["bootstrap_slot"]).relative_to(self.root)),dict(statement=statement2,
             review=self.sign("independent_reviewer",statement2)))
         decision2=dict(decision="ALLOW",scope_sha256=content_digest(dict(
             kind=PROJECT_REVIEW_KINDS["UA_PROJECT_COMMISSIONING"],payload=second["statement"])),
@@ -702,7 +757,7 @@ class NodeDelegationTests(TestCase):
             self.assertEqual(expected,server2)
             return dict(ok=True,result=relay2.dispatch(req))
         live_ref=self.write("commission-live-enrollment.json",self.live)
-        pending=advance_publication(cr2,"UA_PROJECT_COMMISSIONING",proof2,live_ref)
+        pending=staged_advance()
         self.assertEqual(pending["status"],"AWAITING_INDEPENDENT_REVIEW")
         req2=pending["reference"]
         target2=review_root/(content_digest(second["statement"])+"-review.json")
@@ -714,11 +769,11 @@ class NodeDelegationTests(TestCase):
         self.assertEqual(gateway._row(b["idempotency_key"]),old_row)
         self.assertEqual(calls.count("turn"),1)
         self.assertEqual(calls.count("turn2"),1)
-        pending=advance_publication(cr2,"UA_PROJECT_COMMISSIONING",proof2,live_ref)
+        pending=staged_advance()
         self.assertEqual(pending["status"],"AWAITING_DELEGATE")
         delegate_request2=pending["reference"]
         with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
-            cresult=run_delegate_request(service,delegate_request2,ADMIN,protect=self.protect,now_ns=lambda:self.now)
+            cresult=run_delegate_request(initial_service,delegate_request2,ADMIN,protect=self.protect,now_ns=lambda:self.now)
         self.assertTrue(open_commissioned_authority(self.config,self.resource,ReviewAuthority(H,index_sha,lambda k,p:True),
             ADMIN,cresult["reference"],protect=self.protect,now_ns=lambda:self.now).verify("ua_original_resource_receipt",
                 dict(reference=self.config["resource_receipt"],receipt=self.resource)))
@@ -776,7 +831,7 @@ class NodeDelegationTests(TestCase):
             grant_target=Path(grant_ref["path"])
             grant_target.unlink()
             with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
-                recovered=run_delegate_request(service,delegate_request,ADMIN,
+                recovered=run_delegate_request(initial_service,delegate_request,ADMIN,
                     protect=self.protect,now_ns=lambda:self.now)
             self.assertEqual(recovered["reference"],grant_ref)
             self.assertEqual(grant_target.read_bytes(),original_grant)
