@@ -268,7 +268,7 @@ class ProductionComposition(TestCase):
                             outputs=[{"text":json.dumps(self.decisions[thread])}] if done else [])
         return ControlledProvider()
 
-    def execute(self,*,launch=False,without_launchers=False,save_error=False,solve_error=False):
+    def execute(self,*,launch=False,without_launchers=False,save_error=False,solve_error=False,installed=False):
         outer=self
         class Job:
             pid=101;created_at=1
@@ -383,11 +383,60 @@ class ProductionComposition(TestCase):
                     stack.enter_context(patch("server.a04_pipe_host.call_pipe",side_effect=self.live_exchange))
                     stack.enter_context(patch("server.ua_live_authority.local_process_identity",
                         return_value=self.identity))
-                result=integration.run_enrolled_ua_project(self.config_path,runtime=self.runtime,
-                    authority=None if self.live_exchange is not None else self.authority,
-                    administrator_sid=self.admin,
-                    role_launches=None if without_launchers else launches,
-                    commissioning_ref=self.commissioning_ref,current_index_sha256=self.authority.index_sha256)
+                if installed:
+                    # Real installed CLI, Runtime, signed live authority client,
+                    # role configuration loader, gateway composition and ledgers.
+                    # Only external ACL/OS identity, provider launch, signed
+                    # independent transport and commercial Worker are controlled.
+                    from server import ua_host_entry as entry
+                    from server.ua_role_service import SCHEMA as role_schema
+                    from contextlib import redirect_stdout
+                    from io import StringIO
+                    self.assertIsNotNone(self.live_exchange)
+                    self.assertIsNotNone(self.commissioning_ref)
+                    index_path=self.root/"initial-index.json"
+                    index=json.loads(index_path.read_bytes())
+                    self.assertEqual(content_digest(index),self.authority.index_sha256)
+                    ref=lambda path:dict(path=str(path),sha256=sha_file(path))
+                    entries={}
+                    for role,launch in launches.items():
+                        role_sid=self.policy["reviewer_sids"][role]
+                        pipe=r"\\.\pipe\Paper2Simu-controlled-"+role
+                        rc=self.write("role-config-"+role+".json",dict(schema=role_schema,
+                            administrator_sid=self.admin,role=role,role_sid=role_sid,
+                            writer_sid=self.identity["sid"],endpoint_id=self.scope["endpoint_id"],
+                            pipe=pipe,source_sha256=self.source,gateway_config=launch["config"],
+                            enrollment=launch["enrollment"],roster=launch["roster"],
+                            registry=ref(Path(self.config["a04_registry"]))))
+                        key=self.root/("role-key-"+role)
+                        key.write_bytes(launch["receipt_key"])
+                        entries[role]=dict(role_config=ref(rc),transport=dict(pipe=pipe,
+                            role_config_sha256=sha_file(rc),
+                            server_identity=dict(sid=role_sid,pid=501 if role=="A05" else 701,birth_ns=1),
+                            provider_identity=dict(sid=role_sid,pid=502 if role=="A05" else 702,birth_ns=1)),
+                            receipt_key=ref(key),evidence_root=str(self.root/"project-evidence"),
+                            evidence_index=ref(index_path),isolation_approval_id=next(iter(index)))
+                    manifest=self.write("installed-manifest.json",dict(schema=entry.SCHEMA,
+                        administrator_sid=self.admin,host_id=socket.gethostname().casefold(),
+                        source_sha256=self.source,host_config=ref(self.config_path),
+                        commissioning=self.commissioning_ref,index_sha256=self.authority.index_sha256,
+                        coordination_db=str(self.c.path),output_root=str(self.out),
+                        roles={} if without_launchers else entries))
+                    argv=["paper2simu-ua-host","--manifest",str(manifest),
+                          "--manifest-sha256",sha_file(manifest),"--administrator-sid",self.admin]
+                    stack.enter_context(patch.object(entry,"_windows_host",return_value=True))
+                    stack.enter_context(patch.object(entry,"protected",lambda p,sid:Path(p)))
+                    stack.enter_context(patch.object(entry,"local_process_identity",return_value=self.identity))
+                    output=StringIO()
+                    with patch.object(sys,"argv",argv), redirect_stdout(output):
+                        entry.main()
+                    result=json.loads(output.getvalue())
+                else:
+                    result=integration.run_enrolled_ua_project(self.config_path,runtime=self.runtime,
+                        authority=None if self.live_exchange is not None else self.authority,
+                        administrator_sid=self.admin,
+                        role_launches=None if without_launchers else launches,
+                        commissioning_ref=self.commissioning_ref,current_index_sha256=self.authority.index_sha256)
                 self.assertEqual(opening.call_count,expected_launches)
                 return result
 
@@ -845,7 +894,7 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.gateway_opened,[])
         self.assertEqual(self.c.inspect(),[])
         self.deny_live_project=False
-        self.assertEqual(self.execute(launch=True,save_error=first_save_error)["status"],
+        self.assertEqual(self.execute(launch=True,save_error=first_save_error,installed=True)["status"],
                          "AWAITING_APPROVED_CANDIDATES")
         self.assertEqual(self.gateway_opened,["A05","A07"])
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)

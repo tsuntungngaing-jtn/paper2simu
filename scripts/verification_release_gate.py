@@ -2,7 +2,7 @@
 import argparse, hashlib, importlib.util, json, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
-TESTS=['test_recovery_memory.py','test_release.py','test_multi_agent_v051.py','test_agent_coordination.py','test_supervision_decision.py','test_portable_workflow.py','test_verification_gate.py','test_verification_properties.py','test_runtime_reliability.py','test_runtime_recovery_gate.py','test_runtime_capability_contract.py','test_historical_evidence.py','test_historical_ledger.py','test_historical_recovery.py','test_pc10_preflight.py','test_execution_continuity.py','test_comsol_resource_adoption.py','test_pc10_enrollment.py','test_pc10_delegated_run.py']
+TESTS=['test_recovery_memory.py','test_release.py','test_multi_agent_v051.py','test_agent_coordination.py','test_supervision_decision.py','test_portable_workflow.py','test_verification_gate.py','test_verification_properties.py','test_runtime_reliability.py','test_runtime_recovery_gate.py','test_runtime_capability_contract.py','test_historical_evidence.py','test_historical_ledger.py','test_historical_recovery.py','test_pc10_preflight.py','test_execution_continuity.py','test_comsol_resource_adoption.py','test_pc10_enrollment.py','test_pc10_delegated_run.py','test_ua_host_entry.py','test_ua_production_host.py','test_ua_gateway_review.py','test_ua_live_authority.py','test_ua_role_service.py','test_workflow_persistence.py','test_workflow_publication.py','test_native_execution_bridge.py']
 
 
 def invoke(args,cwd=ROOT,timeout=240):
@@ -36,6 +36,9 @@ def run(output,require_hypothesis=False,tlc_jar=None,require_tlc=False):
         required.update({'server/case_clock.py','server/reliability.py','benchmarks/runtime-capability-contract.json','docs/runtime-reliability-v0.6.1.md','tests/test_runtime_capability_contract.py'})
         required.update({'server/historical_evidence.py', 'server/historical_ledger.py', 'tests/test_historical_evidence.py', 'tests/test_historical_ledger.py', 'docs/historical-ledger.md', 'docs/historical-evidence.md', 'tests/test_historical_recovery.py'})
         required.update({'server/local_execution_entry.py','tests/test_pc10_delegated_run.py'})
+        from server.local_execution_entry import STRICT_COMPONENTS
+        required.update('server/'+name+'.py' for name in STRICT_COMPONENTS)
+        required.update({'server/gateway_integration.py','server/native_execution_bridge.py','tests/test_ua_host_entry.py','tests/test_ua_production_host.py'})
         required.update(p.relative_to(ROOT).as_posix() for p in (ROOT/'agent-knowledge/packs').rglob('*') if p.is_file())
         if required-names: raise ValueError('Missing release artifacts: '+str(required-names))
         for r in m['files']:

@@ -96,27 +96,25 @@ def _windows_host():
     return os.name=="nt"
 
 
-def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_execution_host):
-    """Execute through the existing enrolled production composition.
+def _load_installed_binding(manifest_path, manifest_sha256, administrator_sid, expected_execution_host=None):
+    """Resolve original protected references on the Agent's own computer.
 
-    The immutable launch manifest is pinned by the actual site's fixed OS
-    action. Live project/role/operation approval still uses the original
-    signed commissioning and independent verifier. No fallback to baseline.
+    No resource, clock, Runtime, reviewer or Worker is opened here.
+    A mismatch of current source is technical evidence, not a new grant.
     """
-    require(_windows_host() and isinstance(expected_execution_host,str)
-            and expected_execution_host.casefold()==socket.gethostname().casefold(),
+    local = socket.gethostname().casefold()
+    require(_windows_host() and (expected_execution_host is None or
+            (isinstance(expected_execution_host,str) and expected_execution_host.casefold()==local)),
             "actual expected resource execution host required")
-    me=local_process_identity(os.getpid())
     path=protected(manifest_path,administrator_sid)
     protected(path.parent,administrator_sid)
     require(digest(manifest_sha256) and sha_file(path)==manifest_sha256,
             "original fixed installed-host manifest required")
     m=json.loads(path.read_bytes())
     require(isinstance(m,dict) and set(m)==FIELDS and m["schema"]==SCHEMA
-            and m["administrator_sid"]==administrator_sid
-            and m["host_id"]==socket.gethostname().casefold()
-            and m["source_sha256"]==source_digest() and digest(m["index_sha256"]),
-            "original approved installed-host deployment differs")
+            and m["administrator_sid"]==administrator_sid and m["host_id"]==local
+            and digest(m["source_sha256"]) and digest(m["index_sha256"]),
+            "original approved installed-host binding differs")
     output=canonical(m["output_root"])
     config_path=_private_ref(m["host_config"],administrator_sid,[output])
     config=json.loads(config_path.read_bytes())
@@ -124,6 +122,69 @@ def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_
     project=config["project"]
     require(project["schema"]==APPEND_SCHEMA and config["source_sha256"]==m["source_sha256"],
             "strict commissioned appendable project required")
+    return path,m,output,config_path,config
+
+
+def discover_installed_host(manifest_path,manifest_sha256,administrator_sid,*,case_id,operation_id):
+    """Read an already known local manifest by exact original task identity.
+
+    This is a scoped lookup, not proof of complete host registration inventory,
+    FIRST, authority, live services or compatible execution. It never starts
+    Runtime and never creates or repairs any OS action or clock.
+    """
+    result=dict(execution_host=socket.gethostname(),execution_profile="STRICT_MULTI_AGENT",
+                case_id=case_id,operation_id=operation_id,task_origin="UNKNOWN",
+                native_execution="NOT_RUN",native_execution_authorized=False,
+                resource_admission="NOT_EVALUATED",scope="EXACT_PROTECTED_MANIFEST")
+    if not all(isinstance(v,str) and v.strip() for v in (case_id,operation_id)):
+        return dict(result,status="UNKNOWN",reason="exact original case and operation required")
+    try:
+        path,m,output,config_path,config=_load_installed_binding(
+            manifest_path,manifest_sha256,administrator_sid)
+        project=config["project"]
+        cases=project["cases"]
+        require(isinstance(cases,list) and cases,"original case inventory required")
+        matches=[(case,trial) for case in cases for trial in case["trials"]
+                 if trial["scope"]["operation_id"]==operation_id]
+        if not matches:
+            return dict(result,status="NOT_FOUND_IN_QUERIED_SCOPE")
+        require(len(matches)==1 and matches[0][0]["case_id"]==case_id
+                and matches[0][1]["scope"]["case_id"]==case_id
+                and matches[0][1]["scope"]["resource_id"]==project["resource_id"]
+                and operation_id in config["operations"],"original task identity conflicts")
+        scope=matches[0][1]["scope"]
+        require(sha_file(protected(path,administrator_sid))==manifest_sha256
+                and sha_file(protected(config_path,administrator_sid))==m["host_config"]["sha256"],
+                "original installed-host input changed")
+        observed=source_digest()
+        return dict(result,status="FOUND_UNVERIFIED" if m["source_sha256"]==observed
+                    else "DEPLOYMENT_INCOMPATIBLE",
+                    manifest=dict(path=str(path),sha256=manifest_sha256),
+                    resource_id=project["resource_id"],route=scope["route"],
+                    registered_source_sha256=m["source_sha256"],observed_source_sha256=observed,
+                    entry="server.ua_host_entry")
+    except FileNotFoundError as exc:
+        return dict(result,status="NOT_FOUND_IN_QUERIED_SCOPE",reason=str(exc))
+    except PermissionError as exc:
+        # A protected binding mismatch is not automatically an OS ACL denial.
+        return dict(result,status="ACCESS_DENIED" if getattr(exc,"winerror",None)==5
+                    or getattr(exc,"errno",None)==13 else "UNKNOWN",reason=str(exc))
+    except (OSError,ValueError,RuntimeError,KeyError,TypeError,AttributeError) as exc:
+        return dict(result,status="UNKNOWN",reason=str(exc))
+
+
+def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_execution_host=None):
+    """Execute through the existing enrolled production composition.
+
+    The immutable launch manifest is pinned by the actual site's fixed OS
+    action. Live project/role/operation approval still uses the original
+    signed commissioning and independent verifier. No fallback to baseline.
+    """
+    path,m,output,config_path,config=_load_installed_binding(
+        manifest_path,manifest_sha256,administrator_sid,expected_execution_host)
+    require(m["source_sha256"]==source_digest(),"original approved installed-host deployment differs")
+    me=local_process_identity(os.getpid())
+    project=config["project"]
     runtime=Runtime(output_root=output)
     try:
         # Preserve actual existing environment enrollment; never overwrite it
@@ -157,11 +218,19 @@ def main():
     parser.add_argument("--manifest",required=True)
     parser.add_argument("--manifest-sha256",required=True)
     parser.add_argument("--administrator-sid",required=True)
-    parser.add_argument("--expected-execution-host",required=True)
+    parser.add_argument("--expected-execution-host",help="optional legacy local host assertion")
+    parser.add_argument("--discover-case")
+    parser.add_argument("--discover-operation")
     args=parser.parse_args()
     try:
-        result=run_installed_host(args.manifest,args.manifest_sha256,args.administrator_sid,
-                                  args.expected_execution_host)
+        if args.discover_case is not None or args.discover_operation is not None:
+            if not (args.discover_case and args.discover_operation):
+                parser.error("both --discover-case and --discover-operation required")
+            result=discover_installed_host(args.manifest,args.manifest_sha256,args.administrator_sid,
+                case_id=args.discover_case,operation_id=args.discover_operation)
+        else:
+            result=run_installed_host(args.manifest,args.manifest_sha256,args.administrator_sid,
+                                      args.expected_execution_host)
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))
     except (ValueError,PermissionError,OSError,RuntimeError,KeyError,TypeError) as exc:
         parser.exit(1,json.dumps(dict(status="BLOCKED",error_type=type(exc).__name__,
