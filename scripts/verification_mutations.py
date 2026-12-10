@@ -43,6 +43,15 @@ ENTRY_MUTANTS = {
 # Protocol and clock publication mutants exercise independent decision
 # separation and recoverable FIRST initialization, not merely return codes.
 LIVE_MUTANTS = {
+    'host_config_default_allow': ('ua_live_authority.py',
+        'return isinstance(actual,dict) and content_digest(payload)==content_digest(actual)',
+        'return True'),
+    'host_config_external_dependency': ('ua_live_authority.py',
+        'if kind!="ua_production_host_configuration":',
+        'if True:'),
+    'host_config_ignore_pinned_bytes': ('ua_live_authority.py',
+        'actual=read_ref(ref,administrator_sid,protect=protect)',
+        'actual=json.loads(path.read_bytes())'),
     'live_default_allow': ('ua_live_authority.py',
         'decision="ALLOW" if verdict is True else "DENY" if verdict is False else "HOLD"',
         'decision="ALLOW"'),

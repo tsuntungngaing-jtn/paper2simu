@@ -1,5 +1,9 @@
 """Actual Ed25519 decisions; controlled local transport, no real site issuer."""
 import base64
+import hashlib
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import socket
 import time
 from unittest import TestCase
@@ -7,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
 from server.historical_evidence import canonical
 from server.review_authority import content_digest, ReviewAuthority
-from server.ua_live_authority import SignedLiveVerifier,SignedLiveDecisionProducer,PROTOCOL
+from server.ua_live_authority import SignedLiveVerifier,SignedLiveDecisionProducer,PROTOCOL,bind_protected_host_configuration
 
 
 class LiveAuthority(TestCase):
@@ -140,3 +144,46 @@ class LiveAuthority(TestCase):
         with self.assertRaises(PermissionError):
             producer.respond(request,observe_peer=lambda:dict(peer,sid=enrollment["server_identity"]["sid"]))
         self.assertEqual(len(decisions),count)
+
+    def test_protected_host_configuration_fact_does_not_require_external_decision(self):
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"host.json"
+            raw=b'{"flag":true,"name":"original"}'
+            path.write_bytes(raw)
+            config=json.loads(raw)
+            calls=[]
+            denied=[False]
+            def protect(p,sid):
+                if denied[0]:
+                    raise PermissionError("controlled ACL denial")
+                return Path(p)
+            def evaluate(kind,payload):
+                calls.append((kind,payload))
+                return False
+            external=ReviewAuthority("a"*64,"b"*64,evaluate)
+            routed=bind_protected_host_configuration(external,path,hashlib.sha256(raw).hexdigest(),
+                "controlled-admin",protect=protect)
+            kind="ua_production_host_configuration"
+            self.assertTrue(routed.verify(kind,config))
+            self.assertFalse(routed.verify(kind,dict(config,flag=1)))
+            self.assertFalse(routed.verify(kind,dict(config,name="different")))
+            path.write_bytes(raw+b"\n")
+            self.assertFalse(routed.verify(kind,config))
+            path.write_bytes(raw)
+            denied[0]=True
+            self.assertFalse(routed.verify(kind,config))
+            denied[0]=False
+            path.unlink()
+            self.assertFalse(routed.verify(kind,config))
+            self.assertEqual(calls,[])
+            for other in ("ua_project_grant_live","ua_native_independent_review_record","outside_scope"):
+                self.assertFalse(routed.verify(other,{}))
+            self.assertEqual([k for k,_ in calls],
+                ["ua_project_grant_live","ua_native_independent_review_record","outside_scope"])
+            # An otherwise permissive independent backend cannot override a bad configuration.
+            path.write_bytes(raw)
+            permissive=bind_protected_host_configuration(
+                ReviewAuthority("a"*64,"b"*64,lambda k,p:True),
+                path,hashlib.sha256(raw).hexdigest(),"controlled-admin",protect=protect)
+            self.assertFalse(permissive.verify(kind,dict(config,name="different")))
+            self.assertFalse(permissive.verify(kind,{"path":str(path)}))

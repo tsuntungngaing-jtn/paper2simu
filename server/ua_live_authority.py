@@ -277,6 +277,30 @@ def open_live_decision_producer(config,resource,administrator_sid,commissioning_
         private_key=private_key,evaluator=evaluator,recheck=recheck,now_ns=now_ns)
 
 
+def bind_protected_host_configuration(evaluator,config_path,config_sha256,administrator_sid,*,protect=protected):
+    """Resolve one deterministic fact from the independent service's startup pin.
+
+    This is not scientific or resource authorization. Other kinds retain the
+    original evaluator, including live grant/veto and independent review.
+    No caller-selected path, fallback for a mismatched configuration or store.
+    """
+    require(isinstance(evaluator,ReviewAuthority) and callable(evaluator.verify)
+            and digest(config_sha256),"actual independent evaluator and configuration pin required")
+    path=protect(config_path,administrator_sid)
+    protect(path.parent,administrator_sid)
+    ref=dict(path=str(path),sha256=config_sha256)
+    def verify(kind,payload):
+        if kind!="ua_production_host_configuration":
+            return evaluator.verify(kind,payload)
+        try:
+            protect(path.parent,administrator_sid)
+            actual=read_ref(ref,administrator_sid,protect=protect)
+            return isinstance(actual,dict) and content_digest(payload)==content_digest(actual)
+        except (OSError,ValueError,TypeError,KeyError):
+            return False
+    return ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify)
+
+
 def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,commissioning_ref,*,
                                   evaluator,private_key,audit_dir,endpoint_id):
     """Local-only transport for the existing independently commissioned service.
@@ -296,12 +320,13 @@ def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,co
     protected(path.parent,administrator_sid)
     require(path.is_file() and digest(config_sha256) and sha_file(path)==config_sha256,
             "original protected independent service configuration required")
-    config=json.loads(path.read_bytes())
+    config=read_ref(dict(path=str(path),sha256=config_sha256),administrator_sid,protect=protected)
     validate_host_configuration(config)
     require(source_digest()==config["source_sha256"],
             "actual commissioned independent service deployment differs")
     resource=read_local_resource_receipt(config,administrator_sid,
                                         config["project"]["resource_id"],protect=protected)
+    evaluator=bind_protected_host_configuration(evaluator,path,config_sha256,administrator_sid)
     producer=open_live_decision_producer(config,resource,administrator_sid,commissioning_ref,
                                           evaluator=evaluator,private_key=private_key)
     me=local_process_identity(os.getpid())
