@@ -14,12 +14,13 @@ from threading import Event, Lock, Thread, Timer
 import time
 
 from . import shared_guard
-from .coordination import Coordinator, initialize
+from .coordination import Coordinator, ResourceBusy, initialize
 from .native_solve_accounting import NS
 from .persistent_native_clock import PersistentNativeClock
 from .pc10_comsol_host import OwnedComsolWorker
 from .pc10_native_policy import (LocalPolicy, canonical, durable, protected, read_ref,
-                                 require, sha_file, source_digest, windows_admin, register_policy, fixture_only, fixture_grant_digest)
+                                 require, sha_file, source_digest, windows_admin, register_policy, fixture_only, fixture_grant_digest,
+                                 task_lifetime, DeploymentMismatch, approved_phase_method)
 from .review_authority import content_digest
 
 
@@ -42,6 +43,7 @@ def open_domain(policy, *, read_only=False):
     if read_only:
         policy.check_integrity()
     else:
+        require(not getattr(policy, "observation_only", False), "observation-only policy cannot open a writable domain")
         policy.recheck()
     if not path.exists():
         require(not read_only, "original Coordinator unavailable; diagnostic does not initialize it")
@@ -186,6 +188,10 @@ def production_phase_review(policy, results, *, supplied_ref=None):
     if ref is None:
         return None
     review = read_ref(ref, policy.sid)
+    return validate_phase_review(policy, results, review)
+
+
+def validate_phase_review(policy, results, review):
     expected = [content_digest(r) for r in results]
     if "research" in policy.data:
         require(review.get("research_sha256") == content_digest(policy.data["research"]),
@@ -209,13 +215,141 @@ def production_phase_review(policy, results, *, supplied_ref=None):
     return review
 
 
+def qualify_preapproved_phase(policy, c, results):
+    """Re-use a genuine pre-reviewed method plus fresh retained observations.
+
+    An administrator's original protected receipt must explicitly reference
+    independent method evidence. The actual vendor interpretation is not
+    inferred from runAll/exit or substituted by a test. The trusted native
+    host deterministically verifies the qualification observations and
+    records their derived decision in the existing operation audit.
+    """
+    method = approved_phase_method(policy.data, getattr(policy, "receipt", {}), policy.sid)
+    if method is None:
+        return None
+    require(len(results) == len(policy.data["fixtures"])
+            and {r.get("mode") for r in results} == {"normal", "stop"},
+            "both approved phase observation modes required")
+    observations = list(method["phase_observations"])
+    for result in results:
+        op = result["operation"]
+        require(op in policy.data["fixtures"] and prior_fixture(policy, c, op) == result,
+                "qualification requires exact original fixture evidence")
+        row = c.get(operation_id=op["operation_id"])
+        terminal = result.get("terminal") or {}
+        require(row and row["released"] and row["request"].get("policy_sha256") == policy.sha
+                and result.get("resource_released") is True
+                and (row.get("proof") or {}).get("evidence") == terminal
+                and terminal.get("active_processes") == 0
+                and type(result.get("call_window_ns")) is int and result["call_window_ns"] > 0,
+                "original fixture ownership, clock or release not established")
+        settlements = []
+        for ref in result["evidence"]:
+            event = read_ref(ref, policy.sid)
+            require(event.get("policy_sha256") == policy.sha,
+                    "original qualification evidence belongs to another policy")
+            if event.get("kind") == "call_clock_settlement":
+                settlements.append((ref, event["payload"]))
+        require(len(settlements) == 1, "exact original call settlement required")
+        ref, settlement = settlements[0]
+        require(settlement.get("basis") == "CALL_BOUNDARY_OBSERVATION"
+                and settlement.get("armed") and settlement.get("started")
+                and settlement.get("terminal") == terminal
+                and settlement.get("call_window_ns") == result["call_window_ns"],
+                "original phase boundary evidence differs")
+        if op["mode"] == "normal":
+            saved = result.get("saved") or {}
+            require(terminal.get("exit_code") == 0 and not result.get("error")
+                    and settlement.get("returned") and saved.get("reopened_nonempty") is True
+                    and any(a["path"] == saved.get("result_path")
+                            and a["sha256"] == saved.get("result_sha256") for a in result["artifacts"]),
+                    "normal method qualification lacks completed reopened result")
+        else:
+            require(terminal.get("exit_code") == 124 and not settlement.get("returned")
+                    and (settlement.get("stop") or {}).get("reason") == "SOLVE_BUDGET"
+                    and (result.get("stop") or {}).get("reason") == "SOLVE_BUDGET",
+                    "stop method qualification lacks original controlled cutoff")
+        observations.append(ref)
+    review = {k: v for k, v in method.items() if k not in {"schema", "fixture_plan_sha256"}}
+    review.update(decision="ORIGINAL_CONTRACT_PHASE_VERIFIED",
+                  fixture_digests=[content_digest(r) for r in results],
+                  phase_observations=observations,
+                  qualification_basis="PREAPPROVED_METHOD_AND_ORIGINAL_FIXTURE_OBSERVATIONS",
+                  method_review=getattr(policy, "receipt")["phase_method_review"])
+    return validate_phase_review(policy, results, review)
+
+
+def _observe_busy_worker(expected):
+    from .a04_windows_peer import local_process_identity
+    return local_process_identity(expected["pid"])
+
+
+def wait_for_known_claim(policy, c):
+    """Wait for a proven live cooperating native claim, never release it.
+
+    Unknown/unobserved, expired or differently owned claims still require
+    original recovery evidence. The Coordinator remains the sole allocator.
+    No native clock time is charged to the waiting operation.
+    """
+    policy.recheck()
+    policy.check_submission_window()
+    active = [row for row in c.inspect() if not row["released"]]
+    if not active:
+        return None
+    require(len(active) == 1, "resource ownership is ambiguous; retain original claims")
+    row = active[0]
+    details = row.get("details") or {}
+    expected = details.get("worker") if isinstance(details, dict) else None
+    scope = row["request"].get("scope") or {}
+    require(row["kind"] in {"native_fixture", "native_solve"}
+            and row["state"] in {"reserved", "launching", "running", "stopping"}
+            and isinstance(scope, dict) and scope.get("resource_id") == c.resource_id
+            and type(scope.get("expires_ns")) is int and time.time_ns() < scope["expires_ns"],
+            "unreleased resource claim has no verified live local owner; recover original claim")
+    # A cooperating reservation may be observed before the Worker identity
+    # is published, or after its stopping transition. Wait only for a bounded
+    # observed transition/release. Never infer release or renew a claim.
+    if row["state"] in {"reserved", "launching"} or (row["state"] == "stopping" and expected is None):
+        for _ in range(10):
+            policy.recheck()
+            policy.check_submission_window()
+            time.sleep(.2)
+            latest = c.get(job_id=row["job_id"])
+            require(latest is not None, "original claim disappeared")
+            if latest["released"] or latest["state"] != row["state"] or latest.get("details") != row.get("details"):
+                return row["job_id"]
+        raise PermissionError("original native transition not confirmed; recover original claim")
+    require(isinstance(expected, dict) and set(expected) == {"pid", "birth_ns", "sid"}
+            and type(expected["pid"]) is int and expected["pid"] > 0
+            and type(expected["birth_ns"]) is int and expected["birth_ns"] > 0
+            and expected["sid"] == policy.sid,
+            "unreleased resource claim has no verified live local owner; recover original claim")
+    try:
+        actual = _observe_busy_worker(expected)
+    except Exception:
+        actual = None
+    if actual != expected:
+        # A normal exit may race the release transaction. Give the already
+        # observed claim a short settlement opportunity, never infer release.
+        for _ in range(10):
+            policy.recheck()
+            policy.check_submission_window()
+            if c.get(job_id=row["job_id"])["released"]:
+                return row["job_id"]
+            time.sleep(.2)
+        raise PermissionError("original native process not confirmed live or released; recover original claim")
+    time.sleep(.2)
+    return row["job_id"]
+
+
 def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_review=None,
             worker_factory=OwnedComsolWorker):
+    require(not getattr(policy, "observation_only", False), "observation-only policy cannot run native operations")
     p = policy.data
-    if fixture_only(p):
-        require(op in p["fixtures"] and op["mode"] in {"normal", "stop"},
-                "operation outside independently approved fixture scope")
     production = op["mode"] == "production"
+    if fixture_only(p) or not production:
+        require(op in p["fixtures"] and op["mode"] in {"normal", "stop"},
+                "operation outside approved fixture scope")
     require(production == (clock is not None and contract is not None and phase_review is not None),
             "wrong independent clock domain or missing production phase review")
     if production:
@@ -238,8 +372,6 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
     for key in ("result_path", "progress_path"):
         path = canonical(prep[key], False)
         require(path.is_relative_to(Path(p["output_root"])) and not path.exists(), "fresh scoped output required")
-    scope = scope_for(policy, op)
-    require(scope["expires_ns"] > time.time_ns(), "no current grant time")
     audit_path = policy.audit / ("run-" + content_digest(op["operation_id"]))
     require(not audit_path.exists(), "original operation evidence already exists; reconcile")
     refs = []
@@ -247,9 +379,6 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
         ref = audit.record(kind, data)
         refs.append(ref)
         return ref
-    request = dict(scope=scope, case_id=op["case_id"], output_root=p["output_root"],
-                   native_run_id=op["run_id"], clock_path=p["production_clock"] if production else str(audit_path),
-                   policy_sha256=policy.sha, preparation=prep, mode=op["mode"])
     current_observation = {}
     def admit(roots, rows):
         observation = history_check(roots, rows, op["operation_id"])
@@ -262,11 +391,37 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
                 if q.get("case_id") == op["case_id"] or q.get("task_case_id") == op["case_id"]:
                     require(j["kind"] == "native_solve" and q.get("clock_path") == p["production_clock"],
                             "incompatible prior case/clock binding")
-    row = c.reserve(op["operation_id"], request, p["executor_id"],
-                    "native_solve" if production else "native_fixture", check_history=admit)
+    waited = set()
+    while True:
+        # Re-observe budget and create the operation cap only at each actual
+        # reservation attempt; queue wait does not renew a task deadline.
+        if production:
+            state = clock.status()
+            require(state["can_reserve"] and state["remaining_settled_ns"] > 0,
+                    "original native clock not admissible")
+            remaining = state["remaining_settled_ns"]
+        scope = scope_for(policy, op)
+        require(scope["expires_ns"] > time.time_ns(), "no current grant time")
+        request = dict(scope=scope, case_id=op["case_id"], output_root=p["output_root"],
+                       native_run_id=op["run_id"], clock_path=p["production_clock"] if production else str(audit_path),
+                       policy_sha256=policy.sha, preparation=prep, mode=op["mode"])
+        if production and phase_review.get("qualification_basis"):
+            request["phase_review_sha256"] = content_digest(phase_review)
+        try:
+            row = c.reserve(op["operation_id"], request, p["executor_id"],
+                            "native_solve" if production else "native_fixture", check_history=admit)
+            break
+        except ResourceBusy:
+            claim_id = wait_for_known_claim(policy, c)
+            if claim_id is not None:
+                waited.add(claim_id)
     require(not row["existing"], "original operation already reserved; no duplicate")
     audit = RunAudit(policy.audit, op["operation_id"], policy.identity, policy.sha)
     record("reservation", row)
+    if production and phase_review.get("qualification_basis"):
+        record("phase_qualification", phase_review)
+    if waited:
+        record("resource_wait", {"original_claim_ids": sorted(waited)})
     if current_observation:
         record("current_resource_admission", current_observation)
     worker = worker_factory(python=policy.python, scope=scope, row=row, run_id=op["run_id"],
@@ -532,6 +687,8 @@ def run(policy):
     results = fixtures["fixtures"]
     review = production_phase_review(policy, results)
     if review is None:
+        review = qualify_preapproved_phase(policy, c, results)
+    if review is None:
         return {"status": "PHASE_CONTRACT_UNVERIFIED", "fixtures": results, "production": "NOT_RUN",
                 "next_action": "Review retained actual vendor phase/stop observations against original contract; no inferred VERIFIED."}
     clock, contract = open_clock(policy, c)
@@ -567,7 +724,10 @@ def run_queue(path):
     policies=[]
     for ref in queue["policies"]:
         read_ref(ref,sid)
-        p=LocalPolicy(ref["path"])
+        # Validate the entire immutable queue structurally, without letting
+        # a later task's expired grant or deployment pin prevent an earlier
+        # eligible task from starting. Writable checks occur at dispatch.
+        p=LocalPolicy(ref["path"], observation_only=True)
         require(p.sha==ref["sha256"] and "research" in p.data,
                 "exact original research policy required")
         policies.append(p)
@@ -594,13 +754,25 @@ def run_queue(path):
                 output=op["preparation"][key]
                 require(output not in paths,"duplicate output across physical cases")
                 paths.add(output)
+    # Legacy queue policies shared one management window. Independently
+    # authorized task lifetimes need not end at the same instant; each task
+    # is checked under its own protected lifetime immediately before dispatch.
+    lifetime_queue = all(task_lifetime(p.data, getattr(p, "receipt", {})) for p in policies)
     reports=[]
     for p in policies:
         require(protected(queue_path,sid).read_bytes()==raw,"approved queue changed")
-        require(len({p.effective_submission_window_ns() for p in policies})==1,
-                "queue effective management windows differ")
-        p.recheck()
-        result=run(p)
+        if not lifetime_queue:
+            require(len({p.effective_submission_window_ns() for p in policies})==1,
+                    "queue effective management windows differ")
+        try:
+            active = LocalPolicy(p.path)
+            require(active.sha == p.sha, "approved queue policy changed")
+            active.recheck()
+        except (PermissionError, DeploymentMismatch) as exc:
+            return {"status":"QUEUE_HOLD","cases":reports,
+                    "next_case":p.data["clock_contract"]["case_id"],
+                    "reason":str(exc),"blocked_before_dispatch":True}
+        result=run(active)
         reports.append({"case_id":p.data["clock_contract"]["case_id"],"result":result})
         if not isinstance(result.get("production"),dict) or result["production"].get("handoff") is not True:
             return {"status":"QUEUE_HOLD","cases":reports,"next_case":None,
@@ -789,9 +961,10 @@ def main():
                     result["policy"]={"status":"NOT_INSPECTED_REQUIRES_ADMIN",
                                       "native_execution_authorized":False}
                 else:
-                    policy=LocalPolicy(args.policy)
+                    policy=LocalPolicy(args.policy, observation_only=True)
                     result["policy"]={"path":str(policy.path),"sha256":policy.sha,
                                       "resource_id":policy.data["resource_id"],
+                                      "deployment":policy.deployment,
                                       "native_execution_authorized":False}
         elif args.command == "recover-native":
             if not (args.request and args.recovery_trust and args.recovery_trust_sha256 and args.approve):
@@ -849,7 +1022,8 @@ def main():
                 c, check = open_domain(policy, read_only=True)
                 result = dict(status="DOMAIN_CHECKED", roots=[str(x) for x in c.roots()],
                               active=[x for x in c.inspect() if not x["released"]],
-                              native_execution_authorized=False, operation_admission="NOT_EVALUATED")
+                              native_execution_authorized=False, operation_admission="NOT_EVALUATED",
+                              deployment=policy.deployment)
                 if args.operation_id:
                     from .pc10_research import operation_ids
                     ids = ({op["operation_id"] for op in policy.data["fixtures"]}

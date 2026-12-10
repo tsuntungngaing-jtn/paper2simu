@@ -65,6 +65,27 @@ class RegisteredWindow(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, "TOTAL_SUBMISSION_LIMIT_REACHED"):
             self.policy.check_submission([{"job_id":"original-job","kind":"native_solve"}])
 
+    def test_explicit_task_lifetime_no_second_window_or_renewal(self):
+        from server.review_authority import content_digest
+        self.policy.data.update(submission_window_expires_ns=None,
+                                authorization_expires_ns=None, host="host", roots=["root"])
+        scope=dict(schema="current-resource-admission/task/1", resource_id="original",
+                   host="host", roots=["root"], authorization_expires_ns=None)
+        self.policy.receipt=dict(current_admission=scope, enrollment_binding={
+            "case_id":"P044","clock_contract_sha256":content_digest(self.policy.data["clock_contract"])})
+        self.assertIsNone(self.policy.effective_submission_window_ns())
+        self.assertEqual(self.policy.check_submission([]),0)
+        with self.assertRaisesRegex(PermissionError,"TOTAL_SUBMISSION_LIMIT_REACHED"):
+            self.policy.check_submission([{"job_id":"original-job","kind":"native_solve"}])
+        with self.assertRaisesRegex(PermissionError,"no separate window"):
+            native.attach_window(self.policy,self.observation)
+        scope["authorization_expires_ns"]=1
+        with self.assertRaisesRegex(PermissionError,"task lifetime disposition conflicts"):
+            self.policy.check_submission([])
+        self.policy.data["authorization_expires_ns"]=1
+        with self.assertRaisesRegex(PermissionError,"SUBMISSION_WINDOW_EXPIRED"):
+            self.policy.check_submission([])
+
     def test_chain_and_tampering(self):
         first = time.time_ns() + 10**12
         native.attach_window(self.policy, self.receipt(self.original["submission_window_expires_ns"], first))

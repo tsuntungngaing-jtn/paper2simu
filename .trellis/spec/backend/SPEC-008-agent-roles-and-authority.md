@@ -27,3 +27,7 @@ Offline role files establish intended responsibilities only.
 ## Related incidents, stations and routes
 
 Incident: INC-20261202-001. Stations: ST-001, ST-008, ST-012, ST-017, ST-018. Routes: RT-001, RT-002, RT-003, RT-004, RT-005, RT-006. Routes identify possible interfaces, subject to the frozen contract.
+
+## User-confirmed EDR-008 requirement change
+
+[REQ-M0708-Q1–Q8](../../../docs/edr-008-authorization-contract.md) supersede historical design assumptions about repeat operation approvals and version-specific authority. Preserve real external vetoes, operation lineage and trusted execution identity. This is the target contract, not evidence that legacy entry points already implement it. No new runtime gate is introduced by this specification.

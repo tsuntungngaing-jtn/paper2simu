@@ -55,6 +55,7 @@ def progress(policy):
             "case_id":case,"resource_id":p["resource_id"],"planned_operations":len(ops),
             "denominator":"exact production operations in original policy, excluding fixtures",
             "software_ci":"NOT_OBSERVED_BY_NATIVE_HOST",
+            "deployment":getattr(policy,"deployment",{"status":"UNVERIFIED"}),
             "evidence_status":"UNVERIFIED","native_execution_authorized":False,
             "submission_window_expires_ns":None,
             "submission_window_state":"UNVERIFIED",
@@ -64,7 +65,8 @@ def progress(policy):
     try:
         expiry=policy.effective_submission_window_ns()
         report.update(submission_window_expires_ns=expiry,
-                      submission_window_state="OPEN" if time.time_ns()<expiry else "EXPIRED")
+                      submission_window_state=("NO_SEPARATE_EXPIRY" if expiry is None
+                                               else "OPEN" if time.time_ns()<expiry else "EXPIRED"))
         cpath,domain=_pinned(policy,"coordination_db","domain.json")
         c=Coordinator(cpath,p["resource_id"],read_only=True)
         require(set(c.roots())==set(policy.roots) and domain.get("roots")==sorted(str(x) for x in c.roots()),

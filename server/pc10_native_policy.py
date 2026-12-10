@@ -160,6 +160,51 @@ def protected(path, sid):
     return p
 
 
+def task_lifetime(p, receipt):
+    """Interpret an explicitly issued lifetime in the existing protected receipt.
+
+    No missing, old or expired window becomes a standing grant by inference.
+    This helper consumes authenticated receipt data; it does not issue authority.
+    """
+    scope = receipt.get("current_admission") if isinstance(receipt, dict) else None
+    explicit = isinstance(scope, dict) and "authorization_expires_ns" in scope
+    if not explicit:
+        require(p.get("submission_window_expires_ns") is not None,
+                "separate window absent without actual task lifetime disposition")
+        return False
+    contract = p.get("clock_contract")
+    binding = receipt.get("enrollment_binding")
+    expiry = scope["authorization_expires_ns"]
+    require(not fixture_only(p) and scope.get("schema") == "current-resource-admission/task/1"
+            and isinstance(contract, dict) and isinstance(binding, dict)
+            and contract.get("case_id") and binding.get("case_id") == contract["case_id"]
+            and binding.get("clock_contract_sha256") == content_digest(contract)
+            and scope.get("resource_id") == p.get("resource_id")
+            and isinstance(scope.get("host"), str) and isinstance(p.get("host"), str)
+            and scope["host"].casefold() == p["host"].casefold()
+            and isinstance(scope.get("roots"), list) and isinstance(p.get("roots"), list)
+            and set(scope["roots"]) == set(p["roots"])
+            and "authorization_expires_ns" in p
+            and (expiry is None or type(expiry) is int and expiry > 0)
+            and type(expiry) is type(p["authorization_expires_ns"])
+            and expiry == p["authorization_expires_ns"]
+            and "submission_window_expires_ns" in p
+            and p["submission_window_expires_ns"] is None
+            and p.get("window_authorization") is None,
+            "actual task lifetime disposition conflicts with original scope or expiry")
+    return True
+
+
+def valid_fixture_plan(fixtures, *, require_both):
+    """Validate plan shape, not authority. The protected grant still binds its exact contents."""
+    if not isinstance(fixtures, list) or not fixtures:
+        return False
+    if not all(isinstance(f, dict) and f.get("mode") in ("normal", "stop")
+               for f in fixtures):
+        return False
+    return not require_both or {f["mode"] for f in fixtures} == {"normal", "stop"}
+
+
 def validate_policy(p):
     require(isinstance(p, dict), "exact local task policy required")
     standalone = fixture_only(p)
@@ -180,7 +225,8 @@ def validate_policy(p):
     require(type(p["legacy_migration"]) is bool
             and (not p["legacy_migration"] or p["reconciliation_trust"] is not None),
             "legacy migration requires existing trust")
-    require(type(p["submission_window_expires_ns"]) is int and p["submission_window_expires_ns"] > 0
+    require((type(p["submission_window_expires_ns"]) is int and p["submission_window_expires_ns"] > 0
+             or not standalone and p["submission_window_expires_ns"] is None)
             and (p["authorization_expires_ns"] is None or
                  type(p["authorization_expires_ns"]) is int and p["authorization_expires_ns"] > 0),
             "actual operational expiry required; no invented appointment")
@@ -198,8 +244,8 @@ def validate_policy(p):
         require(isinstance(cc, dict) and set(cc) == {"case_id", "budget_seconds", "contract_sha256", "history"}
                 and cc["budget_seconds"] == 14400 and digest(cc["contract_sha256"])
                 and isinstance(cc["history"], list), "original P044 cumulative native-time contract required")
-    require(isinstance(p["fixtures"], list) and len(p["fixtures"]) == 2
-            and {f.get("mode") for f in p["fixtures"]} == {"normal", "stop"}, "exact normal and stop fixtures required")
+    require(valid_fixture_plan(p["fixtures"], require_both=not standalone),
+            "nonempty normal/stop fixture plan required; production phase evidence needs both modes")
     ops = p["fixtures"] if standalone else [*p["fixtures"], p["production"]]
     require(len({o["operation_id"] for o in ops}) == len(ops) and len({o["run_id"] for o in ops}) == len(ops),
             "distinct immutable operation/run IDs required")
@@ -255,6 +301,51 @@ def read_ref(ref, sid):
     return json.loads(raw)
 
 
+def approved_phase_method(p, receipt, sid):
+    """Optional, explicitly pre-reviewed method; never infer from fixture success.
+
+    The existing protected administrator receipt selects the independent method
+    evidence. Its frozen scientific/technical interpretation must cover the
+    exact original contract and execution method. This is not a new resource
+    grant or an automatic claim of numerical equivalence.
+    """
+    ref = receipt.get("phase_method_review")
+    if ref is None:
+        return None
+    require(not fixture_only(p), "fixture grant cannot qualify production")
+    review = read_ref(ref, sid)
+    fields = {"schema", "method", "decision", "contract_sha256", "production_mph_sha256",
+              "source_sha256", "worker_python_sha256", "fixture_plan_sha256", "vendor_build",
+              "production_solver_tag", "reviewer", "phase_observations"}
+    if "research" in p:
+        fields.add("research_sha256")
+    require(isinstance(review, dict) and set(review) == fields
+            and review["schema"] == "pc10-approved-phase-method/1"
+            and review["method"] == "COMSOL_RUNALL_CALL"
+            and review["decision"] == "ORIGINAL_CONTRACT_METHOD_APPROVED_FOR_QUALIFICATION"
+            and review["contract_sha256"] == p["clock_contract"]["contract_sha256"]
+            and review["production_mph_sha256"] == p["production"]["preparation"]["mph_sha256"]
+            and review["source_sha256"] == p["source_sha256"]
+            and review["worker_python_sha256"] == p["worker_python_sha256"]
+            and review["fixture_plan_sha256"] == content_digest(p["fixtures"])
+            and ("research" not in p or review["research_sha256"] == content_digest(p["research"]))
+            and all(isinstance(review[k], str) and review[k].strip()
+                    for k in ("vendor_build", "production_solver_tag", "reviewer"))
+            and isinstance(review["phase_observations"], list) and review["phase_observations"],
+            "actual independently reviewed phase method does not cover original task")
+    for item in review["phase_observations"]:
+        require(isinstance(item, dict) and set(item) == {"path", "sha256"}
+                and digest(item["sha256"]), "actual method evidence reference required")
+        path = protected(item["path"], sid)
+        require(path.stat().st_size > 0 and sha_file(path) == item["sha256"],
+                "original approved method evidence changed")
+    return review
+
+
+class DeploymentMismatch(RuntimeError):
+    """The approved execution path cannot run with the observed deployment."""
+
+
 class LocalPolicy:
     def __init__(self, path, *, observation_only=False):
         self.identity = windows_admin()
@@ -277,10 +368,28 @@ class LocalPolicy:
             require(not any(path.is_relative_to(root) for root in self.roots),
                     "private host state must be outside all writable output roots")
             protected(path if path.is_dir() else path.parent, self.sid)
-        self.python = canonical(p["worker_python"])
-        require(Path(sys.executable).resolve(strict=True) == self.python
-                and sha_file(self.python) == p["worker_python_sha256"] and source_digest() == p["source_sha256"],
-                "worker interpreter or loaded source fingerprint differs")
+        # The immutable policy retains historical deployment pins. Read-only
+        # history inspection does not depend on being able to launch that
+        # interpreter or on the currently installed source matching those pins.
+        self.observation_only = observation_only
+        self.python = Path(sys.executable).resolve(strict=True)
+        self.deployment = {"status": "UNVERIFIED",
+                           "expected_python": p["worker_python"],
+                           "expected_python_sha256": p["worker_python_sha256"],
+                           "expected_source_sha256": p["source_sha256"],
+                           "actual_python": str(self.python)}
+        try:
+            self.deployment.update(actual_python_sha256=sha_file(self.python),
+                                   actual_source_sha256=source_digest())
+            expected = canonical(p["worker_python"])
+            matches = (expected == self.python
+                       and self.deployment["actual_python_sha256"] == p["worker_python_sha256"]
+                       and self.deployment["actual_source_sha256"] == p["source_sha256"])
+            self.deployment["status"] = "MATCH" if matches else "TECHNICAL_DEPLOYMENT_MISMATCH"
+        except (OSError, ValueError, PermissionError) as exc:
+            self.deployment.update(status="TECHNICAL_DEPLOYMENT_UNAVAILABLE", detail=str(exc))
+        if not observation_only:
+            self.check_deployment()
         # This is a real administrator resource disposition, not a proof
         # derived from an empty queue. It binds retained actual evidence.
         receipt = read_ref(p["resource_receipt"], self.sid)
@@ -295,6 +404,9 @@ class LocalPolicy:
             from .pc10_enrollment import verify_fixture_binding
             verify_fixture_binding(p, receipt, self.sid)
         self.receipt = receipt
+        task_lifetime(p, receipt)
+        if not observation_only:
+            approved_phase_method(p, receipt, self.sid)
         if p.get("window_authorization") is not None:
             from .pc10_enrollment import read_window
             read_window(p,p["window_authorization"],self.sid)
@@ -323,8 +435,17 @@ class LocalPolicy:
             require(sha_file(protected(window_ref["path"],self.sid))==window_ref["sha256"],
                     "actual window authorization changed")
 
+    def check_deployment(self):
+        if getattr(self, "deployment", {}).get("status", "MATCH") != "MATCH":
+            raise DeploymentMismatch("worker interpreter or loaded source fingerprint differs; "
+                                     "technical deployment mismatch, not a new resource authorization")
+
     def recheck(self):
         self.check_integrity()
+        # An observation handle may inspect current admission, but cannot
+        # launch or reserve through open_domain/run even when pins match.
+        # check_submission remains usable for read-only diagnostics.
+        self.check_deployment()
         p = self.data
         require(os.getenv("PAPER2SIMU_REQUIRE_A04_GATE") != "1", "strict runtime cannot use baseline")
         require(p["authorization_expires_ns"] is None or time.time_ns() < p["authorization_expires_ns"],
@@ -351,6 +472,8 @@ class LocalPolicy:
         """
         from .pc10_enrollment import read_window
         p = self.data
+        if task_lifetime(p, getattr(self, "receipt", {})):
+            return p["authorization_expires_ns"]
         expiry = p["submission_window_expires_ns"]
         if fixture_only(p):
             return expiry
@@ -369,10 +492,14 @@ class LocalPolicy:
                                   previous=expiry, require_current=False)
             expiry = receipt["expires_ns"]
 
+    def check_submission_window(self):
+        expiry = self.effective_submission_window_ns()
+        require(expiry is None or time.time_ns() < expiry, "SUBMISSION_WINDOW_EXPIRED")
+
     def check_submission(self, rows):
         self.recheck()
         p = self.data
-        require(time.time_ns() < self.effective_submission_window_ns(), "SUBMISSION_WINDOW_EXPIRED")
+        self.check_submission_window()
         count = p["historical_submission_count"] + sum(
             r["job_id"] not in p["counted_job_ids"] and r["kind"] in
             {"shared_job", "isolated", "native_solve", "native_fixture"} for r in rows)
@@ -421,6 +548,8 @@ def attach_window(policy, receipt_path):
     require(me["sid"] == policy.sid == policy.data["administrator_sid"],
             "original approving administrator required")
     require(not fixture_only(policy.data), "independent fixture grant cannot be renewed here")
+    require(not task_lifetime(policy.data, getattr(policy, "receipt", {})),
+            "task lifetime has no separate window to renew")
     policy.recheck()
     previous = policy.effective_submission_window_ns()
     path = protected(receipt_path, policy.sid)
@@ -473,7 +602,7 @@ def register_policy(request, target):
     try:
         durable(stage,p)
         accepted=LocalPolicy(stage)
-        require(time.time_ns()<p["submission_window_expires_ns"],"SUBMISSION_WINDOW_EXPIRED")
+        accepted.check_submission_window()
         # No replace: create exact new target only. Windows hardlink uses the
         # same private protected volume; remove staging before readback.
         os.link(stage,target)

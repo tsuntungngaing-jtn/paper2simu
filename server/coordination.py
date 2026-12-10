@@ -19,6 +19,10 @@ class CoordinationError(ValueError):
     """The operation was denied or the coordination ledger is unavailable."""
 
 
+class ResourceBusy(CoordinationError):
+    """An original unreleased claim prevents a new reservation in this domain."""
+
+
 _SCHEMA = {
     "metadata": """CREATE TABLE metadata (
         slot INTEGER PRIMARY KEY CHECK (slot = 1),
@@ -239,7 +243,7 @@ class Coordinator:
             if now < clock:
                 raise CoordinationError("coordination ledger clock moved backwards")
             if db.execute("SELECT 1 FROM jobs WHERE released = 0").fetchone():
-                raise CoordinationError("resource is already claimed")
+                raise ResourceBusy("resource is already claimed")
             if check_history is not None:
                 check_history(self._roots(db), self._jobs(db))
             job_id = str(uuid.uuid4())

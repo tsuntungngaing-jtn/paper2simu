@@ -2,6 +2,7 @@
 import copy
 import os
 import json
+import time
 from pathlib import Path
 import unittest
 from unittest.mock import Mock
@@ -100,6 +101,27 @@ class PolicyTests(unittest.TestCase):
         p["fixtures"][0]["preparation"]["mph_sha256"] = p["production"]["preparation"]["mph_sha256"]
         with self.assertRaises(PermissionError):
             validate_policy(p)
+
+    def test_variable_fixture_plan_preserves_scope_and_identity(self):
+        p = self.policy()
+        extra = copy.deepcopy(p["fixtures"][0])
+        extra.update(operation_id="repeat-normal", run_id="repeat-run", case_id="fixture:repeat")
+        extra["preparation"].update(result_path="repeat-result", progress_path="repeat-progress")
+        p["fixtures"].append(extra)
+        self.assertEqual(len(validate_policy(p)["fixtures"]), 3)
+        for mode in ("production", "unknown"):
+            bad = copy.deepcopy(p)
+            bad["fixtures"][-1]["mode"] = mode
+            with self.assertRaises(PermissionError):
+                validate_policy(bad)
+        bad = copy.deepcopy(p)
+        bad["fixtures"][-1]["operation_id"] = bad["fixtures"][0]["operation_id"]
+        with self.assertRaises(PermissionError):
+            validate_policy(bad)
+        bad = copy.deepcopy(p)
+        bad["fixtures"] = [bad["fixtures"][0]]
+        with self.assertRaises(PermissionError):
+            validate_policy(bad)
 
     def test_exact_separate_operation_ids(self):
         p = self.policy()
@@ -293,6 +315,33 @@ class EntryIntegration(unittest.TestCase):
             self.assertEqual(self.entry.run_fixtures(self.policy), result)
             self.assertEqual(len(ControlledWorker.created), 2)
 
+    def test_two_normal_and_one_stop_use_original_executor(self):
+        p = self.policy.data
+        extra = copy.deepcopy(p["fixtures"][0])
+        extra.update(operation_id="repeat-normal", run_id="repeat-run", case_id="fixture:repeat")
+        extra["preparation"].update(result_path=str(self.output / "repeat.mph"),
+                                    progress_path=str(self.output / "repeat.log"))
+        p["fixtures"].append(extra)
+        validate_policy(p)
+        result = self.entry.run_fixtures(self.policy)
+        self.assertEqual(result["status"], "FIXTURE_OBSERVATIONS_COMPLETE")
+        self.assertEqual([row["mode"] for row in result["fixtures"]], ["normal", "normal", "stop"])
+        self.assertEqual(len(ControlledWorker.created), 3)
+        self.assertEqual(result["production"], "NOT_RUN")
+        self.assertFalse(Path(p["production_clock"]).exists())
+        self.assertEqual(self.entry.run_fixtures(self.policy), result)
+        self.assertEqual(len(ControlledWorker.created), 3)
+
+    def test_unlisted_fixture_rejected_before_reservation(self):
+        p = self.policy.data
+        op = copy.deepcopy(p["fixtures"][0])
+        op["operation_id"] = "outside-original-plan"
+        c, check = self.entry.open_domain(self.policy)
+        with self.assertRaisesRegex(PermissionError, "outside approved fixture scope"):
+            self.real_runner(self.policy, c, check, op, worker_factory=ControlledWorker)
+        self.assertEqual(c.inspect(), [])
+        self.assertEqual(ControlledWorker.created, [])
+
     def independent_fixture_policy(self):
         from server.pc10_native_policy import FIXTURE_SCHEMA, PRODUCTION_FIELDS
         p = self.policy.data
@@ -371,6 +420,19 @@ class EntryIntegration(unittest.TestCase):
             loaded = native.LocalPolicy(target)
             self.assertEqual(loaded.data, p)
             loaded.recheck()
+            # A software update must not erase visibility of the original
+            # authorization/evidence. It also must not launch unverified code.
+            with patch.object(native,"source_digest",return_value="c"*64):
+                with self.assertRaisesRegex(native.DeploymentMismatch,"technical deployment mismatch"):
+                    native.LocalPolicy(target)
+                observed = native.LocalPolicy(target, observation_only=True)
+                self.assertEqual(observed.sha, loaded.sha)
+                self.assertEqual(observed.data, p)
+                self.assertEqual(observed.deployment["status"],"TECHNICAL_DEPLOYMENT_MISMATCH")
+                with self.assertRaisesRegex(native.DeploymentMismatch,"technical deployment mismatch"):
+                    observed.check_submission([])
+                with self.assertRaisesRegex(PermissionError,"observation-only"):
+                    self.entry.open_domain(observed)
             with patch.object(native.time, "time_ns", return_value=p["authorization_expires_ns"] + 1):
                 retained = native.LocalPolicy(target, observation_only=True)
                 self.assertEqual(retained.sha, loaded.sha)
@@ -412,6 +474,41 @@ class EntryIntegration(unittest.TestCase):
             "phase_observations": [{"path": str(evidence), "sha256": sha_file(evidence)}],
         }))
         self.policy.data["phase_review"] = {"path": str(review), "sha256": sha_file(review)}
+
+    def test_preapproved_phase_method_qualifies_without_manual_attachment(self):
+        from server.review_authority import content_digest
+        from server.pc10_native_policy import sha_file
+        p=self.policy
+        evidence=self.root/"independent-method-evidence.txt"
+        evidence.write_text("controlled method interpretation; not vendor evidence")
+        review=self.root/"approved-method.json"
+        approved=dict(schema="pc10-approved-phase-method/1",method="COMSOL_RUNALL_CALL",
+            decision="ORIGINAL_CONTRACT_METHOD_APPROVED_FOR_QUALIFICATION",
+            contract_sha256=p.data["clock_contract"]["contract_sha256"],
+            production_mph_sha256=p.data["production"]["preparation"]["mph_sha256"],
+            source_sha256=p.data["source_sha256"],worker_python_sha256=p.data["worker_python_sha256"],
+            fixture_plan_sha256=content_digest(p.data["fixtures"]),
+            vendor_build="test-build",production_solver_tag="sol1",reviewer="controlled independent method evidence",
+            phase_observations=[dict(path=str(evidence),sha256=sha_file(evidence))])
+        review.write_text(json.dumps(approved))
+        p.receipt={"phase_method_review":dict(path=str(review),sha256=sha_file(review))}
+        result=self.entry.run(p)
+        self.assertEqual(result["production"]["status"],"OBSERVATION_COMPLETE")
+        self.assertTrue(result["production"]["resource_released"])
+        self.assertEqual(result["production"]["case_clock"]["budget_ns"],14400*10**9)
+        self.assertGreater(result["production"]["case_clock"]["verified_elapsed_ns"],0)
+        self.assertIsNone(p.data["phase_review"])
+        self.assertFalse((p.audit/"attached-phase-review.json").exists())
+        self.assertEqual(len(ControlledWorker.created),3)
+        from unittest.mock import patch
+        from server import pc10_research
+        with patch.object(pc10_research,"protected",side_effect=lambda path,sid:Path(path)):
+            self.assertEqual(self.entry.run(p),result)
+        self.assertEqual(len(ControlledWorker.created),3)
+        evidence.write_text("changed")
+        with self.assertRaisesRegex(PermissionError,"approved method evidence changed"):
+            self.entry.run(p)
+        self.assertEqual(len(ControlledWorker.created),3)
 
     def test_worker_disappears_after_start_retains_original_claim_and_clock(self):
         from unittest.mock import patch
@@ -686,14 +783,14 @@ class EntryIntegration(unittest.TestCase):
         queue.write_text(json.dumps({"schema":"pc10-research-queue/1",
             "policies":[{"path":str(x.path),"sha256":x.sha} for x in policies]}))
         with patch.object(self.entry,"windows_admin",return_value={"sid":p.sid}), \
-             patch.object(self.entry,"LocalPolicy",side_effect=lambda path:next(x for x in policies if x.path==Path(path))), \
+             patch.object(self.entry,"LocalPolicy",side_effect=lambda path, **kwargs:next(x for x in policies if x.path==Path(path))), \
              patch.object(self.entry,"run",side_effect=[{"production":{"handoff":True}},{"production":{"handoff":True}}]) as run:
             result=self.entry.run_queue(queue)
             self.assertEqual(result["status"],"QUEUE_COMPLETE")
             self.assertEqual([x["case_id"] for x in result["cases"]],["P044","P045"])
             self.assertEqual(run.call_count,2)
         with patch.object(self.entry,"windows_admin",return_value={"sid":p.sid}), \
-             patch.object(self.entry,"LocalPolicy",side_effect=lambda path:next(x for x in policies if x.path==Path(path))), \
+             patch.object(self.entry,"LocalPolicy",side_effect=lambda path, **kwargs:next(x for x in policies if x.path==Path(path))), \
              patch.object(self.entry,"run",return_value={"production":{"handoff":False}}) as run:
             self.assertEqual(self.entry.run_queue(queue)["status"],"QUEUE_HOLD")
             self.assertEqual(run.call_count,1)
@@ -701,7 +798,7 @@ class EntryIntegration(unittest.TestCase):
             policies[0].effective_submission_window_ns = lambda: q["submission_window_expires_ns"] + 2
             return {"production": {"handoff": True}}
         with patch.object(self.entry, "windows_admin", return_value={"sid": p.sid}), \
-             patch.object(self.entry, "LocalPolicy", side_effect=lambda path: next(x for x in policies if x.path == Path(path))), \
+             patch.object(self.entry, "LocalPolicy", side_effect=lambda path, **kwargs: next(x for x in policies if x.path == Path(path))), \
              patch.object(self.entry, "run", side_effect=renew_first_only) as dispatch:
             with self.assertRaisesRegex(PermissionError, "queue effective management windows differ"):
                 self.entry.run_queue(queue)
@@ -711,12 +808,123 @@ class EntryIntegration(unittest.TestCase):
         # has a different attached management authorization.
         policies[1].effective_submission_window_ns = lambda: q["submission_window_expires_ns"] + 1
         with patch.object(self.entry,"windows_admin",return_value={"sid":p.sid}), \
-             patch.object(self.entry,"LocalPolicy",side_effect=lambda path:next(x for x in policies if x.path==Path(path))), \
+             patch.object(self.entry,"LocalPolicy",side_effect=lambda path, **kwargs:next(x for x in policies if x.path==Path(path))), \
              patch.object(self.entry,"run") as run:
             with self.assertRaisesRegex(PermissionError,"queue effective management windows differ"):
                 self.entry.run_queue(queue)
             run.assert_not_called()
 
+
+    def test_busy_owned_claim_releases_then_original_fixture_runs(self):
+        from unittest.mock import patch
+        p=self.policy
+        c, check=self.entry.open_domain(p)
+        expected={"pid":4321,"birth_ns":123,"sid":p.sid}
+        old=c.reserve("other-op",{"scope":{"resource_id":c.resource_id,
+                        "expires_ns":time.time_ns()+10**12}},"other-owner","native_fixture")
+        c.transition(old["job_id"],old["owner"],"launching")
+        c.transition(old["job_id"],old["owner"],"running",details={"worker":expected})
+        def settle(_delay):
+            c.release(old["job_id"],old["owner"],{"native_stopped":True,"evidence":{"controlled":True}})
+        with patch.object(self.entry,"_observe_busy_worker",return_value=expected) as observe, \
+             patch.object(self.entry.time,"sleep",side_effect=settle):
+            result=self.real_runner(p,c,check,p.data["fixtures"][0],worker_factory=ControlledWorker)
+        self.assertEqual(result["status"],"OBSERVATION_COMPLETE")
+        self.assertEqual(observe.call_count,1)
+        self.assertTrue(c.get(job_id=old["job_id"])["released"])
+        self.assertEqual(len(ControlledWorker.created),1)
+        self.assertFalse(Path(p.data["production_clock"]).exists())
+
+    def test_waits_for_original_reserved_launching_and_stopping_transition(self):
+        from unittest.mock import patch
+        p=self.policy
+        c,_=self.entry.open_domain(p)
+        row=c.reserve("transition-op",{"scope":{"resource_id":c.resource_id,
+                         "expires_ns":time.time_ns()+10**12}},"owner","native_fixture")
+        expected={"pid":4321,"birth_ns":123,"sid":p.sid}
+        def launch(_):
+            c.transition(row["job_id"],"owner","launching")
+        with patch.object(self.entry.time,"sleep",side_effect=launch):
+            self.assertEqual(self.entry.wait_for_known_claim(p,c),row["job_id"])
+        def running(_):
+            c.transition(row["job_id"],"owner","running",details={"worker":expected})
+        with patch.object(self.entry.time,"sleep",side_effect=running):
+            self.assertEqual(self.entry.wait_for_known_claim(p,c),row["job_id"])
+        c.transition(row["job_id"],"owner","stopping")
+        with patch.object(self.entry.time,"sleep",return_value=None):
+            with self.assertRaisesRegex(PermissionError,"transition not confirmed"):
+                self.entry.wait_for_known_claim(p,c)
+        self.assertFalse(c.get(job_id=row["job_id"])["released"])
+        def release(_):
+            c.release(row["job_id"],"owner",{"native_stopped":True,"evidence":{"controlled":True}})
+        with patch.object(self.entry.time,"sleep",side_effect=release):
+            self.assertEqual(self.entry.wait_for_known_claim(p,c),row["job_id"])
+        self.assertTrue(c.get(job_id=row["job_id"])["released"])
+
+    def test_unknown_busy_claim_does_not_start_or_release(self):
+        p=self.policy
+        c, check=self.entry.open_domain(p)
+        old=c.reserve("unknown",{},"other-owner","native_fixture")
+        with self.assertRaisesRegex(PermissionError,"no verified live local owner"):
+            self.real_runner(p,c,check,p.data["fixtures"][0],worker_factory=ControlledWorker)
+        self.assertFalse(c.get(job_id=old["job_id"])["released"])
+        self.assertEqual(len(c.inspect()),1)
+        self.assertEqual(ControlledWorker.created,[])
+
+    def test_queue_distinct_explicit_task_lifetimes(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from server.pc10_native_policy import sha_file
+        from server.review_authority import content_digest
+        p=self.configure_research()
+        policies=[]
+        for i in range(2):
+            data=copy.deepcopy(p.data)
+            case="case"+str(i)
+            data["clock_contract"]["case_id"]=case
+            data["production"]["case_id"]=case
+            data["production_clock"]=str(self.root/("clock"+str(i)))
+            data["audit_dir"]=str(self.root/("audit"+str(i)))
+            data["submission_window_expires_ns"]=None
+            data["authorization_expires_ns"]=time.time_ns()+(i+1)*10**12
+            for op in [*data["fixtures"],data["production"]]:
+                op["operation_id"]+=":"+case
+                op["run_id"]+=":"+case
+                for key in ("result_path","progress_path"):
+                    path=Path(op["preparation"][key])
+                    op["preparation"][key]=str(path.with_name(case+"-"+path.name))
+            receipt=dict(current_admission=dict(schema="current-resource-admission/task/1",
+                resource_id=data["resource_id"],host=data["host"],roots=data["roots"],
+                authorization_expires_ns=data["authorization_expires_ns"]),
+                enrollment_binding=dict(case_id=case,clock_contract_sha256=content_digest(data["clock_contract"])))
+            path=self.root/(case+".json")
+            path.write_text(json.dumps(data))
+            policies.append(SimpleNamespace(path=path,data=data,receipt=receipt,sha=sha_file(path),
+                recheck=lambda:None,effective_submission_window_ns=lambda data=data:data["authorization_expires_ns"]))
+        queue=self.root/"lifetime-queue.json"
+        queue.write_text(json.dumps(dict(schema="pc10-research-queue/1",policies=[
+            dict(path=str(x.path),sha256=x.sha) for x in policies])))
+        with patch.object(self.entry,"windows_admin",return_value={"sid":p.sid}), \
+             patch.object(self.entry,"LocalPolicy",side_effect=lambda path, **kwargs:next(x for x in policies if x.path==Path(path))), \
+             patch.object(self.entry,"run",return_value={"production":{"handoff":True}}) as dispatch:
+            self.assertEqual(self.entry.run_queue(queue)["status"],"QUEUE_COMPLETE")
+            self.assertEqual(dispatch.call_count,2)
+        # A later task has become ineligible; inspection does not authorize
+        # it, but the first valid case must still be dispatched.
+        def load(path, *, observation_only=False):
+            item=next(x for x in policies if x.path==Path(path))
+            if item is policies[1] and not observation_only:
+                raise PermissionError("actual task authorization expired")
+            return item
+        with patch.object(self.entry,"windows_admin",return_value={"sid":p.sid}), \
+             patch.object(self.entry,"LocalPolicy",side_effect=load), \
+             patch.object(self.entry,"run",return_value={"production":{"handoff":True}}) as dispatch:
+            result=self.entry.run_queue(queue)
+            self.assertEqual(result["status"],"QUEUE_HOLD")
+            self.assertTrue(result["blocked_before_dispatch"])
+            self.assertEqual(result["next_case"],"case1")
+            self.assertEqual(dispatch.call_count,1)
+            self.assertEqual(result["cases"][0]["case_id"],"case0")
 
     def test_attach_actual_review_preserves_immutable_policy_and_reuses_fixtures(self):
         from server.review_authority import content_digest
