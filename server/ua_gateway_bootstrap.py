@@ -355,7 +355,8 @@ def run_project_review(request_ref,administrator_sid,roots,*,protect=protected,n
     """
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
-    from .ua_node_delegation import _publish_original
+    from .ua_node_delegation import (_original_publication_archive,_read_original_publication,
+                                    _publish_recoverable_original)
     from .ua_scientific_gateway import issue_independent_project_review,PROJECT_REVIEW_KINDS
     import base64
     roots=_coordinator_roots(roots)
@@ -402,10 +403,9 @@ def run_project_review(request_ref,administrator_sid,roots,*,protect=protected,n
     def validate(value):
         return _verify_review(value,trust,node,statement)
     require(recheck(),"original independent review request changed")
-    if os.path.lexists(path):
-        p=protect(path,sid)
-        value=json.loads(p.read_bytes());validate(value)
-    else:
+    archive=_original_publication_archive(path,sid,protect)
+    value=_read_original_publication(path,archive,validate,sid,protect)
+    if value is None:
         gateway=open_scientific_gateway(cr,br,administrator_sid,roots,protect=protect,now_ns=now_ns,
                                         observe=observe,exchange=exchange)
         try:
@@ -415,7 +415,7 @@ def run_project_review(request_ref,administrator_sid,roots,*,protect=protected,n
         finally:
             gateway.client.close()
     require(recheck(),"original independent review request changed before publication")
-    ref=_publish_original(path,value,validate,sid,protect)
+    ref=_publish_recoverable_original(path,archive,value,validate,sid,protect)
     require(recheck(),"original independent review request changed after publication")
     return dict(status="INDEPENDENT_PROJECT_REVIEW_PUBLISHED",purpose=purpose,reference=ref,
                 project_sha256=project_sha256(config["project"]),native_execution="NOT_RUN")

@@ -379,6 +379,53 @@ def _publish_original(target,value,validate,administrator_sid,protect):
             stage.unlink()
 
 
+def _original_publication_archive(target,sid,protect):
+    """A byte-for-byte retained original, in the existing signer's private lane."""
+    root=protect(target.parent,sid)
+    require(root.is_dir() and root==target.parent,"original private publication root required")
+    archive=root/".original-publications"
+    if not os.path.lexists(archive):
+        try:
+            archive.mkdir()
+        except FileExistsError:
+            pass
+    require(protect(archive,sid)==archive and archive.is_dir(),"private original publication archive required")
+    return archive/target.name
+
+
+def _read_original_publication(target,archive,validate,sid,protect):
+    found=[]
+    for path in (target,archive):
+        if os.path.lexists(path):
+            raw=protect(path,sid).read_bytes()
+            value=json.loads(raw)
+            require(canonical(value)==raw and validate(value) is True,
+                    "original signed publication bytes or scope differs")
+            found.append((raw,value))
+    require(not found or all(raw==found[0][0] for raw,_ in found),
+            "conflicting retained original signed publications")
+    return None if not found else found[0][1]
+
+
+def _publish_recoverable_original(target,archive,value,validate,sid,protect):
+    """Commit the original bytes before publishing the consumer-facing name.
+    Recovery of either surviving copy never calls a signer or changes a hash.
+    Concurrent original issuance selects the retained winner, not new evidence.
+    """
+    from .pc10_host_primitives import sha_file
+    retained=_read_original_publication(target,archive,validate,sid,protect)
+    if retained is not None:
+        value=retained
+    require(value is not None,"original signed publication unavailable; reconcile")
+    ref=_publish_original(archive,value,validate,sid,protect)
+    retained=read_ref(ref,sid,protect=protect)
+    ref2=_publish_original(target,retained,
+        lambda actual:validate(actual) is True and canonical(actual)==canonical(retained),sid,protect)
+    require(ref2["sha256"]==ref["sha256"]==sha_file(protect(archive,sid)),
+            "original publication copy differs")
+    return ref2
+
+
 def publish_immutable_request(root,value,administrator_sid,*,protect=protected):
     """Publish an exact content-addressed request using the existing atomic lane."""
     import hashlib
@@ -461,6 +508,7 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
     purpose=request["purpose"]
     project_digest=project_sha256(config["project"])
     target=root/(project_digest+"-"+purpose.lower()+".json")
+    archive=_original_publication_archive(target,sid,protect)
     if purpose=="RESOURCE":
         require(request["review"] is None and request["live_authority"] is None
                 and "review_bootstrap" not in request,
@@ -478,14 +526,14 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
         _,_,statement=reviewable_delegated_statement(config,administrator_sid,roots,purpose=purpose,
             index_sha256=request["index_sha256"],live_authority=request["live_authority"],
             protect=protect,now_ns=now_ns)
-        value=None
-        if not os.path.lexists(target):
-            value=issue_delegated_packet(config,administrator_sid,roots,purpose=purpose,
-                index_sha256=request["index_sha256"],review=review,private_key=key,
-                live_authority=request["live_authority"],protect=protect,now_ns=now_ns)
         def validate(actual):
             delegated_packet_signers(actual,trust,statement,node)
             return canonical(actual["review"])==canonical(review)
+        value=_read_original_publication(target,archive,validate,sid,protect)
+        if value is None:
+            value=issue_delegated_packet(config,administrator_sid,roots,purpose=purpose,
+                index_sha256=request["index_sha256"],review=review,private_key=key,
+                live_authority=request["live_authority"],protect=protect,now_ns=now_ns)
     def recheck():
         if "review_bootstrap" in request:
             if read_project_review_artifact(request["host_config"],request["review_bootstrap"],request["review"],
@@ -501,7 +549,7 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
                                          now_ns=now_ns)[0]==node
                 and local_process_identity(os.getpid())==identity)
     require(recheck(),"original delegate request changed before publication")
-    ref=_publish_original(target,value,validate,sid,protect)
+    ref=_publish_recoverable_original(target,archive,value,validate,sid,protect)
     require(recheck(),"original delegate request changed after publication")
     return dict(status="DELEGATED_ARTIFACT_PUBLISHED",purpose=purpose,project_sha256=project_digest,
                 reference=ref,native_execution="NOT_RUN")
@@ -557,7 +605,17 @@ def advance_project_publication(service_ref,config_ref,administrator_sid,*,purpo
             roots,purpose=purpose,index_sha256=index_sha256,live_authority=live,protect=protect,now_ns=now_ns)
         sid=proof["statement"]["service_sid"]
         if not os.path.lexists(review_path):
-            require(not os.path.lexists(target),"original published grant lacks its original independent review")
+            if os.path.lexists(target):
+                # Existing grant fixes the exact review. Only restoration of
+                # its retained independent bytes is admissible.
+                ref=dict(path=str(target),sha256=sha_file(protect(target,n["delegate_sid"])))
+                _,original=read_project_artifact(config,administrator_sid,ref,purpose,roots=roots,
+                    protect=protect,now_ns=now_ns)
+                delegated_packet_signers(original,trust,statement,node)
+                backup=review_path.parent/".original-publications"/review_path.name
+                require(os.path.lexists(backup)
+                        and protect(backup,sid).read_bytes()==canonical(original["review"]),
+                        "original published grant lacks its original independent review")
             review_root=protect(review_request_root,administrator_sid)
             require(not any(review_root.is_relative_to(p) or p.is_relative_to(review_root)
                        for p in (*roots,root,Path(config["project"]["controller_root"]),review_path.parent,inbox)),

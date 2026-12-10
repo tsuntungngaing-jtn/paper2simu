@@ -123,6 +123,11 @@ NATIVE_REVIEW_MUTANTS = {
         'and decision["decision"]=="ALLOW",',
         ','),
 }
+PUBLICATION_RECOVERY_MUTANTS = {
+    'delegate_ignore_original_archive': ('ua_node_delegation.py',
+        'value=_read_original_publication(target,archive,validate,sid,protect)\n        if value is None:',
+        'value=None\n        if value is None:'),
+}
 LIVE_CONTEXT_MUTANTS = {
     'native_review_context_ignore_veto': ('ua_live_authority.py',
         'require(audit.get("response",{}).get("decision")=="ALLOW",',
@@ -211,6 +216,7 @@ def run(root=ROOT):
             ("server", ["tests/test_ua_live_authority.py"], LIVE_MUTANTS),
             ("server", ["tests/test_ua_live_authority.py"], LIVE_CONTEXT_MUTANTS),
             ("server", ["tests/test_ua_node_delegation.py"], NODE_MUTANTS),
+            ("server", ["tests/test_ua_node_delegation.py"], PUBLICATION_RECOVERY_MUTANTS),
             ("server", ["tests/test_ua_scientific_gateway.py"], SCIENCE_MUTANTS),
             ("server", ["tests/test_ua_gateway_review.py"], NATIVE_REVIEW_MUTANTS),
             ("server", ["tests/test_ua_host_entry.py"], STRICT_ENTRY_MUTANTS),

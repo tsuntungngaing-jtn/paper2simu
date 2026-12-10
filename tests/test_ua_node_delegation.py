@@ -472,8 +472,23 @@ class NodeDelegationTests(TestCase):
         # consume a test-created review file.
         target=review_root/(content_digest(payload)+"-review.json")
         self.assertFalse(target.exists())
-        request=self.write("science-review-request.json",dict(schema=REVIEW_REQUEST_SCHEMA,
-            host_config=cr,bootstrap=proof,purpose="UA_PROJECT_GRANT",live_authority=None))
+        from server.ua_node_delegation import advance_project_publication
+        delegate_key_dir=self.root/"delegate-private";delegate_key_dir.mkdir()
+        dk=delegate_key_dir/"delegate.key"
+        dk.write_bytes(self.keys["node_delegate"].private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+        producer_inbox=self.root/"producer-inbox";producer_inbox.mkdir()
+        producer_reviews=self.root/"producer-review-inbox";producer_reviews.mkdir()
+        service=self.write("delegate-service.json",dict(schema=SERVICE_SCHEMA,administrator_sid=ADMIN,
+            node_delegation=self.config["node_delegation"],project_grant_trust=self.config["project_grant_trust"],
+            recovery_trust=self.config["recovery_trust"],roots=[str(self.output)],key_path=str(dk),
+            publication_root=str(publication),source_sha256=self.config["source_sha256"],request_root=str(producer_inbox)))
+        def advance_publication(cfg,purpose,bootstrap,live=None):
+            return advance_project_publication(service,cfg,ADMIN,purpose=purpose,index_sha256=index_sha,
+                review_bootstrap=bootstrap,review_request_root=producer_reviews,live_authority_ref=live,
+                protect=self.protect,now_ns=lambda:self.now)
+        pending=advance_publication(cr,"UA_PROJECT_GRANT",proof)
+        self.assertEqual(pending["status"],"AWAITING_INDEPENDENT_REVIEW")
+        request=pending["reference"]
         with patch("server.a04_windows_peer.local_process_identity",return_value=me):
             result=run_project_review(request,ADMIN,[self.output],protect=self.protect,
                 now_ns=lambda:self.now,observe=lambda pid:processes[pid],exchange=exchange)
@@ -511,16 +526,9 @@ class NodeDelegationTests(TestCase):
         with self.assertRaisesRegex(PermissionError,"exact signed project review publication slot"):
             read_project_review_artifact(cr,proof,copied,ADMIN,[self.output],purpose="UA_PROJECT_GRANT",
                 index_sha256=index_sha,protect=self.protect,now_ns=lambda:self.now)
-        delegate_key_dir=self.root/"delegate-private";delegate_key_dir.mkdir()
-        dk=delegate_key_dir/"delegate.key"
-        dk.write_bytes(self.keys["node_delegate"].private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
-        service=self.write("delegate-service.json",dict(schema=SERVICE_SCHEMA,administrator_sid=ADMIN,
-            node_delegation=self.config["node_delegation"],project_grant_trust=self.config["project_grant_trust"],
-            recovery_trust=self.config["recovery_trust"],roots=[str(self.output)],key_path=str(dk),
-            publication_root=str(publication),source_sha256=self.config["source_sha256"]))
-        delegate_request=self.write("delegate-request.json",dict(schema=REQUEST_SCHEMA,host_config=cr,
-            purpose="UA_PROJECT_GRANT",index_sha256=index_sha,review=result["reference"],
-            review_bootstrap=proof,live_authority=None))
+        pending=advance_publication(cr,"UA_PROJECT_GRANT",proof)
+        self.assertEqual(pending["status"],"AWAITING_DELEGATE")
+        delegate_request=pending["reference"]
         with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
             result=run_delegate_request(service,delegate_request,ADMIN,protect=self.protect,now_ns=lambda:self.now)
         self.config["project_grant_receipt"]=result["reference"]
@@ -580,8 +588,9 @@ class NodeDelegationTests(TestCase):
             self.assertEqual(expected,server2)
             return dict(ok=True,result=relay2.dispatch(req))
         live_ref=self.write("commission-live-enrollment.json",self.live)
-        req2=self.write("science-commission-review-request.json",dict(schema=REVIEW_REQUEST_SCHEMA,
-            host_config=cr2,bootstrap=proof2,purpose="UA_PROJECT_COMMISSIONING",live_authority=live_ref))
+        pending=advance_publication(cr2,"UA_PROJECT_COMMISSIONING",proof2,live_ref)
+        self.assertEqual(pending["status"],"AWAITING_INDEPENDENT_REVIEW")
+        req2=pending["reference"]
         target2=review_root/(content_digest(second["statement"])+"-review.json")
         self.assertFalse(target2.exists())
         with patch("server.a04_windows_peer.local_process_identity",return_value=me):
@@ -591,9 +600,9 @@ class NodeDelegationTests(TestCase):
         self.assertEqual(gateway._row(b["idempotency_key"]),old_row)
         self.assertEqual(calls.count("turn"),1)
         self.assertEqual(calls.count("turn2"),1)
-        delegate_request2=self.write("delegate-commission-request.json",dict(schema=REQUEST_SCHEMA,host_config=cr2,
-            purpose="UA_PROJECT_COMMISSIONING",index_sha256=index_sha,review=rv2["reference"],
-            review_bootstrap=proof2,live_authority=self.live))
+        pending=advance_publication(cr2,"UA_PROJECT_COMMISSIONING",proof2,live_ref)
+        self.assertEqual(pending["status"],"AWAITING_DELEGATE")
+        delegate_request2=pending["reference"]
         with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
             cresult=run_delegate_request(service,delegate_request2,ADMIN,protect=self.protect,now_ns=lambda:self.now)
         self.assertTrue(open_commissioned_authority(self.config,self.resource,ReviewAuthority(H,index_sha,lambda k,p:True),
@@ -643,6 +652,21 @@ class NodeDelegationTests(TestCase):
                 now_ns=lambda:self.now,observe=lambda pid:me)["results"]
             self.assertEqual({r["status"] for r in rows},{"INDEPENDENT_PROJECT_REVIEW_PUBLISHED","REQUEST_BLOCKED"})
             self.assertEqual(Path(review_ref["path"]).read_bytes(),original_review)
+            # The retained independent bytes repair a deleted publication
+            # without another provider turn or any signer call.
+            target.unlink()
+            restored=run_project_review(request,ADMIN,[self.output],protect=self.protect,
+                now_ns=lambda:self.now,observe=lambda pid:me)
+            self.assertEqual(restored["reference"],review_ref)
+            self.assertEqual(target.read_bytes(),original_review)
+            grant_target=Path(grant_ref["path"])
+            grant_target.unlink()
+            with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
+                recovered=run_delegate_request(service,delegate_request,ADMIN,
+                    protect=self.protect,now_ns=lambda:self.now)
+            self.assertEqual(recovered["reference"],grant_ref)
+            self.assertEqual(grant_target.read_bytes(),original_grant)
+            self.assertEqual(advance(),final)
         Path(pir["path"]).write_bytes(b"changed")
         with self.assertRaisesRegex(PermissionError,"hash mismatch"):
             read_project_review_artifact(cr,proof,review_ref,ADMIN,[self.output],
@@ -711,7 +735,8 @@ class NodeDelegationTests(TestCase):
         with patch("server.ua_node_delegation.local_process_identity",return_value=dict(self.identity,sid=WRITER)):
             with self.assertRaises(PermissionError):
                 scan_delegate_inbox(startup,ADMIN,protect=self.protect,now_ns=lambda:self.now)
-        self.assertEqual(len(list(publication.iterdir())),2)
+        self.assertEqual(len(list(publication.glob("*.json"))),2)
+        self.assertEqual(len(list((publication/".original-publications").glob("*.json"))),2)
 
 
     def test_installed_live_science_entry_prepares_once_and_uses_commissioned_key(self):

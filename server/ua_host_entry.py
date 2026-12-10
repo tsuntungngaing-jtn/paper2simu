@@ -395,17 +395,37 @@ def advance_commissioned_project(request_ref,administrator_sid,*,protect=protect
     def advance(cr,purpose,**extra):
         return advance_project_publication(request["service"],cr,administrator_sid,
             purpose=purpose,index_sha256=index_sha,protect=protect,now_ns=now_ns,**extra)
+    # Check any retained later-stage config before requesting a producer.
+    # If an earlier publication vanished and its independently owned backup
+    # is also absent or different, do not turn the old project into new work.
+    def require_retained_copy(stage,field):
+        if not os.path.lexists(stage):
+            return
+        old=json.loads(protect(stage,administrator_sid).read_bytes())
+        ref=old[field]
+        publication=Path(startup["publication_root"])
+        require(Path(ref["path"]).parent==publication,
+                "original retained stage references another publication lane")
+        target=Path(ref["path"])
+        backup=publication/".original-publications"/target.name
+        node=_private_ref(config["node_delegation"],administrator_sid,roots,protect)
+        sid=node["statement"]["delegate_sid"]
+        for p in (target,backup):
+            if os.path.lexists(p):
+                require(sha_file(protect(p,sid))==ref["sha256"],
+                        "original retained stage publication differs")
+        require(os.path.lexists(target) or os.path.lexists(backup),
+                "original publication and retained copy both unavailable; reconcile")
+    require_retained_copy(resource_path,"resource_receipt")
+    require_retained_copy(grant_path,"project_grant_receipt")
     resource=advance(request["host_config"],"RESOURCE")
     if resource["status"]!="DELEGATED_ARTIFACT_PUBLISHED":
-        require(not os.path.lexists(resource_path) and not os.path.lexists(grant_path),
-                "original resource publication missing after project advanced")
         return resource
     cfg=dict(config,resource_receipt=resource["reference"])
     cr=retain(resource_path,cfg)
     grant=advance(cr,"UA_PROJECT_GRANT",review_bootstrap=request["grant_bootstrap"],
         review_request_root=request["review_request_root"])
     if grant["status"]!="DELEGATED_ARTIFACT_PUBLISHED":
-        require(not os.path.lexists(grant_path),"original grant publication missing after project advanced")
         return grant
     cr=retain(grant_path,dict(cfg,project_grant_receipt=grant["reference"]))
     if request["commissioning_bootstrap"] is None:
