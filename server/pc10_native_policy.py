@@ -301,6 +301,10 @@ def read_ref(ref, sid):
     return json.loads(raw)
 
 
+class DeploymentMismatch(RuntimeError):
+    """The approved execution path cannot run with the observed deployment."""
+
+
 class LocalPolicy:
     def __init__(self, path, *, observation_only=False):
         self.identity = windows_admin()
@@ -323,10 +327,26 @@ class LocalPolicy:
             require(not any(path.is_relative_to(root) for root in self.roots),
                     "private host state must be outside all writable output roots")
             protected(path if path.is_dir() else path.parent, self.sid)
-        self.python = canonical(p["worker_python"])
-        require(Path(sys.executable).resolve(strict=True) == self.python
-                and sha_file(self.python) == p["worker_python_sha256"] and source_digest() == p["source_sha256"],
-                "worker interpreter or loaded source fingerprint differs")
+        # The immutable policy retains historical deployment pins. Read-only
+        # history inspection does not depend on being able to launch that
+        # interpreter or on the currently installed source matching those pins.
+        self.observation_only = observation_only
+        self.python = Path(sys.executable).resolve(strict=True)
+        self.deployment = {"status": "UNVERIFIED",
+                           "expected_python": p["worker_python"],
+                           "expected_python_sha256": p["worker_python_sha256"],
+                           "expected_source_sha256": p["source_sha256"],
+                           "actual_python": str(self.python)}
+        try:
+            self.deployment.update(actual_python_sha256=sha_file(self.python),
+                                   actual_source_sha256=source_digest())
+            expected = canonical(p["worker_python"])
+            matches = (expected == self.python
+                       and self.deployment["actual_python_sha256"] == p["worker_python_sha256"]
+                       and self.deployment["actual_source_sha256"] == p["source_sha256"])
+            self.deployment["status"] = "MATCH" if matches else "TECHNICAL_DEPLOYMENT_MISMATCH"
+        except (OSError, ValueError, PermissionError) as exc:
+            self.deployment.update(status="TECHNICAL_DEPLOYMENT_UNAVAILABLE", detail=str(exc))
         # This is a real administrator resource disposition, not a proof
         # derived from an empty queue. It binds retained actual evidence.
         receipt = read_ref(p["resource_receipt"], self.sid)
@@ -372,6 +392,12 @@ class LocalPolicy:
 
     def recheck(self):
         self.check_integrity()
+        # An observation handle may inspect current admission, but cannot
+        # launch or reserve through open_domain/run even when pins match.
+        # check_submission remains usable for read-only diagnostics.
+        if getattr(self, "deployment", {}).get("status", "MATCH") != "MATCH":
+            raise DeploymentMismatch("worker interpreter or loaded source fingerprint differs; "
+                                     "technical deployment mismatch, not a new resource authorization")
         p = self.data
         require(os.getenv("PAPER2SIMU_REQUIRE_A04_GATE") != "1", "strict runtime cannot use baseline")
         require(p["authorization_expires_ns"] is None or time.time_ns() < p["authorization_expires_ns"],

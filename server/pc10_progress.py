@@ -55,6 +55,7 @@ def progress(policy):
             "case_id":case,"resource_id":p["resource_id"],"planned_operations":len(ops),
             "denominator":"exact production operations in original policy, excluding fixtures",
             "software_ci":"NOT_OBSERVED_BY_NATIVE_HOST",
+            "deployment":getattr(policy,"deployment",{"status":"UNVERIFIED"}),
             "evidence_status":"UNVERIFIED","native_execution_authorized":False,
             "submission_window_expires_ns":None,
             "submission_window_state":"UNVERIFIED",

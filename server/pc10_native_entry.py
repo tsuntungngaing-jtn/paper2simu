@@ -19,7 +19,8 @@ from .native_solve_accounting import NS
 from .persistent_native_clock import PersistentNativeClock
 from .pc10_comsol_host import OwnedComsolWorker
 from .pc10_native_policy import (LocalPolicy, canonical, durable, protected, read_ref,
-                                 require, sha_file, source_digest, windows_admin, register_policy, fixture_only, fixture_grant_digest)
+                                 require, sha_file, source_digest, windows_admin, register_policy, fixture_only, fixture_grant_digest,
+                                 task_lifetime)
 from .review_authority import content_digest
 
 
@@ -42,6 +43,7 @@ def open_domain(policy, *, read_only=False):
     if read_only:
         policy.check_integrity()
     else:
+        require(not getattr(policy, "observation_only", False), "observation-only policy cannot open a writable domain")
         policy.recheck()
     if not path.exists():
         require(not read_only, "original Coordinator unavailable; diagnostic does not initialize it")
@@ -211,6 +213,7 @@ def production_phase_review(policy, results, *, supplied_ref=None):
 
 def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_review=None,
             worker_factory=OwnedComsolWorker):
+    require(not getattr(policy, "observation_only", False), "observation-only policy cannot run native operations")
     p = policy.data
     production = op["mode"] == "production"
     if fixture_only(p) or not production:
@@ -594,11 +597,16 @@ def run_queue(path):
                 output=op["preparation"][key]
                 require(output not in paths,"duplicate output across physical cases")
                 paths.add(output)
+    # Legacy queue policies shared one management window. Independently
+    # authorized task lifetimes need not end at the same instant; each task
+    # is checked under its own protected lifetime immediately before dispatch.
+    lifetime_queue = all(task_lifetime(p.data, getattr(p, "receipt", {})) for p in policies)
     reports=[]
     for p in policies:
         require(protected(queue_path,sid).read_bytes()==raw,"approved queue changed")
-        require(len({p.effective_submission_window_ns() for p in policies})==1,
-                "queue effective management windows differ")
+        if not lifetime_queue:
+            require(len({p.effective_submission_window_ns() for p in policies})==1,
+                    "queue effective management windows differ")
         p.recheck()
         result=run(p)
         reports.append({"case_id":p.data["clock_contract"]["case_id"],"result":result})
@@ -789,9 +797,10 @@ def main():
                     result["policy"]={"status":"NOT_INSPECTED_REQUIRES_ADMIN",
                                       "native_execution_authorized":False}
                 else:
-                    policy=LocalPolicy(args.policy)
+                    policy=LocalPolicy(args.policy, observation_only=True)
                     result["policy"]={"path":str(policy.path),"sha256":policy.sha,
                                       "resource_id":policy.data["resource_id"],
+                                      "deployment":policy.deployment,
                                       "native_execution_authorized":False}
         elif args.command == "recover-native":
             if not (args.request and args.recovery_trust and args.recovery_trust_sha256 and args.approve):
@@ -849,7 +858,8 @@ def main():
                 c, check = open_domain(policy, read_only=True)
                 result = dict(status="DOMAIN_CHECKED", roots=[str(x) for x in c.roots()],
                               active=[x for x in c.inspect() if not x["released"]],
-                              native_execution_authorized=False, operation_admission="NOT_EVALUATED")
+                              native_execution_authorized=False, operation_admission="NOT_EVALUATED",
+                              deployment=policy.deployment)
                 if args.operation_id:
                     from .pc10_research import operation_ids
                     ids = ({op["operation_id"] for op in policy.data["fixtures"]}

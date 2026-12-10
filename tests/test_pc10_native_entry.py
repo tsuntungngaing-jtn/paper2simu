@@ -419,6 +419,19 @@ class EntryIntegration(unittest.TestCase):
             loaded = native.LocalPolicy(target)
             self.assertEqual(loaded.data, p)
             loaded.recheck()
+            # A software update must not erase visibility of the original
+            # authorization/evidence. It also must not launch unverified code.
+            with patch.object(native,"source_digest",return_value="c"*64):
+                with self.assertRaisesRegex(native.DeploymentMismatch,"technical deployment mismatch"):
+                    native.LocalPolicy(target)
+                observed = native.LocalPolicy(target, observation_only=True)
+                self.assertEqual(observed.sha, loaded.sha)
+                self.assertEqual(observed.data, p)
+                self.assertEqual(observed.deployment["status"],"TECHNICAL_DEPLOYMENT_MISMATCH")
+                with self.assertRaisesRegex(native.DeploymentMismatch,"technical deployment mismatch"):
+                    observed.check_submission([])
+                with self.assertRaisesRegex(PermissionError,"observation-only"):
+                    self.entry.open_domain(observed)
             with patch.object(native.time, "time_ns", return_value=p["authorization_expires_ns"] + 1):
                 retained = native.LocalPolicy(target, observation_only=True)
                 self.assertEqual(retained.sha, loaded.sha)
@@ -765,6 +778,45 @@ class EntryIntegration(unittest.TestCase):
                 self.entry.run_queue(queue)
             run.assert_not_called()
 
+
+    def test_queue_distinct_explicit_task_lifetimes(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from server.pc10_native_policy import sha_file
+        from server.review_authority import content_digest
+        p=self.configure_research()
+        policies=[]
+        for i in range(2):
+            data=copy.deepcopy(p.data)
+            case="case"+str(i)
+            data["clock_contract"]["case_id"]=case
+            data["production"]["case_id"]=case
+            data["production_clock"]=str(self.root/("clock"+str(i)))
+            data["audit_dir"]=str(self.root/("audit"+str(i)))
+            data["submission_window_expires_ns"]=None
+            data["authorization_expires_ns"]=time.time_ns()+(i+1)*10**12
+            for op in [*data["fixtures"],data["production"]]:
+                op["operation_id"]+=":"+case
+                op["run_id"]+=":"+case
+                for key in ("result_path","progress_path"):
+                    path=Path(op["preparation"][key])
+                    op["preparation"][key]=str(path.with_name(case+"-"+path.name))
+            receipt=dict(current_admission=dict(schema="current-resource-admission/task/1",
+                resource_id=data["resource_id"],host=data["host"],roots=data["roots"],
+                authorization_expires_ns=data["authorization_expires_ns"]),
+                enrollment_binding=dict(case_id=case,clock_contract_sha256=content_digest(data["clock_contract"])))
+            path=self.root/(case+".json")
+            path.write_text(json.dumps(data))
+            policies.append(SimpleNamespace(path=path,data=data,receipt=receipt,sha=sha_file(path),
+                recheck=lambda:None,effective_submission_window_ns=lambda data=data:data["authorization_expires_ns"]))
+        queue=self.root/"lifetime-queue.json"
+        queue.write_text(json.dumps(dict(schema="pc10-research-queue/1",policies=[
+            dict(path=str(x.path),sha256=x.sha) for x in policies])))
+        with patch.object(self.entry,"windows_admin",return_value={"sid":p.sid}), \
+             patch.object(self.entry,"LocalPolicy",side_effect=lambda path:next(x for x in policies if x.path==Path(path))), \
+             patch.object(self.entry,"run",return_value={"production":{"handoff":True}}) as dispatch:
+            self.assertEqual(self.entry.run_queue(queue)["status"],"QUEUE_COMPLETE")
+            self.assertEqual(dispatch.call_count,2)
 
     def test_attach_actual_review_preserves_immutable_policy_and_reuses_fixtures(self):
         from server.review_authority import content_digest
