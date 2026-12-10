@@ -936,6 +936,7 @@ class ProductionComposition(TestCase):
         self.deny_live_project=True
         self.assertFalse(fixed.verify("ua_project_grant_live",{}))
         signed_calls=[]; scientific_clock_phases=[]; scientific_initializations=[]; scientific_fact_calls=[]
+        generated_scientific=None;generated_scientific_calls=[]
         # Capture real wall time before execute() patches the native worker
         # clock. The live verifier uses real time, not the simulated solver.
         wall_clock=WALL_TIME_NS
@@ -958,6 +959,18 @@ class ProductionComposition(TestCase):
                         scientific_initializations.append(payload)
                     if kind in {"ua_native_prepared_worker","ua_current_resource_observation"}:
                         scientific_fact_calls.append(kind)
+                    # The initial generated scientific role uses actual
+                    # Gateway receipt readback, not a generic test ALLOW.
+                    # Later independently accepted index lineage remains the
+                    # existing controlled test boundary.
+                    if (generated_scientific is not None
+                            and self.authority.index_sha256==anchor_sha
+                            and kind in {"ua_project_grant_live","ua_case_trial","ua_native_phase_enrollment"}):
+                        self.authority_checks.append(kind)
+                        generated_scientific_calls.append(kind)
+                        if kind=="ua_project_grant_live" and self.deny_live_project:
+                            return False
+                        return generated_scientific.verify(kind,payload)
                     return self.authority.verify(kind,payload)
                 science=ReviewAuthority(self.authority.plan_sha256,self.authority.index_sha256,scientific)
                 evaluator=bind_protected_clock_observations(science,self.config_path,sha_file(self.config_path),
@@ -966,6 +979,9 @@ class ProductionComposition(TestCase):
                     sha_file(self.config_path),self.admin,protect=lambda p,sid:Path(p),now_ns=lambda:self.now,
                     observe_process=lambda pid: self.workers[-1].identity)
                 if delegated_first:
+                    from server.ua_live_authority import bind_protected_trial_inventory
+                    evaluator=bind_protected_trial_inventory(evaluator,self.config_path,sha_file(self.config_path),
+                        self.admin,protect=lambda p,sid:Path(p),now_ns=lambda:self.now)
                     evaluator=bind_protected_first_clock_contract(evaluator,self.config_path,
                         sha_file(self.config_path),self.admin,self.c.path,protect=lambda p,sid:Path(p))
                 producer=open_live_decision_producer(self.config,resource,self.admin,
@@ -1024,6 +1040,44 @@ class ProductionComposition(TestCase):
                 receipt=self.config["project_grant_receipt"],trust=self.config["project_grant_trust"]))
             self.assertEqual(publish_commissioned_scientific_role(ref(req),self.admin,
                 protect=lambda p,sid:Path(p),now_ns=lambda:self.now),generated)
+            # Real SQLite and the generated immutable prompts. The provider
+            # replies and OS observation are controlled, not claimed as AI/OS field evidence.
+            from types import SimpleNamespace
+            from server.ua_scientific_gateway import (LIVE_SCIENCE_KINDS,LiveScientificPreparation,
+                bind_current_project_review)
+            prompts={};science_counts=[]
+            def start_scientific(cwd):
+                science_counts.append("start")
+                return "science-thread-"+str(science_counts.count("start"))
+            def turn_scientific(thread,prompt):
+                science_counts.append("turn")
+                prompts[thread]=prompt
+                return "science-turn-"+thread
+            def read_scientific(thread,turn):
+                science_counts.append("read")
+                prompt=prompts[thread];doc=parse_scientific_prompt(prompt)
+                hashes=[x["sha256"] for x in doc["evidence"]]
+                result=dict(decision="ALLOW",scope_sha256=doc["request_sha256"],
+                    reason="controlled scientific finding",evidence_sha256=hashes,
+                    findings=[dict(criterion=row["criterion"],status="SUPPORTED",evidence_sha256=hashes,
+                        locator="controlled initial receipt",reason="controlled finding") for row in doc["criteria"]])
+                return dict(thread_id=thread,turn_id=turn,status="completed",
+                    outputs=[dict(text=json.dumps(result))],input_sha256=hashlib.sha256(prompt.encode()).hexdigest())
+            actual=dict(pid=1008,process_birth_id="1",os_identity=rc["role_sid"],
+                        provider_instance=enrollment["provider_instance"])
+            science_gateway=HostGateway(rc["gateway_config"]["gateway_db"],enrollment=enrollment,
+                roster=rc["roster"],authority=ReviewAuthority(H,anchor_sha,lambda k,p:True),
+                client=SimpleNamespace(start_thread=start_scientific,start_turn=turn_scientific,
+                                       read_turn=read_scientific),
+                cwd=index_root,receipt_key=b"s"*32,isolation_admission=dict(observation=actual))
+            preparation=LiveScientificPreparation(ReviewAuthority(H,anchor_sha,lambda k,p:None),
+                science_gateway,recheck=lambda:True,service_sid=service_sid,writer_sids={self.identity["sid"]},
+                administrator_sid=self.admin,native_roots=[self.out],observe_process=lambda c:dict(actual),
+                protect=lambda p,sid:Path(p),kinds=LIVE_SCIENCE_KINDS)
+            preparation.refresh()
+            self.assertFalse(preparation.pending)
+            generated_scientific=bind_current_project_review(preparation.authority,self.config,recheck=lambda:True)
+            self.assertEqual(science_counts.count("turn"),3)
             self.assertFalse(self.clock.path.exists())
             self.assertEqual(self.c.inspect(),[])
         with self.assertRaisesRegex((ValueError,PermissionError),"trusted UA project verification rejected"):
@@ -1036,6 +1090,10 @@ class ProductionComposition(TestCase):
                          "AWAITING_APPROVED_CANDIDATES")
         self.assertEqual(self.gateway_opened,["A05","A07"])
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
+        if delegated_first:
+            self.assertTrue({"ua_project_grant_live","ua_case_trial","ua_native_phase_enrollment"}
+                            <=set(generated_scientific_calls))
+            self.assertEqual(science_counts.count("turn"),3)
         self.assertNotIn("ua_project_grant_trust_enrollment",self.authority_checks)
         self.assertIn("ua_project_grant_live",self.authority_checks)
         self.assertNotIn("ua_project_resource_scope",self.authority_checks)

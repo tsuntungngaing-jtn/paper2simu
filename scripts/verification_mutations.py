@@ -129,6 +129,9 @@ PUBLICATION_RECOVERY_MUTANTS = {
         'value=None\n        if value is None:'),
 }
 LIVE_CONTEXT_MUTANTS = {
+    'trial_inventory_ignore_exact_transition': ('ua_live_authority.py',
+        'require(payload==expected and old!=current,"exact original append transition required")',
+        'require(old!=current,"exact original append transition required")'),
     'native_review_context_ignore_veto': ('ua_live_authority.py',
         'require(audit.get("response",{}).get("decision")=="ALLOW",',
         'require(True,'),

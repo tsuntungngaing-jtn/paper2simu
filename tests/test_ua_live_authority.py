@@ -576,3 +576,53 @@ class LiveAuthority(TestCase):
             self.assertEqual(calls,[])
             self.assertIsNone(verify("ua_native_independent_review_record",{}))
             self.assertEqual(calls,["ua_native_independent_review_record"])
+
+
+
+    def test_trial_inventory_exact_append_and_scientific_denial(self):
+        from server.ua_live_authority import bind_protected_trial_inventory
+        from server.ua_case_cycle import APPEND_SCHEMA,_inventory,trial_approval,project_sha256
+        from server.ua_production_host import APPEND_HOST_SCHEMA
+        from server.pc10_host_primitives import sha_file
+        from server.review_authority import content_digest
+        with TemporaryDirectory() as d:
+            root=Path(d).resolve();out=root/"out";out.mkdir();controller=root/"controller";controller.mkdir()
+            now=time.time_ns();admin="admin";sid="writer"
+            scope=dict(operation_id="op",actor_id="writer",session_id="session",endpoint_id="endpoint",
+                       output_root=str(out),expires_ns=now+100_000_000_000)
+            trial=dict(scope=scope,assignments=[{"controlled":True}])
+            case=dict(case_id="case",spec={"original":True},sealed=False,trials=[trial])
+            project=dict(schema=APPEND_SCHEMA,project_id="p",resource_id="r",plan_sha256="a"*64,
+                controller_root=str(controller),expires_ns=scope["expires_ns"],cases=[case])
+            registry=root/"registry.json";registry.write_bytes(canonical([dict(role="A04",sid=sid,
+                worker_id="writer",session_id="session",endpoint_id="endpoint",expires_ns=scope["expires_ns"])]))
+            config=dict(schema=APPEND_HOST_SCHEMA,project=project,worker_python="unused",
+                worker_python_sha256="a"*64,source_sha256="b"*64,a04_registry=str(registry),
+                operations={"op":{}},resource_receipt={},recovery_trust={},
+                project_grant_receipt={"path":"original","sha256":"a"*64},
+                project_grant_trust={"path":"trust","sha256":"b"*64})
+            path=root/"config.json";path.write_bytes(canonical(config))
+            snap=controller/"case.json";state=dict(case_id="case",initial_spec=case["spec"])
+            snap.write_bytes(canonical(state));before=snap.read_bytes()
+            decision=[True]
+            def science(kind,payload):
+                if kind=="ua_project_grant_live":
+                    return payload==dict(project_sha256=project_sha256(project),
+                        receipt=config["project_grant_receipt"],trust=config["project_grant_trust"])
+                if kind=="ua_case_trial":
+                    return decision[0] and payload==trial_approval(project,case,trial)
+                return None
+            verify=bind_protected_trial_inventory(ReviewAuthority("a"*64,"b"*64,science),
+                path,sha_file(path),admin,protect=lambda p,sid:Path(p),now_ns=lambda:now).verify
+            payload=dict(project_sha256=project_sha256(project),case_id="case",previous=None,
+                         current=_inventory(project,case),trials=[trial])
+            self.assertTrue(verify("ua_trial_inventory_append",payload))
+            self.assertEqual(snap.read_bytes(),before)
+            self.assertFalse(verify("ua_trial_inventory_append",dict(payload,trials=[])))
+            decision[0]=False
+            self.assertFalse(verify("ua_trial_inventory_append",payload))
+            decision[0]=True
+            # An existing sealed/changed prefix cannot be treated as FIRST.
+            state["ua_trial_inventory"]=dict(project_sha256=project_sha256(project),trials=["f"*64],sealed=True)
+            snap.write_bytes(canonical(state))
+            self.assertFalse(verify("ua_trial_inventory_append",dict(payload,previous=state["ua_trial_inventory"])))

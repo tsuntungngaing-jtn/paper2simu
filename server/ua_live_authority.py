@@ -594,6 +594,85 @@ def bind_protected_worker_resource_facts(evaluator,config_path,config_sha256,adm
     return ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify)
 
 
+def bind_protected_trial_inventory(evaluator,config_path,config_sha256,administrator_sid,*,
+                                   protect=protected,now_ns=time.time_ns):
+    """Independently read the original controller snapshot and exact append.
+    Reuse the original inventory invariant; never initialize, mutate or
+    replace controller state. Each trial needs its actual scientific review.
+    """
+    from pathlib import Path
+    from .ua_case_cycle import APPEND_SCHEMA,_inventory,_verify_inventory,project_sha256
+    from .ua_production_host import validate_host_configuration
+    from .pc10_host_primitives import canonical as canonical_path
+    path=protect(config_path,administrator_sid);protect(path.parent,administrator_sid)
+    require(isinstance(evaluator,ReviewAuthority) and digest(config_sha256),
+            "original protected inventory evaluator required")
+    ref=dict(path=str(path),sha256=config_sha256)
+    def verify(kind,payload):
+        if kind!="ua_trial_inventory_append":
+            return evaluator.verify(kind,payload)
+        try:
+            config=read_ref(ref,administrator_sid,protect=protect)
+            validate_host_configuration(config)
+            project=config["project"]
+            require(project["schema"]==APPEND_SCHEMA and project["plan_sha256"]==evaluator.plan_sha256
+                    and now_ns()<project["expires_ns"]
+                    and isinstance(payload,dict) and set(payload)=={
+                        "project_sha256","case_id","previous","current","trials"},
+                    "original current inventory scope required")
+            cases=[c for c in project["cases"] if c["case_id"]==payload["case_id"]]
+            require(len(cases)==1,"exact original inventory case required")
+            case=cases[0];cid=case["case_id"]
+            require(isinstance(cid,str) and cid and Path(cid).name==cid and cid not in {".",".."}
+                    and not any(ch in cid for ch in '/\\:*?"<>|'),
+                    "exact original controller snapshot identity required")
+            registry=protect(config["a04_registry"],administrator_sid)
+            protect(registry.parent,administrator_sid)
+            registry_raw=registry.read_bytes();rows=json.loads(registry_raw)
+            sids=set()
+            for trial in case["trials"]:
+                s=trial["scope"]
+                matches=[r for r in rows if r.get("role")=="A04" and
+                    r.get("worker_id")==s["actor_id"] and r.get("session_id")==s["session_id"]
+                    and r.get("endpoint_id")==s["endpoint_id"] and type(r.get("expires_ns")) is int
+                    and now_ns()<r["expires_ns"]]
+                require(len(matches)==1 and isinstance(matches[0]["sid"],str),
+                        "original current inventory writer required")
+                sids.add(matches[0]["sid"])
+            require(len(sids)==1 and administrator_sid not in sids,
+                    "one original private inventory writer required")
+            sid=next(iter(sids))
+            root=protect(project["controller_root"],sid)
+            require(root.is_dir() and not any(root.is_relative_to(canonical_path(t["scope"]["output_root"]))
+                for c in project["cases"] for t in c["trials"]),
+                "private original controller state required")
+            snap=protect(root/(cid+".json"),sid)
+            raw=snap.read_bytes();state=json.loads(raw)
+            require(state["case_id"]==cid and state.get("initial_spec",state.get("spec"))==case["spec"],
+                    "original case contract differs")
+            old=state.get("ua_trial_inventory");current=_inventory(project,case)
+            expected=dict(project_sha256=project_sha256(project),case_id=cid,
+                          previous=old,current=current,trials=case["trials"])
+            require(payload==expected and old!=current,"exact original append transition required")
+            live=dict(project_sha256=project_sha256(project),
+                      receipt=config["project_grant_receipt"],trust=config["project_grant_trust"])
+            require(evaluator.verify("ua_project_grant_live",live) is True,
+                    "original independent live project grant required")
+            def verify_transition(k,p):
+                if k=="ua_trial_inventory_append":
+                    return p==expected
+                return evaluator.verify(k,p)
+            scoped=ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify_transition)
+            require(_verify_inventory(scoped,project,case,state)==current,
+                    "original append and scientific review rejected")
+            return (protect(snap,sid).read_bytes()==raw
+                    and protect(registry,administrator_sid).read_bytes()==registry_raw
+                    and read_ref(ref,administrator_sid,protect=protect)==config)
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError):
+            return False
+    return ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify)
+
+
 def bind_protected_native_review_context(evaluator,config_path,config_sha256,administrator_sid,*,
                                          protect=protected,now_ns=time.time_ns,
                                          observe_process=local_process_identity):
@@ -731,6 +810,7 @@ def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,co
     evaluator=bind_protected_host_configuration(evaluator,path,config_sha256,administrator_sid)
     evaluator=bind_protected_clock_observations(evaluator,path,config_sha256,administrator_sid)
     evaluator=bind_protected_worker_resource_facts(evaluator,path,config_sha256,administrator_sid)
+    evaluator=bind_protected_trial_inventory(evaluator,path,config_sha256,administrator_sid)
     evaluator=bind_protected_native_review_context(evaluator,path,config_sha256,administrator_sid)
     if installed_manifest is not None:
         from .ua_host_entry import _load_installed_binding
