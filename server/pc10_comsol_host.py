@@ -6,6 +6,10 @@ import time
 from uuid import uuid4
 
 
+class ReturnedSolverError(RuntimeError):
+    """Explicit failure of the original solver call after its return was observed."""
+
+
 class OwnedComsolWorker:
     route = "comsol_java_mph"
 
@@ -21,6 +25,9 @@ class OwnedComsolWorker:
         self.job = self.connection = self.controller = None
         self.events = []
         self.call_return = None
+        # Optional enrolled host resource observation. No new process or
+        # replacement for independent deadline protection.
+        self.observe_live = None
 
     def launch(self):
         import pywintypes
@@ -75,9 +82,13 @@ class OwnedComsolWorker:
         self.connection.send_bytes(json.dumps(data, allow_nan=False).encode())
 
     def _receive(self, action, record):
+        next_observation = time.monotonic() + 2.0
         while not self.connection.poll(.2):
             if self.job.active() == 0:
                 raise EOFError("owned worker exited before response")
+            if action != "exit" and self.observe_live is not None and time.monotonic() >= next_observation:
+                self.observe_live()
+                next_observation = time.monotonic() + 2.0
         response = json.loads(self.connection.recv_bytes(65536))
         if (not isinstance(response, dict) or response.get("worker_pid") != self.job.pid
                 or response.get("action") != action or type(response.get("at_ns")) is not int
@@ -102,7 +113,7 @@ class OwnedComsolWorker:
             self._send(dict(self.preparation, action="prepare"))
             return self._ok(self._receive("prepare", record))
 
-    def solve_once(self, *, arm, started, returned, record):
+    def solve_once(self, *, arm, started, returned, record, before_release=None):
         nonce = uuid4().hex
         self._send({"action": "solve", "nonce": nonce})
         ready = self._ok(self._receive("solve", record))
@@ -111,16 +122,24 @@ class OwnedComsolWorker:
         self.recheck()
         arm(ready)  # durable host intent + watchdog, BEFORE sending release
         self.recheck()
+        if before_release is not None:
+            before_release()
         self._send({"action": "release", "nonce": nonce})
         observed = self._ok(self._receive("solve", record))
         if observed.get("phase") != "call_started" or observed.get("nonce") != nonce:
             raise RuntimeError("original solver call start not observed")
         started(observed)
         response = self._receive("solve", record)
-        if response.get("nonce") != nonce or type(response.get("call_end_ns")) is not int:
+        if (response.get("nonce") != nonce or response.get("phase") != "call_return"
+                or type(response.get("ok")) is not bool
+                or type(response.get("call_start_ns")) is not int
+                or type(response.get("call_end_ns")) is not int
+                or not observed["at_ns"] <= response["call_start_ns"] <= response["call_end_ns"] <= response["at_ns"]):
             raise RuntimeError("original solver call return not observed")
         self.call_return = response
         returned(response)  # retain a real call end even on a solver exception
+        if response.get("phase") == "call_return" and response.get("ok") is False:
+            raise ReturnedSolverError("native worker error: " + str(response.get("error", response)))
         return self._ok(response)
 
     def save_and_close(self, record):
