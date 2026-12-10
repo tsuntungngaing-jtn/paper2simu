@@ -250,9 +250,11 @@ def _mutate_function(fn, anchor, replacement):
     import textwrap
     src=textwrap.dedent(inspect.getsource(fn))
     assert src.count(anchor)==1, "mutation anchor missing or ambiguous"
-    scope=dict(fn.__globals__)
-    exec(compile(src.replace(anchor,replacement,1),"<edr009-test-mutant>","exec"),scope)
-    return scope[fn.__name__]
+    local={}
+    # Definition is isolated in locals; the function reads the original
+    # module globals so the existing controlled boundary patches still work.
+    exec(compile(src.replace(anchor,replacement,1),"<edr009-test-mutant>","exec"),fn.__globals__,local)
+    return local[fn.__name__]
 
 
 def test_edr009_mutant_reject_verified_busy_claim_is_killed():
