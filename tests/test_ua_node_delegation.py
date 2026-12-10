@@ -153,8 +153,17 @@ class NodeDelegationTests(TestCase):
 
     def test_resource_expansion_and_legacy_role_rejected(self):
         bad=copy.deepcopy(self.resource);bad["current_admission"]["epoch_id"]="changed"
+        # Exercise the original public node-capability verifier itself, not
+        # only the producer path which now checks its exact artifact first.
+        with self.assertRaisesRegex(PermissionError,"resource receipt differs"):
+            read_node_delegation(self.config,ADMIN,[self.output],protect=self.protect,
+                                 now_ns=lambda:self.now,resource=bad)
         ref=self.config["resource_receipt"]
         self.config["resource_receipt"]=self.write("resource-other.json",bad)
+        from server.ua_node_delegation import read_project_artifact
+        with self.assertRaisesRegex(PermissionError,"resource receipt differs"):
+            read_project_artifact(self.config,ADMIN,self.config["resource_receipt"],"RESOURCE",
+                                  roots=[self.output],protect=self.protect,now_ns=lambda:self.now)
         with self.assertRaisesRegex(PermissionError,"resource receipt differs"):
             self.issue("UA_PROJECT_GRANT")
         self.config["resource_receipt"]=ref

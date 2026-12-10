@@ -110,6 +110,12 @@ STRICT_ENTRY_MUTANTS = {
         'require(True,'),
 }
 NODE_MUTANTS = {
+    'delegate_publication_ignore_exact_slot': ('ua_node_delegation.py',
+        'require(Path(ref["path"])==expected and str(ref["path"])==str(expected),',
+        'require(True,'),
+    'delegate_publication_ignore_resource_derivation': ('ua_node_delegation.py',
+        'require(value==derived,"derived project resource receipt differs from original delegation")',
+        'require(True,"derived project resource receipt differs from original delegation")'),
     'delegate_publication_ignore_conflict': ('ua_node_delegation.py',
         'require(validate(actual) is True,"conflicting original delegated artifact")',
         'require(True,"conflicting original delegated artifact")'),

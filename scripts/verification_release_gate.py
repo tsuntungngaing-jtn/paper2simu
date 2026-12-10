@@ -6,7 +6,12 @@ TESTS=['test_recovery_memory.py','test_release.py','test_multi_agent_v051.py','t
 
 
 def invoke(args,cwd=ROOT,timeout=240):
-    p=subprocess.run(args,cwd=cwd,check=True,capture_output=True,text=True,timeout=timeout)
+    p=subprocess.run(args,cwd=cwd,capture_output=True,text=True,timeout=timeout)
+    if p.returncode:
+        # Offline test output only; keep failure evidence rather than a bare
+        # CalledProcessError which hides survived/errored mutation IDs.
+        raise RuntimeError("offline verification command failed (exit %d)\n%s\n%s" %
+                           (p.returncode,p.stdout[-24000:],p.stderr[-4000:]))
     return p.stdout.strip()
 
 
