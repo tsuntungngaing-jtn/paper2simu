@@ -957,7 +957,7 @@ class ProductionComposition(TestCase):
                 evaluator=bind_protected_clock_observations(science,self.config_path,sha_file(self.config_path),
                     self.admin,protect=lambda p,sid:Path(p),now_ns=lambda:self.now)
                 evaluator=bind_protected_worker_resource_facts(evaluator,self.config_path,
-                    sha_file(self.config_path),self.admin,protect=lambda p,sid:Path(p),now_ns=wall_clock,
+                    sha_file(self.config_path),self.admin,protect=lambda p,sid:Path(p),now_ns=lambda:self.now,
                     observe_process=lambda pid: self.workers[-1].identity)
                 if delegated_first:
                     evaluator=bind_protected_first_clock_contract(evaluator,self.config_path,
