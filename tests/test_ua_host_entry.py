@@ -188,3 +188,46 @@ class InstalledHost(TestCase):
                 with self.assertRaises(PermissionError):
                     entry.run_discovered_host("case","op")
             run.assert_not_called()
+
+
+    def test_installed_batch_isolates_hold_and_uncertain_case_without_replay(self):
+        config=dict(project=dict(schema=entry.APPEND_SCHEMA,project_id="p",plan_sha256="a"*64,
+            resource_id="r",controller_root="original",expires_ns=123,
+            cases=[dict(case_id=cid,trials=[]) for cid in ("a","b","c","d")]))
+        binding=(Path("manifest"),dict(source_sha256="a"*64),Path("out"),Path("config"),config)
+        replies=[dict(status="HOLD_ORIGINAL_NATIVE_OPERATION",operation_id="op-a"),
+                 EOFError("lost original response"),dict(status="APPROVED_CASES_COMPLETED",completed=["c"]),
+                 dict(status="AWAITING_APPROVED_CANDIDATES")]
+        with patch.object(entry,"_load_installed_binding",return_value=binding), \
+             patch.object(entry,"source_digest",return_value="a"*64), \
+             patch.object(entry,"run_installed_host",side_effect=replies) as execute:
+            report=entry.run_installed_batch("manifest","b"*64,"admin")
+            self.assertEqual(report["status"],"BATCH_PENDING")
+            self.assertEqual([r["status"] for r in report["cases"]],
+                ["HOLD_ORIGINAL_NATIVE_OPERATION","ORIGINAL_CASE_UNRESOLVED",
+                 "APPROVED_CASES_COMPLETED","AWAITING_APPROVED_CANDIDATES"])
+            self.assertEqual(report["cases"][1]["native_execution"],"UNKNOWN")
+            self.assertEqual([call.kwargs["case_id"] for call in execute.call_args_list],["a","b","c","d"])
+            self.assertEqual(execute.call_count,4)
+            self.assertFalse(report["native_execution_authorized"])
+            execute.reset_mock()
+            execute.side_effect=[dict(status="APPROVED_CASES_COMPLETED")]*4
+            self.assertEqual(entry.run_installed_batch("manifest","b"*64,"admin")["status"],"BATCH_SETTLED")
+            self.assertEqual(execute.call_count,4)
+            execute.reset_mock()
+            config["project"]["cases"][1]["case_id"]="A"
+            with self.assertRaises(PermissionError):
+                entry.run_installed_batch("manifest","b"*64,"admin")
+            execute.assert_not_called()
+
+    def test_multi_case_installed_entry_uses_batch_not_global_preflight(self):
+        binding=(Path("manifest"),dict(source_sha256="a"*64),Path("out"),Path("config"),
+            dict(project=dict(cases=[dict(case_id="a"),dict(case_id="b")])))
+        with patch.object(entry,"_load_installed_binding",return_value=binding), \
+             patch.object(entry,"source_digest",return_value="a"*64), \
+             patch.object(entry,"Runtime") as runtime, \
+             patch.object(entry,"run_installed_batch",return_value=dict(status="BATCH_PENDING")) as batch:
+            self.assertEqual(entry.run_installed_host("manifest","b"*64,"admin"),
+                             dict(status="BATCH_PENDING"))
+            batch.assert_called_once_with("manifest","b"*64,"admin",None)
+            runtime.assert_not_called()

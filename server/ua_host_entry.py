@@ -347,8 +347,10 @@ def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_
     if operation_id is not None:
         require(_match_original_operation(config,case_id,operation_id) is not None,
                 "original requested operation not present")
-    me=local_process_identity(os.getpid())
     project=config["project"]
+    if case_id is None and len(project.get("cases",[]))>1:
+        return run_installed_batch(manifest_path,manifest_sha256,administrator_sid,expected_execution_host)
+    me=local_process_identity(os.getpid())
     runtime=Runtime(output_root=output)
     try:
         # Preserve actual existing environment enrollment; never overwrite it
@@ -375,6 +377,47 @@ def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_
             commissioning_ref=m["commissioning"],**({"case_id":case_id} if case_id is not None else {}))
     finally:
         runtime.executor.shutdown(wait=False,cancel_futures=True)
+
+
+def run_installed_batch(manifest_path,manifest_sha256,administrator_sid,expected_execution_host=None):
+    """Advance original cases through the existing selected-case entry.
+
+    Each case reopens the pinned manifest and original ledger. Local HOLD
+    or exception does not suppress other cases; shared-resource fencing
+    remains mandatory. No replacement IDs, clocks or claims.
+    """
+    _,manifest,_,_,config=_load_installed_binding(manifest_path,manifest_sha256,
+        administrator_sid,expected_execution_host)
+    require(manifest["source_sha256"]==source_digest(),
+            "original approved installed-host deployment differs")
+    from .ua_case_cycle import project_sha256
+    project=config["project"]
+    cases=project["cases"]
+    require(isinstance(cases,list) and cases,"original batch case inventory required")
+    ids=[c["case_id"] for c in cases]
+    require(all(isinstance(cid,str) and cid.strip() for cid in ids)
+            and len({cid.casefold() for cid in ids})==len(ids),
+            "distinct original batch cases required")
+    results=[]
+    settled={"APPROVED_CASES_COMPLETED","APPROVED_CASES_SETTLED_WITH_FAILURE"}
+    for cid in ids:
+        try:
+            value=run_installed_host(manifest_path,manifest_sha256,administrator_sid,
+                                     expected_execution_host,case_id=cid)
+            require(isinstance(value,dict) and isinstance(value.get("status"),str),
+                    "original case execution result required")
+            results.append(dict(case_id=cid,status=value["status"],result=value))
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,EOFError) as exc:
+            # Failure may follow native reservation; never claim NOT_RUN
+            # or resubmit here. Later passes read the original effect ledger.
+            results.append(dict(case_id=cid,status="ORIGINAL_CASE_UNRESOLVED",
+                                error_type=type(exc).__name__,error=str(exc),
+                                native_execution="UNKNOWN"))
+    complete=all(r["status"] in settled for r in results)
+    return dict(status="BATCH_SETTLED" if complete else "BATCH_PENDING",
+                project_sha256=project_sha256(project),cases=results,
+                expires_ns=project["expires_ns"],scientific_acceptance="NOT_ESTABLISHED",
+                native_execution_authorized=False)
 
 
 LOCAL_LOCATOR_ENV=("PAPER2SIMU_UA_HOST_MANIFEST","PAPER2SIMU_UA_HOST_MANIFEST_SHA256",
@@ -551,6 +594,8 @@ def main():
     mode.add_argument("--prepare-live-role")
     mode.add_argument("--scan-projects")
     mode.add_argument("--watch-projects")
+    mode.add_argument("--batch",action="store_true",help="advance original cases separately")
+    mode.add_argument("--watch-batch",action="store_true",help="revisit original cases until settled or authorization expires")
     parser.add_argument("--project-sha256")
     parser.add_argument("--poll-seconds",type=int,default=10)
     args=parser.parse_args()
@@ -576,6 +621,21 @@ def main():
                         break
                     print(json.dumps(result,ensure_ascii=False,allow_nan=False),flush=True)
                     time.sleep(args.poll_seconds)
+        elif args.batch or args.watch_batch:
+            import time
+            supplied=[args.manifest,args.manifest_sha256,args.administrator_sid]
+            require(all(supplied) and not any((args.case,args.operation,args.discover_case,
+                    args.discover_operation,args.project_sha256)) and 1<=args.poll_seconds<=300,
+                    "exact original installed batch manifest required")
+            while True:
+                result=run_installed_batch(*supplied,args.expected_execution_host)
+                if args.batch or result["status"]=="BATCH_SETTLED":
+                    break
+                if time.time_ns()>=result["expires_ns"]:
+                    result=dict(result,status="BATCH_AUTHORIZATION_EXPIRED")
+                    break
+                print(json.dumps(result,ensure_ascii=False,allow_nan=False),flush=True)
+                time.sleep(args.poll_seconds)
         elif args.discover_case is not None or args.discover_operation is not None:
             if not (args.discover_case and args.discover_operation):
                 parser.error("both --discover-case and --discover-operation required")

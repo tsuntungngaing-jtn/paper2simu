@@ -192,3 +192,8 @@ Use the actual protected controller snapshot and original project inventory tran
 ### WP04 — original authorization and additive deployment commissioning (DT-020)
 
 Baseline 8c06e70: five CI passed, 1051 pytest passed, 64/64 mutations and TLC PASS. Code Clinic v0.3.0 ARE01/04/06/07, AR07/09. The original signed grant and resource remain unchanged. Commissioning can now occupy an additive deployment-fingerprint slot only after verifying the original signed predecessor and retained copies; old receipt remains readable under its exact original deployment. Independent commissioning still required for changed fingerprints; no new administrator grant, original budget or history mutation. Controlled upgrade/downgrade/replay and wrong-receipt regression plus mutation. Actual OS service rebinding and cross-version database migrations remain unverified. Exact-head CI pending.
+
+
+### WP06 — installed batch entry
+
+Code Clinic ARE02/06/08, AR05/11. The installed host automatically advances multi-case projects one original case at a time, with --batch and --watch-batch. Each case reuses existing manifest, authority, Coordinator/Clock and operation IDs; a local HOLD or exception does not suppress other cases, while shared-resource claims fence writes. Uncertain effects remain UNKNOWN; no replacement native operation. Watch stops on original authorization expiry. Controlled entry tests and two targeted mutants; actual multi-case native and independent role lifecycle remain NOT_RUN. WP04 malformed predecessor receipt regression fixed in 7728cd5, exact-head CI pending.
