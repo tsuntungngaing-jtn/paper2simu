@@ -115,6 +115,14 @@ STRICT_ENTRY_MUTANTS = {
         'require(_match_original_operation(config,case_id,operation_id) is not None,',
         'require(True,'),
 }
+NATIVE_REVIEW_MUTANTS = {
+    'native_review_serialize_distinct_providers': ('ua_native_review.py',
+        'if dispatch and len({gateways[role].enrollment["provider_instance"] for role in bindings})==len(bindings):',
+        'if False:'),
+    'native_review_ignore_independent_denial': ('ua_native_review.py',
+        'and decision["decision"]=="ALLOW",',
+        ','),
+}
 SCIENCE_MUTANTS = {
     'scientific_live_dispatch_unprepared': ('ua_scientific_gateway.py',
         'if receipt_only:\n                # The fixed live pipe',
@@ -192,6 +200,7 @@ def run(root=ROOT):
             ("server", ["tests/test_ua_live_authority.py"], LIVE_MUTANTS),
             ("server", ["tests/test_ua_node_delegation.py"], NODE_MUTANTS),
             ("server", ["tests/test_ua_scientific_gateway.py"], SCIENCE_MUTANTS),
+            ("server", ["tests/test_ua_gateway_review.py"], NATIVE_REVIEW_MUTANTS),
             ("server", ["tests/test_ua_host_entry.py"], STRICT_ENTRY_MUTANTS),
             ("server", ["tests/test_native_clock_terminal_settlement.py"], CLOCK_MUTANTS),
         )

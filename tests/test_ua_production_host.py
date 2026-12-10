@@ -473,8 +473,8 @@ class ProductionComposition(TestCase):
     def test_production_composition_wait_sign_solve_reopen_resume(self):
         result=self.execute(launch=True)
         self.assertEqual(result["status"],"APPROVED_CASES_COMPLETED")
-        self.assertEqual(self.started_calls,["A05","A07"])
-        self.assertEqual(self.waits,["A05","A07"])
+        self.assertCountEqual(self.started_calls,["A05","A07"])
+        self.assertCountEqual(self.waits,["A05","A07"])
         self.assertEqual(len(self.workers),1)
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
         self.assertEqual(self.clock.status()["remaining_settled_ns"],14360*NS)
@@ -487,7 +487,7 @@ class ProductionComposition(TestCase):
         self.assertGreater(self.authority_checks.count("ua_native_independent_review_record"),2)
         self.assertEqual(self.execute(),result)
         self.assertEqual(len(self.workers),1)
-        self.assertEqual(self.started_calls,["A05","A07"])
+        self.assertCountEqual(self.started_calls,["A05","A07"])
 
     def test_enrolled_entry_uses_original_history_without_reopening_role_services(self):
         with self.assertRaisesRegex(PermissionError,"two actual independently enrolled role launches required"):
@@ -498,7 +498,7 @@ class ProductionComposition(TestCase):
         self.assertEqual(result["status"],"APPROVED_CASES_COMPLETED")
         self.assertEqual(self.execute(launch=True,without_launchers=True),result)
         self.assertEqual(self.gateway_opened,["A05","A07"])
-        self.assertEqual(self.started_calls,["A05","A07"])
+        self.assertCountEqual(self.started_calls,["A05","A07"])
         self.assertEqual(len(self.workers),1)
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
 
@@ -531,7 +531,7 @@ class ProductionComposition(TestCase):
         self.assertEqual(summary.read_bytes(),original)
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
         self.assertEqual(self.clock.status()["remaining_settled_ns"],14360*NS)
-        self.assertEqual(self.started_calls,["A05","A07"])
+        self.assertCountEqual(self.started_calls,["A05","A07"])
         self.assertEqual(self.gateway_opened,["A05","A07"])
         self.assertEqual(len(self.workers),1)
         self.assertEqual(self.execute(launch=True,without_launchers=True),recovered)
@@ -633,7 +633,7 @@ class ProductionComposition(TestCase):
         with self.assertRaisesRegex(ValueError,"native_clock_event verification rejected"):
             self.execute()
         self.assertEqual(len(self.workers),1)
-        self.assertEqual(self.started_calls,["A05","A07"])
+        self.assertCountEqual(self.started_calls,["A05","A07"])
         path.write_bytes(original)
         self.assertEqual(self.execute(),result)
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
@@ -1092,7 +1092,9 @@ class ProductionComposition(TestCase):
             self.assertEqual(node_path.read_bytes(),original_node)
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],80*NS)
         self.assertEqual(self.clock.status()["remaining_settled_ns"],14320*NS)
-        self.assertEqual(self.started_calls,["A05","A07","A05","A07"])
+        self.assertEqual(len(self.started_calls),4)
+        for i in (0,2):
+            self.assertCountEqual(self.started_calls[i:i+2],["A05","A07"])
         self.assertEqual(len(self.workers),2)
         self.assertEqual(len(self.c.inspect()),2)
         self.assertTrue(all(row["released"] for row in self.c.inspect()))
@@ -1111,7 +1113,9 @@ class ProductionComposition(TestCase):
         self.preparation_ns=360*NS
         result=self.execute()
         self.assertEqual(result["status"],"APPROVED_CASES_COMPLETED")
-        self.assertEqual(self.started_calls,["A05","A07","A05","A07"])
+        self.assertEqual(len(self.started_calls),4)
+        for i in (0,2):
+            self.assertCountEqual(self.started_calls[i:i+2],["A05","A07"])
         self.assertEqual(len(self.workers),1)
         self.assertEqual(len(self.c.inspect()),1)
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
@@ -1127,7 +1131,7 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.workers,[])
         self.resource_observation["services"][0]["StartMode"]="Disabled"
         self.assertEqual(self.execute()["status"],"APPROVED_CASES_COMPLETED")
-        self.assertEqual(self.started_calls,["A05","A07"])
+        self.assertCountEqual(self.started_calls,["A05","A07"])
 
     def test_production_missing_signer_fails_before_claim(self):
         self.missing_signer="A07"
@@ -1135,7 +1139,7 @@ class ProductionComposition(TestCase):
             self.execute()
         self.assertEqual(self.c.inspect(),[])
         self.assertEqual(self.workers,[])
-        self.assertEqual(self.started_calls,["A05","A07"])
+        self.assertCountEqual(self.started_calls,["A05","A07"])
 
     def test_production_denied_project_and_independent_veto(self):
         self.deny_project=True
@@ -1190,4 +1194,4 @@ class ProductionComposition(TestCase):
         self.assertFalse(self.summary.exists())
         self.assertEqual(self.execute()["status"],"HOLD_ORIGINAL_NATIVE_OPERATION")
         self.assertEqual(len(self.workers),1)
-        self.assertEqual(self.started_calls,["A05","A07"])
+        self.assertCountEqual(self.started_calls,["A05","A07"])

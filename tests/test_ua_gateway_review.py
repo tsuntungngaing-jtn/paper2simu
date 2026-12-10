@@ -10,7 +10,8 @@ import time
 from server.host_gateway import HostGateway
 from server.historical_evidence import canonical
 from server.review_authority import ReviewAuthority, content_digest
-from server.ua_native_review import gateway_native_review_authority
+from server.ua_native_review import gateway_native_review_authority, _gateway_decisions
+from threading import Barrier
 
 
 class NativeGatewayReview(TestCase):
@@ -154,3 +155,85 @@ class NativeGatewayReview(TestCase):
             self.assertTrue(g3.verify_receipt(second))
             self.assertEqual(calls,["thread","thread"])
             self.assertEqual(approvals[-1],expected)
+
+
+
+class ConcurrentNativeReview(TestCase):
+    """Two separate durable Gateways, controlled providers; no field claim."""
+    def _fixture(self, root, *, deny=None, lost=None):
+        work=root/"work"; work.mkdir()
+        scope=dict(operation_id="native-op",case_id="case",plan_sha256="a"*64)
+        auth=ReviewAuthority("a"*64,"b"*64,lambda kind,payload:True)
+        gate=Barrier(2,timeout=5)
+        gateways,bindings,starts={},{},{}
+        def create(role):
+            enrollment=dict(host_id="h",provider_id="codex-app-server",
+                provider_instance="provider-"+role,roles=[role],native_writes=False,
+                provider_acl="READ_ONLY_ENFORCED",expires_at=time.time()+1000)
+            b=dict(task_id="task",plan_sha256=scope["plan_sha256"],dispatch_id="dispatch-"+role,
+                operation_id=scope["operation_id"],host_id="h",
+                host_enrollment_sha256=content_digest(enrollment),role=role,scope="independent_review")
+            b["idempotency_key"]=content_digest({k:b[k] for k in
+                ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+            prompt="a04_submit_independent_review "+canonical(scope).decode()
+            starts[role]=0
+            def start_thread(cwd):
+                starts[role]+=1
+                return "thread-"+role
+            def start_turn(thread,text):
+                # Both independent providers must start before either can
+                # finish. A sequential dispatcher fails this controlled oracle.
+                gate.wait()
+                if lost==role:
+                    raise TimeoutError("controlled original turn response lost")
+                return "turn-"+role
+            def read_turn(thread,turn):
+                decision=dict(decision="DENY" if deny==role else "ALLOW",
+                    scope_sha256=content_digest(scope),reason="controlled "+role,
+                    evidence_sha256=["c"*64])
+                return dict(thread_id=thread,turn_id=turn,status="completed",
+                    input_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
+                    outputs=[{"text":json.dumps(decision)}])
+            g=HostGateway(root/(role+".db"),enrollment=enrollment,
+                roster={b["idempotency_key"]:dict(binding=b,prompt=prompt)},authority=auth,
+                client=SimpleNamespace(start_thread=start_thread,start_turn=start_turn,read_turn=read_turn),
+                cwd=work,receipt_key=b"x"*32)
+            return g,b
+        for role in ("A05","A07"):
+            gateways[role],bindings[role]=create(role)
+        return auth,gateways,bindings,scope,starts
+
+    def test_concurrent_original_reviews_and_replay(self):
+        with TemporaryDirectory() as d:
+            auth,gs,bs,scope,starts=self._fixture(Path(d))
+            first=_gateway_decisions(auth,gs,bs,scope,dispatch=True)
+            self.assertEqual(set(first[0]),{"A05","A07"})
+            self.assertEqual(first,_gateway_decisions(auth,gs,bs,scope,dispatch=True))
+            self.assertEqual(starts,{"A05":1,"A07":1})
+
+    def test_second_invalid_binding_never_starts_first(self):
+        with TemporaryDirectory() as d:
+            auth,gs,bs,scope,starts=self._fixture(Path(d))
+            bs["A07"]=dict(bs["A07"],operation_id="different")
+            with self.assertRaisesRegex(PermissionError,"does not bind original"):
+                _gateway_decisions(auth,gs,bs,scope,dispatch=True)
+            self.assertEqual(starts,{"A05":0,"A07":0})
+
+    def test_independent_denial_cannot_become_allow(self):
+        with TemporaryDirectory() as d:
+            auth,gs,bs,scope,starts=self._fixture(Path(d),deny="A07")
+            for _ in range(2):
+                with self.assertRaisesRegex(PermissionError,"did not allow"):
+                    _gateway_decisions(auth,gs,bs,scope,dispatch=True)
+            self.assertEqual(starts,{"A05":1,"A07":1})
+
+    def test_lost_original_response_retains_other_role_without_replay(self):
+        with TemporaryDirectory() as d:
+            auth,gs,bs,scope,starts=self._fixture(Path(d),lost="A05")
+            with self.assertRaisesRegex(TimeoutError,"original turn response lost"):
+                _gateway_decisions(auth,gs,bs,scope,dispatch=True)
+            self.assertEqual(gs["A05"]._row(bs["A05"]["idempotency_key"])[1],"RESERVED")
+            self.assertEqual(gs["A07"]._row(bs["A07"]["idempotency_key"])[1],"TERMINAL")
+            with self.assertRaises(ValueError):
+                _gateway_decisions(auth,gs,bs,scope,dispatch=True)
+            self.assertEqual(starts,{"A05":1,"A07":1})

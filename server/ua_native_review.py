@@ -244,8 +244,26 @@ def _gateway_decisions(independent, gateways, bindings, scope, *, dispatch=False
             prompt=gateway.approved_prompt(binding)
             check(exact_scope in prompt and "a04_submit_independent_review" in prompt,
                   "approved reviewer prompt must bind scope and actual role signer tool")
-        raw=(gateway.dispatch_or_lookup(binding) if dispatch else gateway.lookup_original(binding))
-        receipt=json.loads(raw)
+    # Validate both immutable bindings before either independent provider is
+    # dispatched. Separate role transports can work concurrently; waiting for
+    # A05 before starting A07 consumes A05's signed approval lifetime.
+    # Shared legacy transports retain serial access. Never retry an uncertain
+    # dispatch here: the original Gateway owns all call identities and recovery.
+    if dispatch and len({gateways[role].enrollment["provider_instance"] for role in bindings})==len(bindings):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=len(bindings)) as pool:
+            pending={role:pool.submit(gateways[role].dispatch_or_lookup,binding)
+                     for role,binding in bindings.items()}
+            raw_results={role:future.result() for role,future in pending.items()}
+    else:
+        raw_results={role:(gateways[role].dispatch_or_lookup(binding) if dispatch
+                           else gateways[role].lookup_original(binding))
+                     for role,binding in bindings.items()}
+    # Both results must pass the original receipt, scope and identity checks.
+    # No native grant or signature is synthesized by the concurrent dispatcher.
+    for role,binding in bindings.items():
+        gateway=gateways[role]
+        receipt=json.loads(raw_results[role])
         check(gateway.verify_receipt(receipt)
               and receipt.get("host_binding")==binding
               and receipt.get("identity_kind")=="app_server_thread_worker"
