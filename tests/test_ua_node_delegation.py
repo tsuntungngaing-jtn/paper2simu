@@ -261,3 +261,71 @@ class NodeDelegationTests(TestCase):
         with self.assertRaises(PermissionError):
             run(c_request)
         self.assertEqual(target.read_bytes(),b"{}")
+
+
+    def test_actual_gateway_produces_independent_project_signatures(self):
+        import hashlib
+        from types import SimpleNamespace
+        from server.host_gateway import HostGateway
+        from server.review_authority import content_digest
+        from server.ua_scientific_gateway import (scientific_prompt,PROJECT_REVIEW_KINDS,
+                                                  issue_independent_project_review)
+        provider_sid="S-1-5-21-100-200-300-1010"
+        reviewer_identity=dict(sid=REVIEWER,pid=99,birth_ns=1)
+        workspace=self.root/"scientific-evidence";workspace.mkdir()
+        evidence=[self.write("scientific-evidence/physical.json",dict(original=True))]
+        obs=dict(pid=77,process_birth_id="1",os_identity=provider_sid,provider_instance="scientist")
+        config_ref=self.write("project-review-config.json",self.config)
+        calls=[]
+        def gateway_for(purpose,statement,decision):
+            kind=PROJECT_REVIEW_KINDS[purpose]
+            prompt=scientific_prompt(kind,statement,evidence)
+            enrollment=dict(host_id=self.host,provider_id="codex-app-server",provider_instance="scientist",
+                roles=["A05"],native_writes=False,provider_acl="READ_ONLY_ENFORCED",expires_at=time.time()+60)
+            b=dict(task_id="t",plan_sha256=H,dispatch_id=purpose,operation_id="op",host_id=self.host,
+                host_enrollment_sha256=content_digest(enrollment),role="A05",scope="independent_review")
+            b["idempotency_key"]=content_digest({k:b[k] for k in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+            def start(cwd):calls.append((purpose,"start"));return "thread"
+            def turn(th,p):calls.append((purpose,"turn"));return "turn"
+            output=dict(decision=decision,scope_sha256=content_digest(dict(kind=kind,payload=statement)),
+                        reason="controlled independent physical review",evidence_sha256=[evidence[0]["sha256"]])
+            client=SimpleNamespace(start_thread=start,start_turn=turn,read_turn=lambda th,tr:
+                dict(thread_id=th,turn_id=tr,status="completed",outputs=[dict(text=json.dumps(output))],
+                     input_sha256=hashlib.sha256(prompt.encode()).hexdigest()))
+            return HostGateway(self.root/(purpose+"-"+decision+".sqlite"),enrollment=enrollment,
+                roster={b["idempotency_key"]:dict(binding=b,prompt=prompt)},authority=ReviewAuthority(H,I,lambda k,p:True),
+                client=client,cwd=workspace,receipt_key=b"x"*32,isolation_admission=dict(observation=obs))
+        def review(purpose,gateway,key=None,identity=None,live=None):
+            with patch("server.a04_windows_peer.local_process_identity",return_value=identity or reviewer_identity):
+                return issue_independent_project_review(config_ref,ADMIN,[self.output],purpose=purpose,gateway=gateway,
+                    private_key=key or self.keys["independent_reviewer"],observe_process=lambda client:dict(obs),
+                    live_authority=live,protect=self.protect,now_ns=lambda:self.now)
+        purpose="UA_PROJECT_GRANT"
+        statement=grant_statement(self.config,ADMIN,I)
+        denied=gateway_for(purpose,statement,"DENY")
+        with self.assertRaisesRegex(PermissionError,"not ALLOW"):
+            review(purpose,denied)
+        with self.assertRaisesRegex(PermissionError,"not ALLOW"):
+            review(purpose,denied)
+        self.assertEqual(calls,[(purpose,"start"),(purpose,"turn")])
+        allowed=gateway_for(purpose,statement,"ALLOW")
+        with self.assertRaisesRegex(PermissionError,"separate identity"):
+            review(purpose,allowed,identity=dict(reviewer_identity,sid=WRITER))
+        with self.assertRaisesRegex(PermissionError,"separate identity"):
+            review(purpose,allowed,key=self.keys["node_delegate"])
+        actual=review(purpose,allowed)
+        grant=self.issue(purpose,review=actual)
+        self.config["project_grant_receipt"]=self.write("gateway-grant.json",grant)
+        config_ref=self.write("project-review-config.json",self.config)
+        self.assertTrue(signed_project_authority(self.config,self.base(),ADMIN,[self.output],
+            now_ns=lambda:self.now,protect=self.protect).verify("ua_project_grant",project_grant(self.project)))
+        purpose="UA_PROJECT_COMMISSIONING"
+        commissioning=gateway_for(purpose,commissioning_statement(self.config,ADMIN,self.live),"ALLOW")
+        actual=review(purpose,commissioning,live=self.live)
+        packet=self.issue(purpose,review=actual)
+        ref=self.write("gateway-commissioning.json",packet)
+        self.assertTrue(open_commissioned_authority(self.config,self.resource,self.base(),ADMIN,ref,
+            protect=self.protect,now_ns=lambda:self.now).verify("ua_original_resource_receipt",
+                dict(reference=self.config["resource_receipt"],receipt=self.resource)))
+        self.assertEqual(calls.count(("UA_PROJECT_GRANT","turn")),2) # denied and separate approved test roster
+        self.assertEqual(calls.count(("UA_PROJECT_COMMISSIONING","turn")),1)

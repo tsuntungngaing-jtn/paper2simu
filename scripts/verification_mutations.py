@@ -124,6 +124,9 @@ SCIENCE_MUTANTS = {
         ','),
 }
 NODE_MUTANTS = {
+    'project_review_ignore_scientific_deny': ('ua_scientific_gateway.py',
+        'require(evaluator.verify(kind,statement) is True,"actual independent scientific project review not ALLOW")',
+        'require(True,"actual independent scientific project review not ALLOW")'),
     'delegate_publication_ignore_exact_slot': ('ua_node_delegation.py',
         'require(Path(ref["path"])==expected and str(ref["path"])==str(expected),',
         'require(True,'),

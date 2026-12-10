@@ -252,6 +252,39 @@ def _delegate_identity(node,trust,private_key):
     return identity
 
 
+def reviewable_delegated_statement(config,administrator_sid,roots,*,purpose,index_sha256,
+                                   live_authority=None,protect=protected,now_ns=time.time_ns):
+    """Original deterministic statement builder for BOTH independent reviewer
+    and resource delegate. This authenticates scope, not a scientific decision.
+    """
+    require(digest(index_sha256),"exact current evidence index required")
+    roots=_coordinator_roots(roots)
+    _,resource=read_project_artifact(config,administrator_sid,config["resource_receipt"],"RESOURCE",
+                                     roots=roots,protect=protect,now_ns=now_ns)
+    node,trust,_,_=read_node_delegation(config,administrator_sid,roots,protect=protect,
+                                      now_ns=now_ns,resource=resource)
+    if purpose=="UA_PROJECT_GRANT":
+        require(live_authority is None,"project grant does not select a live verifier")
+        statement=grant_statement(config,administrator_sid,index_sha256)
+    elif purpose=="UA_PROJECT_COMMISSIONING":
+        from .ua_commissioning_authority import commissioning_statement
+        from .ua_live_authority import validate_enrollment
+        _,grant=read_project_artifact(config,administrator_sid,config["project_grant_receipt"],
+                                      "UA_PROJECT_GRANT",roots=roots,protect=protect,now_ns=now_ns)
+        delegated_packet_signers(grant,trust,grant_statement(config,administrator_sid,index_sha256),node)
+        validate_enrollment(live_authority,trust,administrator_sid)
+        registry=protect(config["a04_registry"],administrator_sid)
+        protect(registry.parent,administrator_sid)
+        writers={row["sid"] for row in json.loads(registry.read_bytes())}
+        require(live_authority["server_identity"]["sid"] not in
+                    writers|{node["statement"]["delegate_sid"],administrator_sid},
+                "delegate, writer and independent live evaluator must be separate")
+        statement=commissioning_statement(config,administrator_sid,live_authority)
+    else:
+        raise PermissionError("unsupported delegated packet purpose")
+    return node,trust,statement
+
+
 def issue_delegated_packet(config,administrator_sid,roots,*,purpose,index_sha256,
                            review,private_key,live_authority=None,protect=protected,now_ns=time.time_ns):
     """Resource delegate service-side producer, with a real independent review.
@@ -267,27 +300,11 @@ def issue_delegated_packet(config,administrator_sid,roots,*,purpose,index_sha256
     review=json.loads(canonical(review))
     live_authority=json.loads(canonical(live_authority))
     roots=_coordinator_roots(roots)
-    _,resource=read_project_artifact(config,administrator_sid,config["resource_receipt"],"RESOURCE",
-                                     roots=roots,protect=protect,now_ns=now_ns)
-    node,trust,_,_=read_node_delegation(config,administrator_sid,roots,protect=protect,
-                                      now_ns=now_ns,resource=resource)
+    node,trust,statement=reviewable_delegated_statement(config,administrator_sid,roots,
+        purpose=purpose,index_sha256=index_sha256,live_authority=live_authority,
+        protect=protect,now_ns=now_ns)
     n=node["statement"];principal=n["delegate_principal"]
     identity=_delegate_identity(node,trust,private_key)
-    if purpose=="UA_PROJECT_GRANT":
-        require(live_authority is None,"project grant does not select a live verifier")
-        statement=grant_statement(config,administrator_sid,index_sha256)
-    elif purpose=="UA_PROJECT_COMMISSIONING":
-        from .ua_commissioning_authority import commissioning_statement
-        from .ua_live_authority import validate_enrollment
-        _,grant=read_project_artifact(config,administrator_sid,config["project_grant_receipt"],
-                                      "UA_PROJECT_GRANT",roots=roots,protect=protect,now_ns=now_ns)
-        delegated_packet_signers(grant,trust,grant_statement(config,administrator_sid,index_sha256),node)
-        validate_enrollment(live_authority,trust,administrator_sid)
-        require(live_authority["server_identity"]["sid"]!=identity["sid"],
-                "delegate and independent live evaluator must be separate")
-        statement=commissioning_statement(config,administrator_sid,live_authority)
-    else:
-        raise PermissionError("unsupported delegated packet purpose")
     # The independent project reviewer signs the exact intended statement
     # BEFORE the resource-side delegate countersigns it.
     try:
@@ -301,10 +318,10 @@ def issue_delegated_packet(config,administrator_sid,roots,*,purpose,index_sha256
                   signature=base64.b64encode(private_key.sign(canonical(body))).decode())
     packet=dict(statement=statement,review=review,approval=approval)
     delegated_packet_signers(packet,trust,statement,node)
-    current=read_node_delegation(config,administrator_sid,roots,protect=protect,now_ns=now_ns,
-                                 resource=read_project_artifact(config,administrator_sid,config["resource_receipt"],"RESOURCE",
-                                                                roots=roots,protect=protect,now_ns=now_ns)[1])
-    require(current[0]==node and current[1]==trust and local_process_identity(os.getpid())==identity,
+    current=reviewable_delegated_statement(config,administrator_sid,roots,
+        purpose=purpose,index_sha256=index_sha256,live_authority=live_authority,
+        protect=protect,now_ns=now_ns)
+    require(current==(node,trust,statement) and local_process_identity(os.getpid())==identity,
             "original node delegation or delegate identity changed during issuance")
     return packet
 
