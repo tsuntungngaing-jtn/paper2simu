@@ -17,7 +17,7 @@ from server.historical_evidence import canonical
 from server.review_authority import ReviewAuthority,content_digest
 from server.ua_live_authority import SignedLiveDecisionProducer,PROTOCOL
 from server.ua_scientific_gateway import (scientific_prompt,bind_gateway_scientific_evaluator,
-    scientific_rubric,parse_scientific_prompt)
+    scientific_rubric,parse_scientific_prompt,prepare_live_scientific_evaluator)
 from server.pc10_host_primitives import sha_file
 
 H="a"*64
@@ -82,6 +82,47 @@ class ScientificGatewayTests(TestCase):
         return bind_gateway_scientific_evaluator(self.base,self.gateway,service_sid=SERVICE,
             writer_sids={WRITER},administrator_sid=ADMIN,native_roots=[self.out],
             observe_process=lambda client:dict(self.actual),protect=lambda p,sid:Path(p),**kwargs)
+    def prepare_live(self):
+        return prepare_live_scientific_evaluator(self.base,self.gateway,recheck=lambda:True,
+            service_sid=SERVICE,writer_sids={WRITER},administrator_sid=ADMIN,native_roots=[self.out],
+            observe_process=lambda client:dict(self.actual),protect=lambda p,sid:Path(p))
+
+    def test_prepared_live_rechecks_current_facts_without_provider_readback(self):
+        checks=[]; flags=dict(provider=True,isolation=True)
+        def verify(kind,payload):
+            if kind=="round12_worker_receipt":
+                checks.append(kind)
+                if not flags["provider"]:
+                    raise AssertionError("blocking provider readback inside live challenge")
+            if kind=="round13_active_isolation":
+                return flags["isolation"]
+            return True
+        self.gateway.authority=ReviewAuthority(H,I,verify)
+        live=self.prepare_live()
+        self.assertEqual(checks,["round12_worker_receipt"])
+        flags["provider"]=False
+        with patch.object(self.gateway,"dispatch_or_lookup",side_effect=AssertionError("live dispatch forbidden")):
+            self.assertIs(live.verify(self.kind,self.payload),True)
+        self.assertEqual(checks,["round12_worker_receipt"])
+        self.assertEqual(self.calls,["start","turn","read"])
+        flags["isolation"]=False
+        self.assertIsNone(live.verify(self.kind,self.payload))
+        flags["isolation"]=True
+        self.actual["process_birth_id"]="changed"
+        self.assertIsNone(live.verify(self.kind,self.payload))
+
+    def test_prepared_live_rejects_terminal_receipt_without_authenticated_proof(self):
+        allowed=[False]
+        self.gateway.authority=ReviewAuthority(H,I,
+            lambda kind,payload:allowed[0] if kind=="round12_worker_receipt" else True)
+        live=self.prepare_live()
+        self.assertEqual(self.gateway._row(self.binding["idempotency_key"])[1],"TERMINAL")
+        allowed[0]=True
+        # Terminal bytes alone are insufficient; no late provider lookup
+        # or permission inheritance inside the 30-second challenge.
+        self.assertIsNone(live.verify(self.kind,self.payload))
+        self.assertEqual(self.calls,["start","turn","read"])
+
     def test_live_lookup_only_never_dispatches_and_uses_original_terminal(self):
         live=self.bind(receipt_only=True)
         self.assertIsNone(live.verify(self.kind,self.payload))

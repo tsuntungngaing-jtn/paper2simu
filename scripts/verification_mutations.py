@@ -138,8 +138,14 @@ SCIENCE_MUTANTS = {
         'and decision["scope_sha256"]==key',
         ''),
     'scientific_ignore_provider_receipt_authority': ('ua_scientific_gateway.py',
-        'and gateway.authority.verify("round12_worker_receipt",receipt) is True,',
-        ','),
+        'require(gateway.authority.verify("round12_worker_receipt",receipt) is True,',
+        'require(True,'),
+    'scientific_live_ignore_prepared_receipt': ('ua_scientific_gateway.py',
+        'require(_prepared_receipts.get(key)==content_digest(receipt),',
+        'require(True,'),
+    'scientific_live_repeat_provider_readback': ('ua_scientific_gateway.py',
+        'if receipt_only and _prepared_receipts is not None:',
+        'if False:'),
 }
 NODE_MUTANTS = {
     'scientific_roster_replace_original_task': ('ua_scientific_gateway.py',

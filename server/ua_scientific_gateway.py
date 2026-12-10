@@ -239,7 +239,7 @@ def scientific_project_index(gateway):
 
 def bind_gateway_scientific_evaluator(base,gateway,*,service_sid,writer_sids,administrator_sid,
                                      native_roots,observe_process,protect=protected,kinds=SCIENCE_KINDS,
-                                     receipt_only=False):
+                                     receipt_only=False,_prepared_receipts=None):
     """Bind an already bootstrapped isolated independent Gateway.
 
     The trusted service composition supplies an actual Gateway and its
@@ -285,8 +285,10 @@ def bind_gateway_scientific_evaluator(base,gateway,*,service_sid,writer_sids,adm
                 "actual separate admitted scientific provider required")
         return actual
     original_provider=current_provider()
+    original_authority=gateway.authority
     def recheck():
-        return (protect(gateway.db,service_sid)==db and protect(db.parent,service_sid)==db.parent
+        return (gateway.authority is original_authority
+                and protect(gateway.db,service_sid)==db and protect(db.parent,service_sid)==db.parent
                 and scientific_project_index(gateway)==base.index_sha256
                 and gateway.enrollment==enrollment and gateway.roster==roster
                 and gateway.isolation_admission==isolation and current_provider()==original_provider)
@@ -351,9 +353,18 @@ def bind_gateway_scientific_evaluator(base,gateway,*,service_sid,writer_sids,adm
                     and receipt["identity_kind"]=="app_server_thread_worker"
                     and receipt["actual_identity"]["provider_instance"]==enrollment["provider_instance"]
                     and receipt["provider_observation"]["status"]=="completed"
-                    and receipt["prompt_sha256"]==hashlib.sha256(prompt.encode()).hexdigest()
-                    and gateway.authority.verify("round12_worker_receipt",receipt) is True,
+                    and receipt["prompt_sha256"]==hashlib.sha256(prompt.encode()).hexdigest(),
                     "actual authenticated independent scientific receipt required")
+            if receipt_only and _prepared_receipts is not None:
+                # Preparation authenticated this exact immutable terminal receipt
+                # by reading the original provider turn. The live path checks
+                # durable bytes, MAC, current isolation, roster, provider identity
+                # and evidence again, without another blocking provider RPC.
+                require(_prepared_receipts.get(key)==content_digest(receipt),
+                        "exact previously authenticated terminal receipt required")
+            else:
+                require(gateway.authority.verify("round12_worker_receipt",receipt) is True,
+                        "actual independent provider readback required")
             outputs=receipt["provider_observation"]["outputs"]
             require(isinstance(outputs,list) and len(outputs)==1
                     and isinstance(outputs[0].get("text"),str),"one scientific decision required")
@@ -370,6 +381,8 @@ def bind_gateway_scientific_evaluator(base,gateway,*,service_sid,writer_sids,adm
             _review_findings(doc,decision,hashes)
             if not recheck() or read_evidence(doc["evidence"])!=hashes:
                 return None
+            if not receipt_only and _prepared_receipts is not None:
+                _prepared_receipts[key]=content_digest(receipt)
             return True if decision["decision"]=="ALLOW" else False if decision["decision"]=="DENY" else None
         except Exception:
             # Ambiguous, malformed, stale or unavailable evidence is HOLD,
@@ -378,6 +391,29 @@ def bind_gateway_scientific_evaluator(base,gateway,*,service_sid,writer_sids,adm
         finally:
             lock.release()
     return ReviewAuthority(base.plan_sha256,base.index_sha256,verify)
+
+
+def prepare_live_scientific_evaluator(base,gateway,*,recheck,**args):
+    """Authenticate immutable scientific receipts outside the live challenge.
+
+    The process-local proof map contains receipt digests, never permissions.
+    No caller payload can populate it. Restart authenticates the original
+    provider turns again; a missing proof is HOLD, never a new live dispatch.
+    """
+    require(callable(recheck),"original commissioned live recheck required")
+    proofs={}
+    prepare=bind_gateway_scientific_evaluator(base,gateway,_prepared_receipts=proofs,**args)
+    kinds=args.get("kinds",SCIENCE_KINDS)
+    for task in gateway.roster.values():
+        doc=parse_scientific_prompt(task["prompt"])
+        if doc is not None and doc["request"]["kind"] in kinds:
+            require(recheck(),"original commissioned live inputs changed during preparation")
+            request=doc["request"]
+            prepare.verify(request["kind"],request["payload"])
+    require(recheck(),"original commissioned live inputs changed before serving")
+    # Freeze a copy; the preparation evaluator cannot change live proofs later.
+    return bind_gateway_scientific_evaluator(base,gateway,receipt_only=True,
+                                             _prepared_receipts=dict(proofs),**args)
 
 
 def issue_independent_project_review(config_ref,administrator_sid,roots,*,purpose,gateway,

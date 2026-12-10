@@ -443,7 +443,7 @@ def run_installed_scientific_live_service(manifest_ref,bootstrap_ref,administrat
     from .ua_commissioning_authority import read_commissioning
     from .ua_live_authority import (_matches_live_instance,validate_enrollment,
                                     serve_enrolled_live_authority)
-    from .ua_scientific_gateway import (SCIENCE_KINDS,bind_gateway_scientific_evaluator,
+    from .ua_scientific_gateway import (SCIENCE_KINDS,prepare_live_scientific_evaluator,
                                         scientific_project_index)
     require(isinstance(manifest_ref,dict) and set(manifest_ref)=={"path","sha256"},
             "exact original installed manifest reference required")
@@ -525,17 +525,10 @@ def run_installed_scientific_live_service(manifest_ref,bootstrap_ref,administrat
         args=dict(service_sid=sid,writer_sids=writers|{node["statement"]["delegate_sid"]},
             administrator_sid=administrator_sid,native_roots=roots,
             observe_process=lambda c:c.observation(),protect=protect,kinds=kinds)
-        prepare=bind_gateway_scientific_evaluator(base,gateway,**args)
-        # Existing immutable Gateway calls are the only checkpoint. Long
-        # provider waits happen before the 30s live challenge, not inside it.
-        for task in gateway.roster.values():
-            doc=parse_scientific_prompt(task["prompt"])
-            if doc is not None and doc["request"]["kind"] in kinds:
-                require(recheck(),"original commissioned live inputs changed during preparation")
-                request=doc["request"]
-                prepare.verify(request["kind"],request["payload"])
-        require(recheck(),"original commissioned live inputs changed before serving")
-        evaluator=bind_gateway_scientific_evaluator(base,gateway,receipt_only=True,**args)
+        # Both long provider turns and authenticated terminal readbacks
+        # happen before the bounded challenge. Live requests recheck exact
+        # retained receipt bytes and current host facts without provider RPC.
+        evaluator=prepare_live_scientific_evaluator(base,gateway,recheck=recheck,**args)
         def verify(kind,payload):
             if not recheck():
                 return None
