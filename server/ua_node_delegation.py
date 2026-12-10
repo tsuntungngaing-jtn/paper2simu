@@ -103,7 +103,8 @@ def read_node_delegation(config,administrator_sid,roots,*,protect=protected,now_
     entry=trust["principals"].get(statement["delegate_principal"])
     require(isinstance(entry,dict) and set(entry)=={"role","public_key"}
             and entry["role"]=="node_delegate"
-            and isinstance(statement["delegate_sid"],str) and SID.fullmatch(statement["delegate_sid"]),
+            and isinstance(statement["delegate_sid"],str) and SID.fullmatch(statement["delegate_sid"])
+            and statement["delegate_sid"]!=administrator_sid,
             "actual separately enrolled delegate required")
     delegate_key=base64.b64decode(entry["public_key"],validate=True)
     require(len(delegate_key)==32 and delegate_key not in {reviewer,admin},
@@ -189,6 +190,16 @@ def delegated_packet_signers(packet,trust,expected,node):
     return _dual(packet,trust,expected,"node_delegate",node["statement"]["delegate_principal"])
 
 
+def _delegate_identity(node,trust,private_key):
+    n=node["statement"];principal=n["delegate_principal"]
+    identity=local_process_identity(os.getpid())
+    require(identity["sid"]==n["delegate_sid"] and isinstance(private_key,Ed25519PrivateKey)
+            and private_key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)==
+                base64.b64decode(trust["principals"][principal]["public_key"],validate=True),
+            "actual enrolled delegate service identity and signing key required")
+    return identity
+
+
 def issue_delegated_packet(config,administrator_sid,roots,*,purpose,index_sha256,
                            review,private_key,live_authority=None,protect=protected,now_ns=time.time_ns):
     """Resource delegate service-side producer, with a real independent review.
@@ -208,11 +219,7 @@ def issue_delegated_packet(config,administrator_sid,roots,*,purpose,index_sha256
     node,trust,_,_=read_node_delegation(config,administrator_sid,roots,protect=protect,
                                       now_ns=now_ns,resource=resource)
     n=node["statement"];principal=n["delegate_principal"]
-    identity=local_process_identity(os.getpid())
-    require(identity["sid"]==n["delegate_sid"] and isinstance(private_key,Ed25519PrivateKey)
-            and private_key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)==
-                base64.b64decode(trust["principals"][principal]["public_key"],validate=True),
-            "actual enrolled delegate service identity and signing key required")
+    identity=_delegate_identity(node,trust,private_key)
     if purpose=="UA_PROJECT_GRANT":
         require(live_authority is None,"project grant does not select a live verifier")
         statement=grant_statement(config,administrator_sid,index_sha256)
@@ -245,3 +252,147 @@ def issue_delegated_packet(config,administrator_sid,roots,*,purpose,index_sha256
     require(current[0]==node and current[1]==trust and local_process_identity(os.getpid())==identity,
             "original node delegation or delegate identity changed during issuance")
     return packet
+
+
+# A one-shot service entry, suitable for an already authorized local task
+# runner. It publishes existing consumer artifacts; it neither installs a
+# service nor changes ACLs. Startup configuration is independently pinned.
+SERVICE_SCHEMA="ua-node-delegate-service/1"
+REQUEST_SCHEMA="ua-node-delegate-request/1"
+SERVICE_FIELDS={"schema","administrator_sid","node_delegation","project_grant_trust",
+                "recovery_trust","roots","key_path","publication_root","source_sha256"}
+REQUEST_FIELDS={"schema","host_config","purpose","index_sha256","review","live_authority"}
+PURPOSES={"RESOURCE","UA_PROJECT_GRANT","UA_PROJECT_COMMISSIONING"}
+
+
+def _publish_original(target,value,validate,administrator_sid,protect):
+    """Atomic no-replace publication and validated replay, no new ledger.
+
+    The actual service must already have legal write access to the protected
+    directory. A conflicting file is never deleted, replaced or treated as
+    an authorization. A lost response can read the same valid original.
+    """
+    import hashlib
+    import tempfile
+    root=protect(target.parent,administrator_sid)
+    require(root==target.parent and root.is_dir(),"original publication root required")
+    def existing():
+        p=protect(target,administrator_sid)
+        raw=p.read_bytes()
+        actual=json.loads(raw)
+        require(validate(actual) is True,"conflicting original delegated artifact")
+        return dict(path=str(p),sha256=hashlib.sha256(raw).hexdigest())
+    if os.path.lexists(target):
+        return existing()
+    fd,name=tempfile.mkstemp(prefix=".ua-delegate-",suffix=".tmp",dir=root)
+    stage=Path(name)
+    try:
+        with os.fdopen(fd,"wb") as stream:
+            stream.write(canonical(value));stream.flush();os.fsync(stream.fileno())
+        protect(stage,administrator_sid)
+        try:
+            if os.name=="nt":
+                os.rename(stage,target)
+            else:
+                os.link(stage,target)
+                stage.unlink()
+        except FileExistsError:
+            # Another issuance may already have won. Validate that exact
+            # immutable original rather than replacing it.
+            pass
+        return existing()
+    finally:
+        if stage.exists():
+            stage.unlink()
+
+
+def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=protected,
+                         now_ns=time.time_ns):
+    """Run an actual enrolled delegate request using retained protected inputs.
+
+    The startup pin fixes trust, capability, key, output directory and loaded
+    deployment. A request cannot choose a signer, command or output path.
+    Existing approved resource, grant and commissioning consumers take the
+    published references; no native execution is authorized by this entry.
+    """
+    from .pc10_host_primitives import source_digest
+    from .ua_production_host import validate_host_configuration
+    startup=read_ref(service_ref,administrator_sid,protect=protect)
+    require(isinstance(startup,dict) and set(startup)==SERVICE_FIELDS
+            and startup["schema"]==SERVICE_SCHEMA
+            and startup["administrator_sid"]==administrator_sid
+            and startup["source_sha256"]==source_digest(),
+            "original enrolled node delegate deployment required")
+    roots=_coordinator_roots(startup["roots"])
+    # Both inputs and the fixed output namespace are outside native writable
+    # roots and retain administrator-controlled ACLs.
+    require(_private_ref(service_ref,administrator_sid,roots,protect)==startup,
+            "original delegate startup changed")
+    request=_private_ref(request_ref,administrator_sid,roots,protect)
+    require(isinstance(request,dict) and set(request)==REQUEST_FIELDS
+            and request["schema"]==REQUEST_SCHEMA and request["purpose"] in PURPOSES
+            and digest(request["index_sha256"]),"exact delegated task request required")
+    config=_private_ref(request["host_config"],administrator_sid,roots,protect)
+    validate_host_configuration(config)
+    require(config["source_sha256"]==startup["source_sha256"]
+            and all(config[k]==startup[k] for k in
+                    ("node_delegation","project_grant_trust","recovery_trust")),
+            "task cannot select a different node delegation or deployment")
+    node,trust,_,resource=read_node_delegation(config,administrator_sid,roots,
+                                                protect=protect,now_ns=now_ns)
+    sid=node["statement"]["delegate_sid"]
+    key_path=protect(startup["key_path"],sid)
+    protect(key_path.parent,sid)
+    root=protect(startup["publication_root"],administrator_sid)
+    require(root.is_dir() and all(not p.is_relative_to(r) for p in (key_path,root) for r in roots)
+            and not key_path.is_relative_to(root) and not root.is_relative_to(key_path.parent),
+            "separate private delegate key and publication root required")
+    key=Ed25519PrivateKey.from_private_bytes(key_path.read_bytes())
+    identity=_delegate_identity(node,trust,key)
+    purpose=request["purpose"]
+    project_digest=project_sha256(config["project"])
+    target=root/(project_digest+"-"+purpose.lower()+".json")
+    if purpose=="RESOURCE":
+        require(request["review"] is None and request["live_authority"] is None,
+                "resource derivation is not a review or project grant")
+        value=resource
+        validate=lambda actual: canonical(actual)==canonical(resource)
+    else:
+        review=_private_ref(request["review"],administrator_sid,roots,protect)
+        value=issue_delegated_packet(config,administrator_sid,roots,purpose=purpose,
+            index_sha256=request["index_sha256"],review=review,private_key=key,
+            live_authority=request["live_authority"],protect=protect,now_ns=now_ns)
+        def validate(actual):
+            delegated_packet_signers(actual,trust,value["statement"],node)
+            return canonical(actual["review"])==canonical(review)
+    def recheck():
+        return (_private_ref(service_ref,administrator_sid,roots,protect)==startup
+                and _private_ref(request_ref,administrator_sid,roots,protect)==request
+                and _private_ref(request["host_config"],administrator_sid,roots,protect)==config
+                and read_node_delegation(config,administrator_sid,roots,protect=protect,
+                                         now_ns=now_ns)[0]==node
+                and local_process_identity(os.getpid())==identity)
+    require(recheck(),"original delegate request changed before publication")
+    ref=_publish_original(target,value,validate,administrator_sid,protect)
+    require(recheck(),"original delegate request changed after publication")
+    return dict(status="DELEGATED_ARTIFACT_PUBLISHED",purpose=purpose,project_sha256=project_digest,
+                reference=ref,native_execution="NOT_RUN")
+
+
+def main():
+    import argparse
+    parser=argparse.ArgumentParser(description="Publish one authorized local node delegate artifact")
+    parser.add_argument("--service",required=True)
+    parser.add_argument("--service-sha256",required=True)
+    parser.add_argument("--request",required=True)
+    parser.add_argument("--request-sha256",required=True)
+    parser.add_argument("--administrator-sid",required=True)
+    args=parser.parse_args()
+    require(os.name=="nt","actual local Windows delegate service required")
+    result=run_delegate_request(dict(path=args.service,sha256=args.service_sha256),
+        dict(path=args.request,sha256=args.request_sha256),args.administrator_sid)
+    print(json.dumps(result,ensure_ascii=False))
+
+
+if __name__=="__main__":
+    main()

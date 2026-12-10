@@ -178,3 +178,57 @@ class NodeDelegationTests(TestCase):
         with self.assertRaises(PermissionError):
             read_node_delegation(self.config,ADMIN,[other],protect=self.protect,
                                  now_ns=lambda:self.now,resource=self.resource)
+
+
+    def test_delegate_service_publishes_existing_consumer_artifacts_and_replays(self):
+        from server.ua_node_delegation import run_delegate_request,SERVICE_SCHEMA,REQUEST_SCHEMA
+        from server.pc10_host_primitives import source_digest
+        from cryptography.hazmat.primitives.serialization import PrivateFormat,NoEncryption
+        from server.review_authority import content_digest
+        key_dir=self.root/"private-key";key_dir.mkdir()
+        publication=self.root/"published";publication.mkdir()
+        key_path=key_dir/"delegate.key"
+        key_path.write_bytes(self.keys["node_delegate"].private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+        self.config["source_sha256"]=source_digest()
+        service=self.write("service.json",dict(schema=SERVICE_SCHEMA,administrator_sid=ADMIN,
+            node_delegation=self.config["node_delegation"],project_grant_trust=self.config["project_grant_trust"],
+            recovery_trust=self.config["recovery_trust"],roots=[str(self.output)],key_path=str(key_path),
+            publication_root=str(publication),source_sha256=self.config["source_sha256"]))
+        def make_request(purpose,review=None,live=None):
+            return self.write("request.json",dict(schema=REQUEST_SCHEMA,
+                host_config=self.write("host-config.json",self.config),purpose=purpose,index_sha256=I,
+                review=review,live_authority=live))
+        def run(request):
+            with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
+                return run_delegate_request(service,request,ADMIN,protect=self.protect,
+                                            now_ns=lambda:self.now)
+        resource_request=make_request("RESOURCE")
+        result=run(resource_request)
+        self.assertEqual(result["native_execution"],"NOT_RUN")
+        self.assertEqual(run(resource_request),result)
+        self.config["resource_receipt"]=result["reference"]
+        self.assertEqual(json.loads(Path(result["reference"]["path"]).read_bytes()),self.resource)
+        grant_review=self.write("grant-review.json",self.sign("independent_reviewer",grant_statement(self.config,ADMIN,I)))
+        request=make_request("UA_PROJECT_GRANT",grant_review)
+        grant=run(request)
+        original=Path(grant["reference"]["path"]).read_bytes()
+        self.assertEqual(run(request),grant)
+        self.assertEqual(Path(grant["reference"]["path"]).read_bytes(),original)
+        self.config["project_grant_receipt"]=grant["reference"]
+        self.assertTrue(signed_project_authority(self.config,self.base(),ADMIN,[self.output],
+            now_ns=lambda:self.now,protect=self.protect).verify("ua_project_grant",project_grant(self.project)))
+        review=self.write("commission-review.json",self.sign("independent_reviewer",
+            commissioning_statement(self.config,ADMIN,self.live)))
+        c_request=make_request("UA_PROJECT_COMMISSIONING",review,self.live)
+        c=run(c_request)
+        self.assertEqual(run(c_request),c)
+        self.assertTrue(open_commissioned_authority(self.config,self.resource,self.base(),ADMIN,c["reference"],
+            protect=self.protect,now_ns=lambda:self.now).verify("ua_original_resource_receipt",
+                dict(reference=self.config["resource_receipt"],receipt=self.resource)))
+        self.assertEqual(len(list(publication.iterdir())),3)
+        self.assertEqual(list(key_dir.iterdir()),[key_path])
+        # An already published conflicting artifact is never replaced.
+        target=Path(c["reference"]["path"]);target.write_bytes(b"{}")
+        with self.assertRaises(PermissionError):
+            run(c_request)
+        self.assertEqual(target.read_bytes(),b"{}")
