@@ -90,7 +90,7 @@ def read_node_delegation(config,administrator_sid,roots,*,protect=protected,now_
     host=socket.gethostname().casefold()
     require(isinstance(trust,dict) and set(trust)=={"host_id","resource_id","principals"}
             and trust["host_id"]==host and trust["resource_id"]==project["resource_id"]
-            and isinstance(statement,dict) and set(statement)==NODE_FIELDS
+            and isinstance(statement,dict) and set(statement) in (NODE_FIELDS,NODE_FIELDS|{"publication_root"})
             and statement["purpose"]=="UA_NODE_DELEGATION"
             and statement["host_id"]==host and statement["resource_id"]==project["resource_id"]
             and statement["administrator_sid"]==administrator_sid
@@ -168,9 +168,61 @@ def read_node_delegation(config,administrator_sid,roots,*,protect=protected,now_
             "actual original standing resource template required")
     derived=dict(template,current_admission=dict(admission,
                  schema="current-resource-admission/2",project_sha256=project_sha256(project)))
+    if "publication_root" in statement:
+        publication=protect(statement["publication_root"],statement["delegate_sid"])
+        protect(publication.parent,administrator_sid)
+        require(publication.is_dir()
+                and not any(publication.is_relative_to(root) or root.is_relative_to(publication)
+                            for root in (*roots,controller))
+                and not any(Path(ref["path"]).is_relative_to(publication) for ref in
+                            (config["node_delegation"],config["project_grant_trust"],
+                             statement["resource_template"],statement["recovery_trust"]))
+                and not registry.is_relative_to(publication),
+                "signed delegate publication root must be separate from authority and native state")
     if resource is not None:
         require(resource==derived,"derived project resource receipt differs from original delegation")
     return packet,trust,template,derived
+
+
+def read_project_artifact(config,administrator_sid,ref,purpose,*,roots=None,protect=protected,
+                          now_ns=time.time_ns):
+    """Load an exact protected reference from the signed publication lane.
+
+    Administrator-held legacy artifacts keep their original ACL. New delegated
+    artifacts may be written by the enrolled delegate only in the explicitly
+    signed project-addressed namespace. This loader does not confer permission:
+    grant/commissioning consumers still verify signatures and full scope, and
+    RESOURCE must exactly equal the original administrator template derivation.
+    """
+    require(purpose in {"RESOURCE","UA_PROJECT_GRANT","UA_PROJECT_COMMISSIONING"},
+            "exact project artifact purpose required")
+    if "node_delegation" not in config:
+        path=protect(ref["path"],administrator_sid)
+        protect(path.parent,administrator_sid)
+        return path,read_ref(ref,administrator_sid,protect=protect)
+    if roots is None:
+        # Before opening the Coordinator, find only the original pinned
+        # administrator-held resource template. Its roots are checked again
+        # against the actual Coordinator at the existing consumption boundary.
+        packet=_private_ref(config["node_delegation"],administrator_sid,(),protect)
+        template=_private_ref(packet["statement"]["resource_template"],administrator_sid,(),protect)
+        roots=template["roots"]
+    roots=_coordinator_roots(roots)
+    node,_,_,derived=read_node_delegation(config,administrator_sid,roots,protect=protect,now_ns=now_ns)
+    statement=node["statement"]
+    if "publication_root" in statement:
+        sid=statement["delegate_sid"]
+        root=protect(statement["publication_root"],sid)
+        expected=root/(project_sha256(config["project"])+"-"+purpose.lower()+".json")
+        require(Path(ref["path"])==expected and str(ref["path"])==str(expected),
+                "artifact outside exact signed delegate publication slot")
+    else:
+        sid=administrator_sid
+    path=protect(ref["path"],sid)
+    value=_private_ref(ref,sid,roots,protect)
+    if purpose=="RESOURCE":
+        require(value==derived,"derived project resource receipt differs from original delegation")
+    return path,value
 
 
 def grant_statement(config,administrator_sid,index_sha256):
@@ -215,7 +267,8 @@ def issue_delegated_packet(config,administrator_sid,roots,*,purpose,index_sha256
     review=json.loads(canonical(review))
     live_authority=json.loads(canonical(live_authority))
     roots=_coordinator_roots(roots)
-    resource=_private_ref(config["resource_receipt"],administrator_sid,roots,protect)
+    _,resource=read_project_artifact(config,administrator_sid,config["resource_receipt"],"RESOURCE",
+                                     roots=roots,protect=protect,now_ns=now_ns)
     node,trust,_,_=read_node_delegation(config,administrator_sid,roots,protect=protect,
                                       now_ns=now_ns,resource=resource)
     n=node["statement"];principal=n["delegate_principal"]
@@ -226,7 +279,8 @@ def issue_delegated_packet(config,administrator_sid,roots,*,purpose,index_sha256
     elif purpose=="UA_PROJECT_COMMISSIONING":
         from .ua_commissioning_authority import commissioning_statement
         from .ua_live_authority import validate_enrollment
-        grant=_private_ref(config["project_grant_receipt"],administrator_sid,roots,protect)
+        _,grant=read_project_artifact(config,administrator_sid,config["project_grant_receipt"],
+                                      "UA_PROJECT_GRANT",roots=roots,protect=protect,now_ns=now_ns)
         delegated_packet_signers(grant,trust,grant_statement(config,administrator_sid,index_sha256),node)
         validate_enrollment(live_authority,trust,administrator_sid)
         require(live_authority["server_identity"]["sid"]!=identity["sid"],
@@ -248,7 +302,8 @@ def issue_delegated_packet(config,administrator_sid,roots,*,purpose,index_sha256
     packet=dict(statement=statement,review=review,approval=approval)
     delegated_packet_signers(packet,trust,statement,node)
     current=read_node_delegation(config,administrator_sid,roots,protect=protect,now_ns=now_ns,
-                                 resource=_private_ref(config["resource_receipt"],administrator_sid,roots,protect))
+                                 resource=read_project_artifact(config,administrator_sid,config["resource_receipt"],"RESOURCE",
+                                                                roots=roots,protect=protect,now_ns=now_ns)[1])
     require(current[0]==node and current[1]==trust and local_process_identity(os.getpid())==identity,
             "original node delegation or delegate identity changed during issuance")
     return packet
@@ -324,8 +379,8 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
             and startup["source_sha256"]==source_digest(),
             "original enrolled node delegate deployment required")
     roots=_coordinator_roots(startup["roots"])
-    # Both inputs and the fixed output namespace are outside native writable
-    # roots and retain administrator-controlled ACLs.
+    # Trust inputs remain administrator-controlled; publication is separately
+    # signed and writable only by the actual enrolled delegate identity.
     require(_private_ref(service_ref,administrator_sid,roots,protect)==startup,
             "original delegate startup changed")
     request=_private_ref(request_ref,administrator_sid,roots,protect)
@@ -345,7 +400,9 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
             "actual enrolled delegate service identity required")
     key_path=protect(startup["key_path"],sid,secret=True)
     protect(key_path.parent,sid)
-    root=protect(startup["publication_root"],administrator_sid)
+    require(node["statement"].get("publication_root")==startup["publication_root"],
+            "actual signed delegate publication root required")
+    root=protect(startup["publication_root"],sid)
     require(root.is_dir() and all(not p.is_relative_to(r) for p in (key_path,root) for r in roots)
             and not key_path.is_relative_to(root) and not root.is_relative_to(key_path.parent),
             "separate private delegate key and publication root required")
@@ -375,7 +432,7 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
                                          now_ns=now_ns)[0]==node
                 and local_process_identity(os.getpid())==identity)
     require(recheck(),"original delegate request changed before publication")
-    ref=_publish_original(target,value,validate,administrator_sid,protect)
+    ref=_publish_original(target,value,validate,sid,protect)
     require(recheck(),"original delegate request changed after publication")
     return dict(status="DELEGATED_ARTIFACT_PUBLISHED",purpose=purpose,project_sha256=project_digest,
                 reference=ref,native_execution="NOT_RUN")

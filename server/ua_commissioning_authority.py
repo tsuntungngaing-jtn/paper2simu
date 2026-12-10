@@ -61,6 +61,14 @@ def read_commissioning(config,resource,administrator_sid,commissioning_ref,
     def read(ref):
         require(isinstance(ref,dict) and set(ref)=={"path","sha256"} and digest(ref["sha256"]),
                 "exact protected commissioning reference required")
+        if "node_delegation" in config:
+            from .ua_node_delegation import read_project_artifact
+            for candidate,purpose in ((config["resource_receipt"],"RESOURCE"),
+                                      (config["project_grant_receipt"],"UA_PROJECT_GRANT"),
+                                      (commissioning_ref,"UA_PROJECT_COMMISSIONING")):
+                if ref==candidate:
+                    return read_project_artifact(config,administrator_sid,ref,purpose,
+                        roots=roots,protect=protect,now_ns=now_ns)[1]
         p=protect(ref["path"],administrator_sid)
         protect(p.parent,administrator_sid)
         require(p.is_file() and not any(p.is_relative_to(root) for root in roots),

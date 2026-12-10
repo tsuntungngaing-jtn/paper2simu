@@ -134,13 +134,14 @@ def signed_project_authority(config,authority,administrator_sid,roots,*,now_ns=N
     protect=protected if protect is None else protect
     grant=project_grant(config["project"])
     trust_ref=config["project_grant_trust"]; receipt_ref=config["project_grant_receipt"]
+    from .ua_node_delegation import read_project_artifact
     trust=read_ref(trust_ref,administrator_sid,protect=protect)
-    packet=read_ref(receipt_ref,administrator_sid,protect=protect)
-    for ref in (trust_ref,receipt_ref):
-        p=protect(ref["path"],administrator_sid)
-        protect(p.parent,administrator_sid)
-        require(not any(p.is_relative_to(root) for root in roots),
-                "project authorization must be outside native writable roots")
+    trust_path=protect(trust_ref["path"],administrator_sid)
+    protect(trust_path.parent,administrator_sid)
+    packet_path,packet=read_project_artifact(config,administrator_sid,receipt_ref,"UA_PROJECT_GRANT",
+                                             roots=roots,protect=protect,now_ns=now_ns)
+    require(not any(p.is_relative_to(root) for p in (trust_path,packet_path) for root in roots),
+            "project authorization must be outside native writable roots")
     require(isinstance(trust,dict) and set(trust)=={"host_id","resource_id","principals"}
             and trust["host_id"]==socket.gethostname().casefold()
             and trust["resource_id"]==grant["resource_id"]
@@ -153,7 +154,8 @@ def signed_project_authority(config,authority,administrator_sid,roots,*,now_ns=N
     expected=grant_statement(config,administrator_sid,anchor_sha)
     node=None
     if "node_delegation" in config:
-        resource=read_ref(config["resource_receipt"],administrator_sid,protect=protect)
+        _,resource=read_project_artifact(config,administrator_sid,config["resource_receipt"],"RESOURCE",
+                                         roots=roots,protect=protect,now_ns=now_ns)
         node,node_trust,_,_=read_node_delegation(config,administrator_sid,roots,protect=protect,
                                                 now_ns=now_ns,resource=resource)
         require(node_trust==trust,"original node/project trust differs")
@@ -181,10 +183,12 @@ def signed_project_authority(config,authority,administrator_sid,roots,*,now_ns=N
             return False
         try:
             if (read_ref(trust_ref,administrator_sid,protect=protect)!=trust
-                    or read_ref(receipt_ref,administrator_sid,protect=protect)!=packet):
+                    or read_project_artifact(config,administrator_sid,receipt_ref,"UA_PROJECT_GRANT",
+                                             roots=roots,protect=protect,now_ns=now_ns)[1]!=packet):
                 return False
             if node is not None:
-                resource=read_ref(config["resource_receipt"],administrator_sid,protect=protect)
+                _,resource=read_project_artifact(config,administrator_sid,config["resource_receipt"],"RESOURCE",
+                                                 roots=roots,protect=protect,now_ns=now_ns)
                 if read_node_delegation(config,administrator_sid,roots,protect=protect,
                                         now_ns=now_ns,resource=resource)[0]!=node:
                     return False
@@ -231,9 +235,8 @@ def read_local_resource_receipt(config,administrator_sid,resource_id,*,protect):
     resource host identity; this entry must execute on the resource host.
     """
     ref=config["resource_receipt"]
-    path=protect(ref["path"],administrator_sid)
-    protect(path.parent,administrator_sid)
-    resource=read_ref(ref,administrator_sid,protect=protect)
+    from .ua_node_delegation import read_project_artifact
+    path,resource=read_project_artifact(config,administrator_sid,ref,"RESOURCE",protect=protect)
     require(isinstance(resource,dict)
             and resource.get("resource_id")==resource_id
             and isinstance(resource.get("host"),str)
@@ -251,8 +254,9 @@ def read_local_resource_receipt(config,administrator_sid,resource_id,*,protect):
 def verify_local_resource_receipt(config,resource,authority,administrator_sid,roots,*,protect):
     """Same verification at the enrolled gateway and native composition entry."""
     ref=config["resource_receipt"]
-    path=protect(ref["path"],administrator_sid)
-    require(not any(path.is_relative_to(root) for root in roots)
+    from .ua_node_delegation import read_project_artifact
+    path,retained=read_project_artifact(config,administrator_sid,ref,"RESOURCE",roots=roots,protect=protect)
+    require(retained==resource and not any(path.is_relative_to(root) for root in roots)
             and {canonical(x) for x in resource["roots"]}==set(roots),
             "original resource roots or protected receipt differ")
     for item in resource["observations"]:
@@ -682,9 +686,11 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways,co
             "reference":resource_ref,"receipt":resource})
     recovery_ref=config["recovery_trust"]
     recovery_trust=verify_local_recovery_trust(config,runtime,authority,administrator_sid,c)
+    from .ua_node_delegation import read_project_artifact
     def resource_recheck(scope,actual_roots,idle):
         require(set(actual_roots)==set(roots)
-                and read_ref(resource_ref,administrator_sid,protect=protected)==resource
+                and read_project_artifact(config,administrator_sid,resource_ref,"RESOURCE",
+                    roots=roots,protect=protected,now_ns=_now_ns)[1]==resource
                 and read_ref(recovery_ref,administrator_sid,protect=protected)==recovery_trust,
                 "original resource disposition changed")
         for item in resource["observations"]:
