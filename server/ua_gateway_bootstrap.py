@@ -276,6 +276,143 @@ def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
 
 
 
+def open_retained_native_role_authority(config_ref,entry,role,administrator_sid,roots,base,*,
+                                        protect=protected,now_ns=time.time_ns,observe=local_process_identity):
+    """Authenticate the existing independent signed isolation proof for A04's role.
+
+    Each role has its own isolation index, not the scientific project index.
+    Static admission is verified locally from the original signature, live
+    process identities and retained probes. Dynamic provider/scientific
+    decisions still go to the independent project authority, never to a
+    different-index pipe or a default ALLOW.
+    """
+    from .ua_role_service import _roster_prompts
+    roots=_coordinator_roots(roots)
+    br=entry["isolation_bootstrap"]
+    original=read_scientific_bootstrap(config_ref,br,administrator_sid,roots,
+                                      protect=protect,now_ns=now_ns)
+    config,node,trust,packet=original;s=packet["statement"]
+    require(isinstance(base,ReviewAuthority) and base.plan_sha256==s["plan_sha256"]
+            and role in {"A05","A07"}
+            and all(s[k]==entry[k] for k in ("role_config","transport","receipt_key",
+                "evidence_root","evidence_index","isolation_approval_id")),
+            "exact original native role isolation proof required")
+    rc=_private_ref(entry["role_config"],administrator_sid,roots,protect)
+    pin=entry["transport"];e=rc["enrollment"];roster=rc["roster"]
+    require(set(rc)==FIELDS and rc["schema"]==SCHEMA and rc["role"]==role
+            and rc["administrator_sid"]==administrator_sid
+            and rc["source_sha256"]==s["source_sha256"]
+            and rc["registry"]["path"]==config["a04_registry"]
+            and len({administrator_sid,rc["role_sid"],rc["writer_sid"],s["service_sid"],
+                     node["statement"]["delegate_sid"]})==5
+            and set(pin)==PIN_FIELDS and pin["pipe"]==rc["pipe"]
+            and pin["role_config_sha256"]==entry["role_config"]["sha256"]
+            and pin["server_identity"]["sid"]==pin["provider_identity"]["sid"]==rc["role_sid"]
+            and pin["server_identity"]["pid"]!=pin["provider_identity"]["pid"]
+            and e["roles"]==[role] and e["native_writes"] is False
+            and e["provider_id"]=="codex-app-server" and e["provider_acl"]=="READ_ONLY_ENFORCED"
+            and rc["gateway_config"]["production_access"] is False
+            and rc["gateway_config"]["mode"]=="ISOLATED_READ_ONLY"
+            and rc["gateway_config"]["enrollment_sha256"]==content_digest(e),
+            "original independent native role deployment differs")
+    rows=_private_ref(rc["registry"],administrator_sid,roots,protect)
+    require(isinstance(rows,list) and rows and all(row.get("role")=="A04" and
+            row.get("sid")==rc["writer_sid"] for row in rows),
+            "original A04 role caller registry required")
+    _roster_prompts(roster,e,role)
+    require(all(t["binding"]["plan_sha256"]==base.plan_sha256 for t in roster.values()),
+            "original native role plan differs")
+    cfg=dict(rc["gateway_config"],role_transport=pin)
+    index=_private_ref(entry["evidence_index"],administrator_sid,roots,protect)
+    index_sha=content_digest(index)
+    root=protect(entry["evidence_root"],administrator_sid);protect(root.parent,administrator_sid)
+    require(root.is_dir() and not any(root.is_relative_to(p) or p.is_relative_to(root) for p in roots),
+            "original private native role evidence root required")
+    def retained(rid):
+        row=index[rid];path=protect(root/row["path"],administrator_sid)
+        protect(path.parent,administrator_sid)
+        require(path.is_relative_to(root),"original role receipt outside retained root")
+        return load_receipt(root,index,rid)
+    approval=retained(entry["isolation_approval_id"])
+    require(set(approval["probes"])==set(PROBES),"actual native role probes required")
+    probes={rid:retained(rid) for rid in approval["probes"].values()}
+    observation=approval["binding"]["process"]
+    expected_observation=dict(pid=pin["provider_identity"]["pid"],
+        process_birth_id=str(pin["provider_identity"]["birth_ns"]),os_identity=rc["role_sid"],
+        provider_instance=e["provider_instance"],configuration_sha256=content_digest(cfg),
+        service_identity=pin["server_identity"],provider_identity=pin["provider_identity"],
+        initialize=observation.get("initialize"))
+    require(observation==expected_observation and isinstance(observation["initialize"],dict),
+            "actual native role isolation instance binding differs")
+    def proof_verify(kind,payload):
+        if kind=="round13_actual_isolation_probe":
+            rid=payload["receipt_id"]
+            return rid in probes and payload==probes[rid]==retained(rid)
+        if kind=="round13_independent_isolation_approval":
+            return payload==approval==retained(entry["isolation_approval_id"])
+        return False
+    proof_authority=ReviewAuthority(base.plan_sha256,index_sha,proof_verify)
+    def recheck():
+        return (now_ns()<s["expires_ns"] and time.time()<e["expires_at"]
+            and read_scientific_bootstrap(config_ref,br,administrator_sid,roots,
+                protect=protect,now_ns=now_ns)==original
+            and _private_ref(entry["role_config"],administrator_sid,roots,protect)==rc
+            and _private_ref(rc["registry"],administrator_sid,roots,protect)==rows
+            and _private_ref(entry["evidence_index"],administrator_sid,roots,protect)==index
+            and all(observe(pin[k]["pid"])==pin[k] for k in ("server_identity","provider_identity")))
+    def admission():
+        require(recheck(),"actual original native role instance changed")
+        result=verify_isolation(cfg,e,observation=observation,root=root,index=index,
+            authority=proof_authority,approval_id=entry["isolation_approval_id"])
+        require(recheck(),"actual native role isolation changed")
+        return dict(result=result,observation=observation,approval_id=entry["isolation_approval_id"],
+                    index_sha256=index_sha,configuration_sha256=content_digest(cfg))
+    admission()
+    def verify(kind,payload):
+        try:
+            if kind in {"ua_production_role_launch","round12_app_server_launch","round13_external_launcher",
+                        "round12_gateway_isolation","round12_gateway_roster","round12_actual_app_server_instance",
+                        "round13_actual_isolation_probe","round13_independent_isolation_approval",
+                        "round13_gateway_isolation_admission","round13_active_isolation",
+                        "round12_gateway_dispatch","round12_gateway_lookup","ua_gateway_roster_resume_append"}:
+                current=admission()
+                if kind=="ua_production_role_launch":
+                    return payload==dict(role=role,project_sha256=s["project_sha256"],
+                        configuration=cfg,enrollment=e,roster=roster)
+                if kind in {"round12_app_server_launch","round13_external_launcher"}:
+                    return payload==cfg
+                if kind=="round12_gateway_isolation":
+                    return payload==e
+                if kind=="round12_gateway_roster":
+                    return payload==dict(enrollment_sha256=content_digest(e),roster=roster)
+                if kind=="round12_actual_app_server_instance":
+                    return payload==dict(observation,enrollment_sha256=content_digest(e))
+                if kind in {"round13_actual_isolation_probe","round13_independent_isolation_approval"}:
+                    return proof_verify(kind,payload)
+                if kind in {"round13_gateway_isolation_admission","round13_active_isolation"}:
+                    expected=dict(enrollment_sha256=content_digest(e),admission=current)
+                    if kind=="round13_active_isolation":
+                        require(type(payload["lookup"]) is bool,"exact original lookup mode required")
+                        expected["lookup"]=payload["lookup"]
+                    return payload==expected
+                if kind in {"round12_gateway_dispatch","round12_gateway_lookup"}:
+                    return roster.get(payload["binding"]["idempotency_key"])==payload
+                previous=payload["previous"];addition=payload["addition"]
+                require(isinstance(previous,dict) and isinstance(addition,dict) and previous and addition
+                        and not set(previous)&set(addition) and dict(previous,**addition)==roster,
+                        "original additive native role roster required")
+                return payload==dict(project_sha256=s["project_sha256"],enrollment_sha256=content_digest(e),
+                    previous_roster_sha256=content_digest(previous),addition_sha256=content_digest(addition),
+                    current_roster_sha256=content_digest(roster),plan_sha256=base.plan_sha256,
+                    index_sha256=index_sha,previous=previous,addition=addition)
+            # No unsigned promotion of a provider MAC, science, native grant
+            # or terminal proof. The actual live project authority owns these.
+            return base.verify(kind,payload)
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError):
+            return False
+    return ReviewAuthority(base.plan_sha256,index_sha,verify)
+
+
 REVIEW_REQUEST_FIELDS={"schema","host_config","bootstrap","purpose","live_authority"}
 REVIEW_REQUEST_SCHEMA="ua-independent-project-review-request/1"
 
@@ -550,6 +687,11 @@ def run_installed_scientific_live_service(manifest_ref,bootstrap_ref,administrat
         # unrelated live kinds. The existing deterministic fact wrappers
         # and signed commissioning remain separate.
         base=ReviewAuthority(project["plan_sha256"],index_sha,lambda k,p:None)
+        role_authorities={}
+        for role,entry in manifest["roles"].items():
+            if "isolation_bootstrap" in entry:
+                role_authorities[role]=open_retained_native_role_authority(cr,entry,role,administrator_sid,
+                    roots,base,protect=protect,now_ns=now_ns,observe=observe)
         kinds=LIVE_SCIENCE_KINDS&set(enrollment["allowed_kinds"])
         require(bool(kinds),"commissioning has no enrolled static scientific decision kinds")
         args=dict(service_sid=sid,writer_sids=writers|{node["statement"]["delegate_sid"]},
@@ -564,6 +706,9 @@ def run_installed_scientific_live_service(manifest_ref,bootstrap_ref,administrat
         def verify(kind,payload):
             if not recheck():
                 return None
+            if kind=="ua_production_role_launch":
+                authority=role_authorities.get(payload.get("role"))
+                return None if authority is None else authority.verify(kind,payload)
             return evaluator.verify(kind,payload)
         guarded=ReviewAuthority(base.plan_sha256,base.index_sha256,verify)
         # An unresolved original turn may finish after startup. Its readback

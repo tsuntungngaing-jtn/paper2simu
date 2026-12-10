@@ -222,3 +222,8 @@ Fix verification mutant anchor ambiguity at 5a1db97 without removing the case-le
 ### PRE_FIELD_DEV — existing registered service lifecycle
 
 ARE01/04/07/08: --ensure-services / --watch-services consumes a protected original site layout and actual Task Scheduler definitions. Verify pinned task XML, executable hash, fixed CLI and separate SID; require enabled ignore-new-instance policy, inspect original scheduler instance before start and recheck immediately before Run. Unknown requests are not replayed within a pass; other services continue. No arbitrary command, task registration, elevation, role identity or isolation claim. Controlled scheduler adapter regression and targeted mutant. Dynamic stage-role registration, actual independent bootstrap production and real Windows launch remain outstanding. Exact-head CI pending.
+
+
+### PRE_FIELD_DEV — independent native role isolation and distinct index consumer
+
+Actual production was trying to call one project-index live pipe with distinct role-isolation index scopes. Reuse existing independent signed bootstrap and actual role evidence to authenticate each role-specific deterministic admission locally, including current PID/birth/SID and exact roster. Manifest role entries may carry the original isolation_bootstrap; actual role launch is checked by the independent project service using that same authenticated proof. Dynamic provenance and science are delegated to the project authority, not inferred from static isolation. Controlled signed proof + actual receipt verifier test with foreign roster and instance drift, targeted mutant. Legacy manifests retain prior behavior; full live provider receipt/signature join and actual isolation probe producer remain PRE_FIELD_DEV. No FIELD_PASS.

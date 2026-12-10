@@ -47,7 +47,8 @@ def _load(ref,sid,roots):
     return json.loads(raw)
 
 
-def _role_launches(entries,config,resource,administrator_sid,state_sid,commissioning,roots):
+def _role_launches(entries,config,resource,administrator_sid,state_sid,commissioning,roots,
+                   *,config_ref=None,project_authority=None):
     if entries=={}:
         # Existing no-new-work branch verifies original claims without roles.
         return None
@@ -56,7 +57,7 @@ def _role_launches(entries,config,resource,administrator_sid,state_sid,commissio
     result={}
     sids={administrator_sid,state_sid}
     for role,entry in entries.items():
-        require(isinstance(entry,dict) and set(entry)==ROLE_ENTRY_FIELDS,
+        require(isinstance(entry,dict) and set(entry) in (ROLE_ENTRY_FIELDS,ROLE_ENTRY_FIELDS|{"isolation_bootstrap"}),
                 "exact enrolled role transport references required")
         rc=_load(entry["role_config"],administrator_sid,roots)
         pin=entry["transport"]
@@ -84,8 +85,15 @@ def _role_launches(entries,config,resource,administrator_sid,state_sid,commissio
                 and isinstance(index,dict) and isinstance(entry["isolation_approval_id"],str)
                 and entry["isolation_approval_id"] in index,
                 "actual role isolation evidence required")
-        authority=open_live_authority(config,resource,administrator_sid,commissioning,
-                                     index_sha256=content_digest(index),protect=protected)
+        if "isolation_bootstrap" in entry:
+            from .ua_gateway_bootstrap import open_retained_native_role_authority
+            require(config_ref is not None and project_authority is not None,
+                    "original commissioned project authority required for native role")
+            authority=open_retained_native_role_authority(config_ref,entry,role,administrator_sid,
+                roots,project_authority,protect=protected)
+        else:
+            authority=open_live_authority(config,resource,administrator_sid,commissioning,
+                                         index_sha256=content_digest(index),protect=protected)
         # This is the fixed real adapter; configuration cannot supply a
         # Python callback, shell command, credentials or arbitrary RPC.
         def launch(paths,environment,protocol,*,pin=pin,g=g,e=e,roster=roster):
@@ -267,7 +275,7 @@ def publish_installed_manifest(config_ref,commissioning_ref,administrator_sid,*,
     # Validate exact protected references here; the installed consumer
     # separately verifies isolation, process pins and live authority.
     for role,entry in roles.items():
-        require(isinstance(entry,dict) and set(entry)==ROLE_ENTRY_FIELDS,
+        require(isinstance(entry,dict) and set(entry) in (ROLE_ENTRY_FIELDS,ROLE_ENTRY_FIELDS|{"isolation_bootstrap"}),
                 "exact original role entry required")
         rc=_private_ref(entry["role_config"],administrator_sid,roots,protect)
         require(rc["role"]==role and rc["administrator_sid"]==administrator_sid
@@ -275,6 +283,13 @@ def publish_installed_manifest(config_ref,commissioning_ref,administrator_sid,*,
                 and entry["transport"]["role_config_sha256"]==entry["role_config"]["sha256"],
                 "original role entry/configuration differs")
         _private_ref(entry["evidence_index"],administrator_sid,roots,protect)
+        if "isolation_bootstrap" in entry:
+            from .ua_gateway_bootstrap import read_scientific_bootstrap
+            _,_,_,proof=read_scientific_bootstrap(config_ref,entry["isolation_bootstrap"],administrator_sid,
+                roots,protect=protect,now_ns=now_ns)
+            require(all(proof["statement"][k]==entry[k] for k in ("role_config","transport","receipt_key",
+                "evidence_root","evidence_index","isolation_approval_id")),
+                "original native role proof differs from manifest")
     manifest=dict(schema=SCHEMA,administrator_sid=administrator_sid,host_id=socket.gethostname().casefold(),
         source_sha256=config["source_sha256"],host_config=config_ref,commissioning=commissioning_ref,
         index_sha256=index_sha256,coordination_db=str(ledger),output_root=str(output),roles=roles)
@@ -484,7 +499,7 @@ def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_
         authority=open_live_authority(config,resource,administrator_sid,m["commissioning"],
                                       index_sha256=m["index_sha256"],protect=protected)
         launches=_role_launches(m["roles"],config,resource,administrator_sid,me["sid"],
-                               m["commissioning"],roots)
+                               m["commissioning"],roots,config_ref=m["host_config"],project_authority=authority)
         require(sha_file(protected(path,administrator_sid))==manifest_sha256
                 and sha_file(config_path)==m["host_config"]["sha256"],
                 "original installed-host input changed")

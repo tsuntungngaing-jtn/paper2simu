@@ -183,6 +183,9 @@ SCIENCE_MUTANTS = {
         'if False:'),
 }
 NODE_MUTANTS = {
+    'native_role_ignore_exact_launch': ('ua_gateway_bootstrap.py',
+        'return payload==dict(role=role,project_sha256=s["project_sha256"],\n                        configuration=cfg,enrollment=e,roster=roster)',
+        'return True'),
     'deployment_rebind_ignore_original_project': ('ua_host_entry.py',
         'require(new["project"]==project and all(new.get(k)==old.get(k) for k in (',
         'require(all(new.get(k)==old.get(k) for k in ('),

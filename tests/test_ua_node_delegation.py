@@ -616,6 +616,51 @@ class NodeDelegationTests(TestCase):
             return open_scientific_gateway(cr,ref,ADMIN,[self.output],protect=self.protect,
                 now_ns=lambda:self.now,observe=lambda pid:processes[pid],exchange=exchange)
         gateway=opened()
+        # Native role admission has its own signed isolation index. The
+        # project live authority is deliberately a different index, and
+        # cannot become an ALLOW oracle for role-specific readback.
+        from server.ua_gateway_bootstrap import open_retained_native_role_authority
+        native_registry=self.write("native-writer-registry.json",[dict(role="A04",sid=WRITER)])
+        saved_registry=self.config["a04_registry"]
+        native_config=dict(self.config,a04_registry=native_registry["path"])
+        native_cr=self.write("native-role-host-config.json",native_config)
+        native_role=dict(json.loads(Path(rc["path"]).read_bytes()),writer_sid=WRITER,registry=native_registry)
+        native_role.pop("caller_role")
+        native_rc=self.write("native-role.json",native_role)
+        native_pin=dict(pin,role_config_sha256=native_rc["sha256"])
+        native_g=dict(g,role_transport=native_pin)
+        native_obs=dict(observation,configuration_sha256=content_digest(native_g))
+        native_binding=dict(binding,configuration_sha256=content_digest(native_g),process=native_obs)
+        nr=self.root/"native-isolation";nr.mkdir()
+        ni={}
+        for probe,expected in PROBES.items():
+            p=self.write("native-isolation/"+probe+".json",dict(receipt_id=probe,binding=native_binding,
+                probe=probe,actual=expected,evidence_class="actual_host",producer_worker="controlled-observer",
+                observation=dict(controlled=True),observed_at=time.time()))
+            ni[probe]=dict(path=probe+".json",sha256=p["sha256"])
+        ar=self.write("native-isolation/approval.json",dict(receipt_id="approval",binding=native_binding,
+            decision="APPROVE_ACTUAL_ISOLATION",probes={p:p for p in PROBES},
+            reviewer_worker="controlled-independent",reviewer_role="A07"))
+        ni["approval"]=dict(path="approval.json",sha256=ar["sha256"])
+        nir=self.write("native-isolation-index.json",ni)
+        ns=dict(statement,role_config=native_rc,transport=native_pin,evidence_index=nir,evidence_root=str(nr))
+        nb=self.write("native-role-proof.json",dict(statement=ns,review=self.sign("independent_reviewer",ns)))
+        ne=dict(role_config=native_rc,transport=native_pin,receipt_key=statement["receipt_key"],
+            evidence_root=str(nr),evidence_index=nir,isolation_approval_id="approval",isolation_bootstrap=nb)
+        base_native=ReviewAuthority(H,index_sha,lambda k,p:None)
+        na=open_retained_native_role_authority(native_cr,ne,"A05",ADMIN,[self.output],base_native,
+            protect=self.protect,now_ns=lambda:self.now,observe=lambda pid:processes[pid])
+        launch=dict(role="A05",project_sha256=project_sha256(self.project),configuration=native_g,
+                    enrollment=enrollment,roster=roster)
+        self.assertNotEqual(na.index_sha256,index_sha)
+        self.assertTrue(na.verify("ua_production_role_launch",launch))
+        self.assertFalse(na.verify("ua_production_role_launch",dict(launch,roster={})))
+        self.assertTrue(na.verify("round12_gateway_roster",dict(enrollment_sha256=content_digest(enrollment),roster=roster)))
+        self.assertIsNone(na.verify("round12_worker_receipt",{}))
+        processes[provider["pid"]]=dict(provider,birth_ns=99)
+        self.assertFalse(na.verify("ua_production_role_launch",launch))
+        processes[provider["pid"]]=provider
+        self.assertTrue(na.verify("ua_production_role_launch",launch))
         self.assertFalse(gateway.authority.verify("ua_project_grant_live",{}))
         self.assertFalse(gateway.authority.verify("native_a04_write_grant",{}))
         self.assertFalse(gateway.authority.verify("round12_gateway_dispatch",dict(binding=b,prompt="changed")))
