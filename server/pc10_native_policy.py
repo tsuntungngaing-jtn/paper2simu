@@ -347,6 +347,8 @@ class LocalPolicy:
             self.deployment["status"] = "MATCH" if matches else "TECHNICAL_DEPLOYMENT_MISMATCH"
         except (OSError, ValueError, PermissionError) as exc:
             self.deployment.update(status="TECHNICAL_DEPLOYMENT_UNAVAILABLE", detail=str(exc))
+        if not observation_only:
+            self.check_deployment()
         # This is a real administrator resource disposition, not a proof
         # derived from an empty queue. It binds retained actual evidence.
         receipt = read_ref(p["resource_receipt"], self.sid)
@@ -390,14 +392,17 @@ class LocalPolicy:
             require(sha_file(protected(window_ref["path"],self.sid))==window_ref["sha256"],
                     "actual window authorization changed")
 
+    def check_deployment(self):
+        if getattr(self, "deployment", {}).get("status", "MATCH") != "MATCH":
+            raise DeploymentMismatch("worker interpreter or loaded source fingerprint differs; "
+                                     "technical deployment mismatch, not a new resource authorization")
+
     def recheck(self):
         self.check_integrity()
         # An observation handle may inspect current admission, but cannot
         # launch or reserve through open_domain/run even when pins match.
         # check_submission remains usable for read-only diagnostics.
-        if getattr(self, "deployment", {}).get("status", "MATCH") != "MATCH":
-            raise DeploymentMismatch("worker interpreter or loaded source fingerprint differs; "
-                                     "technical deployment mismatch, not a new resource authorization")
+        self.check_deployment()
         p = self.data
         require(os.getenv("PAPER2SIMU_REQUIRE_A04_GATE") != "1", "strict runtime cannot use baseline")
         require(p["authorization_expires_ns"] is None or time.time_ns() < p["authorization_expires_ns"],

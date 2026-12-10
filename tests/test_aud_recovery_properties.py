@@ -52,7 +52,7 @@ def test_registered_interpreter_path_matters_even_with_matching_bytes(tmp_path):
         patch.object(pc10_native_policy, "source_digest", return_value=config["source_sha256"]),
         patch.object(pc10_native_policy, "read_ref", side_effect=ValueError("resource check reached")) as resource_check,
     ):
-        with pytest.raises(PermissionError, match="interpreter or loaded source"):
+        with pytest.raises(pc10_native_policy.DeploymentMismatch, match="interpreter or loaded source"):
             pc10_native_policy.LocalPolicy(policy)
         resource_check.assert_not_called()
         config["worker_python"] = str(executable)
