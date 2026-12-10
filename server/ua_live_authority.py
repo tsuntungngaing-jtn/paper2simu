@@ -11,12 +11,14 @@ import math
 import os
 import queue
 import secrets
+import re
 import socket
 import threading
 import time
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey, Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from .historical_evidence import canonical
 from .a04_windows_peer import local_process_identity
 from .native_first import digest
@@ -162,3 +164,114 @@ def open_live_authority(config,resource,administrator_sid,commissioning_ref,*,in
         project_sha256=packet["statement"]["project_sha256"],plan_sha256=packet["statement"]["plan_sha256"],
         index_sha256=index_sha256,resource_id=packet["statement"]["resource_id"],
         source_sha256=packet["statement"]["source_sha256"],recheck=recheck).authority
+
+
+class SignedLiveDecisionProducer:
+    """Server-side half of the existing exact challenge protocol.
+
+    Only an independently enrolled, host-owned evaluator may supply a
+    decision. Request JSON cannot select an evaluator, a signing key, a
+    command or an evidence root. The producer is not an AI reviewer and
+    never derives ALLOW from a caller's claim or from its own transport.
+    """
+    def __init__(self, *, enrollment, trust, administrator_sid, project_sha256,
+                 plan_sha256, index_sha256, resource_id, source_sha256,
+                 private_key, evaluator, recheck, now_ns=time.time_ns):
+        key=validate_enrollment(enrollment,trust,administrator_sid)
+        require(isinstance(private_key,Ed25519PrivateKey)
+                and key.public_bytes(Encoding.Raw,PublicFormat.Raw)==
+                    private_key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw),
+                "actual independent live verifier signing key required")
+        require(isinstance(evaluator,ReviewAuthority)
+                and evaluator.plan_sha256==plan_sha256
+                and evaluator.index_sha256==index_sha256
+                and callable(evaluator.verify) and callable(recheck)
+                and all(digest(v) for v in (project_sha256,plan_sha256,index_sha256,source_sha256))
+                and trust["host_id"]==socket.gethostname().casefold()
+                and trust["resource_id"]==resource_id,
+                "actual independent evaluator and exact local scope required")
+        self.enrollment=json.loads(canonical(enrollment))
+        self.scope=dict(project_sha256=project_sha256,plan_sha256=plan_sha256,
+            index_sha256=index_sha256,resource_id=resource_id,
+            host_id=trust["host_id"],source_sha256=source_sha256)
+        self._key=private_key
+        self._evaluator=evaluator
+        self._recheck=recheck
+        self._now=now_ns
+
+    def respond(self,request,*,observe_peer):
+        """Return an exact signed decision; invalid input never receives ALLOW.
+
+        Observe the real registered local caller before and after evaluation.
+        Persisted independent decisions/evidence remain the evaluator's
+        responsibility, not a new authority store in the protocol adapter.
+        """
+        require(callable(observe_peer),"actual peer observation required")
+        peer=observe_peer()
+        require(isinstance(peer,dict) and peer.get("role")=="A04"
+                and isinstance(peer.get("sid"),str) and peer["sid"]
+                and peer["sid"]!=self.enrollment["server_identity"]["sid"],
+                "actual independently separated writer required")
+        require(isinstance(request,dict) and set(request)=={
+                    "protocol","scope","kind","payload","nonce","requested_ns"}
+                and request["protocol"]==PROTOCOL and request["scope"]==self.scope
+                and isinstance(request["kind"],str)
+                and request["kind"] in self.enrollment["allowed_kinds"]
+                and isinstance(request["nonce"],str)
+                and re.fullmatch("[0-9a-f]{64}",request["nonce"])
+                and type(request["requested_ns"]) is int
+                and len(canonical(request))<=1024*1024,
+                "exact enrolled live decision challenge required")
+        start=request["requested_ns"]
+        deadline=start+int(self.enrollment["timeout_seconds"]*1_000_000_000)
+        require(start<=self._now()<deadline and self._recheck() is True,
+                "live challenge stale or original enrollment unavailable")
+        # Copy the exact payload before handing it to the independent
+        # evaluator. A mutating evaluator cannot change the signed request.
+        frozen=json.loads(canonical(request))
+        try:
+            verdict=self._evaluator.verify(frozen["kind"],json.loads(canonical(frozen["payload"])))
+        except Exception:
+            verdict=None
+        decision="ALLOW" if verdict is True else "DENY" if verdict is False else "HOLD"
+        require(observe_peer()==peer and self._recheck() is True,
+                "original peer or independent enrollment changed during review")
+        issued=self._now()
+        require(start<=issued<deadline,"live independent decision timed out")
+        statement=dict(protocol=PROTOCOL,request_sha256=content_digest(frozen),
+            principal=self.enrollment["principal"],decision=decision,
+            issued_ns=issued,expires_ns=min(deadline,issued+MAX_DECISION_NS))
+        return dict(statement=statement,
+                    signature=base64.b64encode(self._key.sign(canonical(statement))).decode())
+
+
+def open_live_decision_producer(config,resource,administrator_sid,commissioning_ref,*,
+                                evaluator,private_key,protect=protected,now_ns=time.time_ns):
+    """Bind the producer to the existing dual-signed commissioning, not a new grant.
+
+    Trusted independent service code supplies its own evaluator and key.
+    No default evaluator, private key generation, JSON callbacks or automatic
+    site commissioning. This API is the protocol seam for the actual service.
+    """
+    from .ua_commissioning_authority import read_commissioning
+    packet,trust,_refs,_retained,read=read_commissioning(
+        config,resource,administrator_sid,commissioning_ref,protect=protect,now_ns=now_ns)
+    statement=packet["statement"]
+    enrollment=statement.get("live_authority")
+    require(enrollment is not None,"original commissioning lacks live verifier enrollment")
+    require(local_process_identity(os.getpid())==enrollment["server_identity"],
+            "actual commissioned independent verifier process required")
+    require(isinstance(evaluator,ReviewAuthority),"actual independent evidence evaluator required")
+    def recheck():
+        return (local_process_identity(os.getpid())==enrollment["server_identity"]
+                and read(commissioning_ref)==packet
+                and read(config["project_grant_trust"])==trust
+                and read(config["project_grant_receipt"])==_retained["project_grant_receipt"]
+                and read(config["resource_receipt"])==_retained["resource_receipt"]
+                and read(config["recovery_trust"])==_retained["recovery_trust"]
+                and now_ns()<statement["expires_ns"])
+    return SignedLiveDecisionProducer(enrollment=enrollment,trust=trust,
+        administrator_sid=administrator_sid,project_sha256=statement["project_sha256"],
+        plan_sha256=statement["plan_sha256"],index_sha256=evaluator.index_sha256,
+        resource_id=statement["resource_id"],source_sha256=statement["source_sha256"],
+        private_key=private_key,evaluator=evaluator,recheck=recheck,now_ns=now_ns)

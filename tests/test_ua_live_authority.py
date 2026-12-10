@@ -6,8 +6,8 @@ from unittest import TestCase
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
 from server.historical_evidence import canonical
-from server.review_authority import content_digest
-from server.ua_live_authority import SignedLiveVerifier,PROTOCOL
+from server.review_authority import content_digest, ReviewAuthority
+from server.ua_live_authority import SignedLiveVerifier,SignedLiveDecisionProducer,PROTOCOL
 
 
 class LiveAuthority(TestCase):
@@ -61,3 +61,82 @@ class LiveAuthority(TestCase):
         verifier.exchange=exchange
         self.assertFalse(verify("native_clock_event",{}))
         self.assertEqual(len(calls),count)
+
+
+    def test_actual_producer_consumer_protocol_and_independent_decisions(self):
+        key=Ed25519PrivateKey.generate()
+        trust=dict(host_id=socket.gethostname().casefold(),resource_id="r",principals={
+            "independent":dict(role="independent_reviewer",public_key=base64.b64encode(
+                key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode())})
+        enrollment=dict(pipe=r"\\.\pipe\Paper2Simu-A04-live-review",
+            server_identity=dict(sid="S-1-5-21-100-200-300-1001",pid=99,birth_ns=1),
+            principal="independent",allowed_kinds=["native_clock_event"],timeout_seconds=3)
+        args=dict(enrollment=enrollment,trust=trust,administrator_sid="S-1-5-21-100-200-300-1002",
+            project_sha256="a"*64,plan_sha256="b"*64,index_sha256="c"*64,resource_id="r",
+            source_sha256="d"*64)
+        peer=dict(role="A04",sid="S-1-5-21-100-200-300-1003",pid=11,birth_ns=1)
+        decisions=[]; replies=[]; mode=["allow"]; current=[True]; changed=[False]
+        def evaluate(kind,payload):
+            decisions.append((kind,dict(payload)))
+            if mode[0]=="error":
+                raise RuntimeError("independent backend unavailable")
+            if mode[0]=="mutate":
+                payload["operation"]="changed"
+                return True
+            if mode[0]=="revoke":
+                current[0]=False
+                return True
+            if mode[0]=="peer":
+                changed[0]=True
+                return True
+            return {"allow":True,"deny":False,"hold":None,"truthy":1}[mode[0]]
+        evaluator=ReviewAuthority("b"*64,"c"*64,evaluate)
+        producer=SignedLiveDecisionProducer(**args,private_key=key,evaluator=evaluator,
+            recheck=lambda:current[0])
+        def observe():
+            return dict(peer,pid=12) if changed[0] else dict(peer)
+        def exchange(pipe,identity,request):
+            self.assertEqual(identity,enrollment["server_identity"])
+            response=producer.respond(request,observe_peer=observe)
+            replies.append(response)
+            return response
+        consumer=SignedLiveVerifier(**args,recheck=lambda:True,exchange=exchange)
+        self.assertTrue(consumer.authority.verify("native_clock_event",{"operation":"original"}))
+        self.assertEqual(replies[-1]["statement"]["decision"],"ALLOW")
+        for name,decision in (("deny","DENY"),("hold","HOLD"),("truthy","HOLD"),("error","HOLD")):
+            mode[0]=name
+            self.assertFalse(consumer.authority.verify("native_clock_event",{"operation":"original"}))
+            self.assertEqual(replies[-1]["statement"]["decision"],decision)
+        mode[0]="mutate"
+        self.assertTrue(consumer.authority.verify("native_clock_event",{"operation":"original"}))
+        self.assertEqual(decisions[-1][1],{"operation":"original"})
+        count=len(decisions)
+        self.assertFalse(consumer.authority.verify("outside_scope",{}))
+        self.assertEqual(len(decisions),count)
+        for name in ("revoke","peer"):
+            mode[0]=name
+            request=dict(protocol=PROTOCOL,scope=producer.scope,kind="native_clock_event",
+                payload={"operation":"original"},nonce="e"*64,requested_ns=time.time_ns())
+            with self.assertRaisesRegex(PermissionError,"changed during review"):
+                producer.respond(request,observe_peer=observe)
+            current[0]=True;changed[0]=False
+        with self.assertRaisesRegex(PermissionError,"signing key"):
+            SignedLiveDecisionProducer(**args,private_key=Ed25519PrivateKey.generate(),
+                evaluator=evaluator,recheck=lambda:True)
+        with self.assertRaisesRegex(PermissionError,"evaluator"):
+            SignedLiveDecisionProducer(**args,private_key=key,evaluator=None,recheck=lambda:True)
+        mode[0]="allow"
+        now=time.time_ns()
+        request=dict(protocol=PROTOCOL,scope=producer.scope,kind="native_clock_event",
+            payload={},nonce="e"*64,requested_ns=now)
+        count=len(decisions)
+        for invalid in (dict(request,scope=dict(producer.scope,resource_id="other")),
+                        dict(request,kind="outside_scope"),
+                        dict(request,requested_ns=now-10_000_000_000),
+                        dict(request,nonce="bad"),
+                        dict(request,decision="ALLOW")):
+            with self.assertRaises(PermissionError):
+                producer.respond(invalid,observe_peer=observe)
+        with self.assertRaises(PermissionError):
+            producer.respond(request,observe_peer=lambda:dict(peer,sid=enrollment["server_identity"]["sid"]))
+        self.assertEqual(len(decisions),count)

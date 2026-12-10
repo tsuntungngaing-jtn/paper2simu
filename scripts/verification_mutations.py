@@ -40,6 +40,34 @@ ENTRY_MUTANTS = {
         '"PRESENT_UNVERIFIED"'),
 }
 
+# Protocol and clock publication mutants exercise independent decision
+# separation and recoverable FIRST initialization, not merely return codes.
+LIVE_MUTANTS = {
+    'live_default_allow': ('ua_live_authority.py',
+        'decision="ALLOW" if verdict is True else "DENY" if verdict is False else "HOLD"',
+        'decision="ALLOW"'),
+    'live_ignore_peer_drift': ('ua_live_authority.py',
+        'require(observe_peer()==peer and self._recheck() is True,',
+        'require(self._recheck() is True,'),
+    'live_ignore_enrollment_revocation': ('ua_live_authority.py',
+        'require(observe_peer()==peer and self._recheck() is True,',
+        'require(observe_peer()==peer,'),
+    'live_ignore_request_scope': ('ua_live_authority.py',
+        'and request["protocol"]==PROTOCOL and request["scope"]==self.scope',
+        'and request["protocol"]==PROTOCOL'),
+    'live_accept_unenrolled_key': ('ua_live_authority.py',
+        'and key.public_bytes(Encoding.Raw,PublicFormat.Raw)==\n                    private_key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw),',
+        ','),
+}
+CLOCK_MUTANTS = {
+    'clock_publish_before_commit': ('persistent_native_clock.py',
+        '        staged=Path(name)\n        try:',
+        '        staged=Path(name)\n        self.path.touch(exist_ok=False)\n        try:'),
+    'clock_overwrite_racing_original': ('persistent_native_clock.py',
+        '                os.link(staged,self.path)\n                staged.unlink()',
+        '                os.replace(staged,self.path)'),
+}
+
 
 def run(root=ROOT):
     root=Path(root).resolve(); results=[]
@@ -49,6 +77,8 @@ def run(root=ROOT):
         campaigns = (
             ("scripts", ["tests/test_verification_gate.py"], MUTANTS),
             ("server", ["tests/test_pc10_delegated_run.py"], ENTRY_MUTANTS),
+            ("server", ["tests/test_ua_live_authority.py"], LIVE_MUTANTS),
+            ("server", ["tests/test_native_clock_terminal_settlement.py"], CLOCK_MUTANTS),
         )
         for directory, test, mutants in campaigns:
             cmd=[sys.executable,'-m','pytest','-q',*test]

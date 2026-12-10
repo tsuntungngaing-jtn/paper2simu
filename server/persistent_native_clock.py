@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import tempfile
 import time
 from .native_solve_accounting import NS, project
 from .native_first import digest
@@ -90,12 +91,34 @@ class PersistentNativeClock:
         if h["remaining_settled_ns"] is None:
             raise ValueError("unresolved historical solve interval")
         require_verified(self.authority,"native_clock_initialize",contract)
-        fd=os.open(self.path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+        if os.path.lexists(self.path):
+            raise FileExistsError(str(self.path))
+        # Build and commit in the original private directory. A process loss
+        # during SQLite setup must not expose an empty/corrupt final clock.
+        fd,name=tempfile.mkstemp(prefix=".native-clock-",suffix=".tmp",dir=self.path.parent)
         os.close(fd)
-        with closing(sqlite3.connect(self.path)) as db,db:
-            for sql in SCHEMA.values(): db.execute(sql)
-            db.execute("INSERT INTO contract VALUES (?,?)",(encoded(contract),content_digest(contract)))
-            db.execute("PRAGMA user_version=1")
+        staged=Path(name)
+        try:
+            with closing(sqlite3.connect(staged)) as db,db:
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("BEGIN IMMEDIATE")
+                for sql in SCHEMA.values(): db.execute(sql)
+                db.execute("INSERT INTO contract VALUES (?,?)",(encoded(contract),content_digest(contract)))
+                db.execute("PRAGMA user_version=1")
+            with staged.open("rb+") as f:
+                os.fsync(f.fileno())
+            # Windows rename is an atomic, no-replace publication. POSIX
+            # rename replaces existing files, so retain exclusive publication
+            # via link. An interrupted link/unlink remains fail-closed under
+            # the existing single-link check; never overwrite the original.
+            if os.name=="nt":
+                os.rename(staged,self.path)
+            else:
+                os.link(staged,self.path)
+                staged.unlink()
+        finally:
+            if staged.exists():
+                staged.unlink()
 
     def _load(self,db):
         rows=db.execute("SELECT payload,sha256 FROM contract").fetchall()
