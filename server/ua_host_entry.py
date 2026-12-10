@@ -131,6 +131,85 @@ def _load_installed_binding(manifest_path, manifest_sha256, administrator_sid, e
     return path,m,output,config_path,config
 
 
+def publish_commissioned_scientific_role(request_ref,administrator_sid,*,protect=protected,now_ns=None):
+    """Produce the exact existing role-service configuration for a planned project.
+    The protected template fixes its actual enrolled account, executable,
+    schema, paths, and caller registry. No caller-defined command or OS grant.
+    Independent isolation proof must still bind the resulting live instance.
+    """
+    import time
+    from .ua_node_delegation import _private_ref,_coordinator_roots,publish_immutable_request
+    from .ua_commissioning_authority import read_commissioning
+    from .ua_scientific_gateway import build_commissioned_scientific_roster
+    from .ua_role_service import SCIENTIFIC_CALLER,ROLE_CONFIG_FIELDS
+    from .a04_pipe_host import _pipe
+    now_ns=time.time_ns if now_ns is None else now_ns
+    request=_private_ref(request_ref,administrator_sid,(),protect)
+    require(isinstance(request,dict) and set(request)=={
+        "schema","host_config","commissioning","project_index","evidence_root","evidence_ids",
+        "role_template","role_config_root"} and request["schema"]=="ua-scientific-role-intake/1",
+        "exact original scientific role preparation request required")
+    config=_private_ref(request["host_config"],administrator_sid,(),protect)
+    validate_host_configuration(config)
+    resource=read_local_resource_receipt(config,administrator_sid,config["project"]["resource_id"],protect=protect)
+    roots=_coordinator_roots(resource["roots"])
+    require(_private_ref(request_ref,administrator_sid,roots,protect)==request
+            and _private_ref(request["host_config"],administrator_sid,roots,protect)==config,
+            "original private role preparation inputs required")
+    packet,trust,refs,retained,read=read_commissioning(config,resource,administrator_sid,
+        request["commissioning"],protect=protect,now_ns=now_ns)
+    live=packet["statement"]["live_authority"]
+    template=_private_ref(request["role_template"],administrator_sid,roots,protect)
+    role=template["role"];enrollment=template["enrollment"];g=template["gateway_config"]
+    require(isinstance(template,dict) and set(template)==ROLE_FIELDS|{"caller_role"}
+            and template["schema"]==ROLE_SCHEMA and template["caller_role"]==SCIENTIFIC_CALLER
+            and template["administrator_sid"]==administrator_sid
+            and template["source_sha256"]==config["source_sha256"]==source_digest()
+            and role in {"A05","A07"} and enrollment["roles"]==[role]
+            and template["writer_sid"]==live["server_identity"]["sid"]
+            and len({administrator_sid,template["role_sid"],template["writer_sid"]})==3
+            and template["endpoint_id"] in {t["scope"]["endpoint_id"] for case in config["project"]["cases"]
+                                             for t in case["trials"]}
+            and set(g)==ROLE_CONFIG_FIELDS and g["mode"]=="ISOLATED_READ_ONLY"
+            and g["production_access"] is False and g["enrollment_sha256"]==content_digest(enrollment),
+            "original separate scientific role configuration required")
+    _pipe(template["pipe"])
+    writer_registry=protect(config["a04_registry"],administrator_sid)
+    protect(writer_registry.parent,administrator_sid)
+    writers={r["sid"] for r in json.loads(writer_registry.read_bytes()) if r.get("role")=="A04"}
+    require(writers and not {template["role_sid"],template["writer_sid"]}&writers,
+            "scientific role and live service cannot share native writer identity")
+    caller_registry=_private_ref(template["registry"],administrator_sid,roots,protect)
+    require(isinstance(caller_registry,list) and caller_registry and all(
+        row.get("role")==SCIENTIFIC_CALLER and row.get("sid")==template["writer_sid"]
+        and row.get("endpoint_id")==template["endpoint_id"] and type(row.get("expires_ns")) is int
+        and now_ns()<row["expires_ns"] for row in caller_registry),
+        "original live service caller registry required")
+    for name in ("executable","schema_file"):
+        p=canonical(g[name])
+        require(sha_file(p)==g[name+"_sha256"],"original role executable or schema changed")
+    workspace=canonical(g["workspace"]);profile=canonical(g["profile"])
+    gateway_db=canonical(g["gateway_db"],False)
+    root=protect(request["role_config_root"],administrator_sid);protect(root.parent,administrator_sid)
+    require(root.is_dir() and all(not root.is_relative_to(p) and not p.is_relative_to(root)
+                    for p in (*roots,workspace,profile,gateway_db))
+            and not gateway_db.is_relative_to(workspace) and not gateway_db.is_relative_to(profile),
+            "separate private scientific role configuration root required")
+    generated=build_commissioned_scientific_roster(request["host_config"],request["commissioning"],
+        administrator_sid,roots,project_index_ref=request["project_index"],evidence_root=request["evidence_root"],
+        workspace=workspace,evidence_ids=request["evidence_ids"],enrollment=enrollment,previous=template["roster"],
+        protect=protect,now_ns=now_ns)
+    role_config=dict(template,roster=generated["roster"])
+    require(read(request["commissioning"])==packet and all(read(refs[k])==v for k,v in retained.items())
+            and _private_ref(request_ref,administrator_sid,roots,protect)==request
+            and _private_ref(request["role_template"],administrator_sid,roots,protect)==template,
+            "original scientific role inputs changed during publication")
+    ref=publish_immutable_request(root,role_config,administrator_sid,protect=protect)
+    return dict(status="SCIENTIFIC_ROLE_CONFIG_PUBLISHED",role=role,role_config=ref,
+                project_sha256=generated["project_sha256"],task_count=len(generated["tasks"]),
+                isolation="NOT_EVALUATED",native_execution="NOT_RUN",native_execution_authorized=False)
+
+
 def publish_installed_manifest(config_ref,commissioning_ref,administrator_sid,*,index_sha256,
                                coordination_db,output_root,roles,manifest_root,
                                protect=protected,now_ns=None):
@@ -469,17 +548,22 @@ def main():
     parser.add_argument("--discover-operation")
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument("--advance-project")
+    mode.add_argument("--prepare-live-role")
     mode.add_argument("--scan-projects")
     mode.add_argument("--watch-projects")
     parser.add_argument("--project-sha256")
     parser.add_argument("--poll-seconds",type=int,default=10)
     args=parser.parse_args()
     try:
-        if args.advance_project or args.scan_projects or args.watch_projects:
+        if args.advance_project or args.prepare_live_role or args.scan_projects or args.watch_projects:
             require(_windows_host() and args.administrator_sid and not any(
                 (args.manifest,args.manifest_sha256,args.case,args.operation,args.discover_case,args.discover_operation)),
                 "actual local protected project intake required")
-            if args.advance_project:
+            if args.prepare_live_role:
+                require(digest(args.project_sha256),"exact scientific role intake SHA-256 required")
+                result=publish_commissioned_scientific_role(
+                    dict(path=args.prepare_live_role,sha256=args.project_sha256),args.administrator_sid)
+            elif args.advance_project:
                 require(digest(args.project_sha256),"exact project intake SHA-256 required")
                 result=advance_commissioned_project(dict(path=args.advance_project,sha256=args.project_sha256),
                     args.administrator_sid)

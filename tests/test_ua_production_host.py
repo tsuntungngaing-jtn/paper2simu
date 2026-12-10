@@ -416,12 +416,18 @@ class ProductionComposition(TestCase):
                             provider_identity=dict(sid=role_sid,pid=502 if role=="A05" else 702,birth_ns=1)),
                             receipt_key=ref(key),evidence_root=str(self.root/"project-evidence"),
                             evidence_index=ref(index_path),isolation_approval_id=next(iter(index)))
-                    manifest=self.write("installed-manifest.json",dict(schema=entry.SCHEMA,
-                        administrator_sid=self.admin,host_id=socket.gethostname().casefold(),
-                        source_sha256=self.source,host_config=ref(self.config_path),
-                        commissioning=self.commissioning_ref,index_sha256=self.authority.index_sha256,
+                    manifest_root=self.root/"generated-manifests"
+                    manifest_root.mkdir(exist_ok=True)
+                    # Real manifest producer from actual commissioning and
+                    # original resource/role references, not hand-built JSON.
+                    manifest_result=entry.publish_installed_manifest(ref(self.config_path),
+                        self.commissioning_ref,self.admin,index_sha256=self.authority.index_sha256,
                         coordination_db=str(self.c.path),output_root=str(self.out),
-                        roles={} if without_launchers else entries))
+                        roles={} if without_launchers else entries,manifest_root=str(manifest_root),
+                        protect=lambda p,sid:Path(p),now_ns=lambda:self.now)
+                    self.assertEqual(manifest_result["status"],"MANIFEST_PUBLISHED")
+                    self.assertFalse(manifest_result["native_execution_authorized"])
+                    manifest=Path(manifest_result["manifest"]["path"])
                     argv=["paper2simu-ua-host","--case","case","--operation",self.scope["operation_id"]]
                     # Control scheduler inventory only. Resolve the actual
                     # protected manifest, then consume the same installed entry.
@@ -967,6 +973,59 @@ class ProductionComposition(TestCase):
                     protect=lambda p,sid:Path(p),now_ns=wall_clock)
                 return producer.respond(request,observe_peer=lambda:dict(role="A04",**self.identity))
         self.live_exchange=exchange
+        if delegated_first:
+            # Start with an empty task directory and original legal node grant.
+            # Produce scientific role configuration using the real task builder.
+            from server.ua_host_entry import publish_commissioned_scientific_role
+            from server.ua_scientific_gateway import parse_scientific_prompt
+            from server.ua_role_service import SCHEMA as ROLE_SCHEMA,SCIENTIFIC_CALLER
+            role_root=self.root/"generated-scientific-role";role_root.mkdir()
+            self.assertEqual(list(role_root.iterdir()),[])
+            profile=self.root/"science-profile";profile.mkdir()
+            private=self.root/"science-private";private.mkdir()
+            schema=self.write("science-schema.json",{"controlled":True})
+            service_sid=commissioning["live_authority"]["server_identity"]["sid"]
+            registry=self.write("science-caller-registry.json",[dict(
+                role=SCIENTIFIC_CALLER,sid=service_sid,pid=999,birth_ns=1,
+                worker_id="science",session_id="science",endpoint_id="endpoint",
+                expires_ns=self.project["expires_ns"])])
+            enrollment=dict(host_id="science-host",provider_id="codex-app-server",
+                provider_instance="science-instance",roles=["A05"],native_writes=False,
+                provider_acl="READ_ONLY_ENFORCED",expires_at=time.time()+300)
+            template=self.write("science-role-template.json",dict(schema=ROLE_SCHEMA,
+                administrator_sid=self.admin,role="A05",role_sid="S-1-5-21-1019",
+                writer_sid=service_sid,caller_role=SCIENTIFIC_CALLER,endpoint_id="endpoint",
+                pipe=r"\\.\pipe\Paper2Simu-A04-scientific-generated",
+                source_sha256=self.source,enrollment=enrollment,roster={},
+                registry=dict(path=str(registry),sha256=sha_file(registry)),
+                gateway_config=dict(executable=str(self.python),profile=str(profile),workspace=str(index_root),
+                    gateway_db=str(private/"gateway.sqlite"),schema_file=str(schema),
+                    executable_sha256=sha_file(self.python),schema_file_sha256=sha_file(schema),
+                    mode="ISOLATED_READ_ONLY",permission_mode="EXTERNAL_RESTRICTED_READS",
+                    production_access=False,enrollment_sha256=content_digest(enrollment))))
+            ref=lambda p:dict(path=str(p),sha256=sha_file(p))
+            req=self.write("science-intake.json",dict(schema="ua-scientific-role-intake/1",
+                host_config=ref(self.config_path),commissioning=self.commissioning_ref,
+                project_index=anchor_ref,evidence_root=str(index_root),evidence_ids=["initial"],
+                role_template=ref(template),role_config_root=str(role_root)))
+            generated=publish_commissioned_scientific_role(ref(req),self.admin,
+                protect=lambda p,sid:Path(p),now_ns=lambda:self.now)
+            self.assertEqual(generated["status"],"SCIENTIFIC_ROLE_CONFIG_PUBLISHED")
+            self.assertEqual(generated["task_count"],3)
+            self.assertFalse(generated["native_execution_authorized"])
+            self.assertEqual(generated["isolation"],"NOT_EVALUATED")
+            rc=json.loads(Path(generated["role_config"]["path"]).read_bytes())
+            requests={parse_scientific_prompt(t["prompt"])["request"]["kind"]:
+                parse_scientific_prompt(t["prompt"])["request"]["payload"] for t in rc["roster"].values()}
+            self.assertEqual(set(requests),{"ua_project_grant_live","ua_case_trial","ua_native_phase_enrollment"})
+            from server.ua_case_cycle import trial_approval
+            self.assertEqual(requests["ua_case_trial"],trial_approval(self.project,case,trial))
+            self.assertEqual(requests["ua_project_grant_live"],dict(project_sha256=project_sha256(self.project),
+                receipt=self.config["project_grant_receipt"],trust=self.config["project_grant_trust"]))
+            self.assertEqual(publish_commissioned_scientific_role(ref(req),self.admin,
+                protect=lambda p,sid:Path(p),now_ns=lambda:self.now),generated)
+            self.assertFalse(self.clock.path.exists())
+            self.assertEqual(self.c.inspect(),[])
         with self.assertRaisesRegex((ValueError,PermissionError),"trusted UA project verification rejected"):
             self.execute(launch=True)
         self.assertEqual(self.gateway_opened,[])

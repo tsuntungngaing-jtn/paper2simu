@@ -292,6 +292,17 @@ class NodeDelegationTests(TestCase):
         self.assertEqual(target.read_bytes(),b"{}")
 
 
+    def test_atomic_publication_validates_preexisting_conflict_at_its_own_boundary(self):
+        from server.ua_node_delegation import _publish_original
+        root=self.root/"atomic-publication";root.mkdir()
+        path=root/"original.json"
+        path.write_bytes(canonical({"original":1}))
+        with self.assertRaisesRegex(PermissionError,"conflicting original delegated artifact"):
+            _publish_original(path,{"original":2},lambda actual:actual=={"original":2},
+                              ADMIN,self.protect)
+        self.assertEqual(path.read_bytes(),canonical({"original":1}))
+        self.assertEqual(list(root.iterdir()),[path])
+
     def test_actual_gateway_produces_independent_project_signatures(self):
         import hashlib
         from types import SimpleNamespace

@@ -160,7 +160,6 @@ def build_project_review_roster(config_ref,administrator_sid,roots,*,purpose,pro
     from .ua_node_delegation import _coordinator_roots,_private_ref,reviewable_delegated_statement
     from .ua_production_host import validate_host_configuration
     from .ua_case_cycle import project_sha256
-    from .ua_role_service import _roster_prompts
     now_ns=time.time_ns if now_ns is None else now_ns
     roots=_coordinator_roots(roots)
     config=_private_ref(config_ref,administrator_sid,roots,protect)
@@ -174,6 +173,21 @@ def build_project_review_roster(config_ref,administrator_sid,roots,*,purpose,pro
     _,_,statement=reviewable_delegated_statement(config,administrator_sid,roots,purpose=purpose,
         index_sha256=content_digest(index),live_authority=live_authority,
         protect=protect,now_ns=now_ns)
+    kind=PROJECT_REVIEW_KINDS[purpose]
+    roster,tasks=_build_scientific_roster(project,index,roots,evidence_root,workspace,evidence_ids,
+        enrollment,previous,[(kind,statement,"project-review-"+project_sha256(project))])
+    return dict(statement=statement,task=tasks[0],roster=roster,native_execution_authorized=False)
+
+
+def _build_scientific_roster(project,index,roots,evidence_root,workspace,evidence_ids,
+                             enrollment,previous,requests):
+    """Same exact immutable task builder for project and commissioned review."""
+    import time
+    from .ua_role_service import _roster_prompts
+    require(isinstance(index,dict) and index and isinstance(evidence_ids,list)
+            and 0<len(evidence_ids)<=64 and len(set(evidence_ids))==len(evidence_ids)
+            and all(isinstance(i,str) and i in index for i in evidence_ids),
+            "original indexed scientific evidence required")
     root=canonical_path(evidence_root);work=canonical_path(workspace)
     require(root.is_dir() and work.is_dir()
             and not any(work.is_relative_to(p) or p.is_relative_to(work) for p in roots),
@@ -202,29 +216,102 @@ def build_project_review_roster(config_ref,administrator_sid,roots,*,purpose,pro
         _roster_prompts(roster,enrollment,role)
         require(all(task["binding"]["plan_sha256"]==project["plan_sha256"] for task in roster.values()),
                 "original scientific roster plan cannot change")
-    kind=PROJECT_REVIEW_KINDS[purpose]
-    request_sha=content_digest(dict(kind=kind,payload=statement))
-    binding=dict(task_id=project["project_id"],plan_sha256=project["plan_sha256"],
-        dispatch_id="scientific-"+request_sha,operation_id="project-review-"+project_sha256(project),
-        host_id=enrollment["host_id"],host_enrollment_sha256=content_digest(enrollment),
-        role=role,scope="independent_review")
-    key=content_digest({k:binding[k] for k in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
-    binding["idempotency_key"]=key
-    prior=roster.get(key)
-    # New tasks use v2; replay keeps the original exact v1 or v2 prompt.
-    prior_doc=parse_scientific_prompt(prior["prompt"]) if prior is not None else None
-    version=prior_doc.get("version",1) if prior_doc is not None else 2
-    task=dict(binding=binding,prompt=scientific_prompt(kind,statement,evidence,version=version))
-    require(prior is None or prior==task,"original scientific review task cannot be replaced")
-    # Also reject duplicate same-request work from a prior noncanonical roster.
-    for other,value in roster.items():
-        if other==key:
-            continue
-        doc=parse_scientific_prompt(value["prompt"])
-        if doc is not None:
-            require(doc["request_sha256"]!=request_sha,"original scientific request already has another binding")
-    roster[key]=task
-    return dict(statement=statement,task=task,roster=roster,native_execution_authorized=False)
+    tasks=[]
+    for kind,statement,operation_id in requests:
+        request_sha=content_digest(dict(kind=kind,payload=statement))
+        binding=dict(task_id=project["project_id"],plan_sha256=project["plan_sha256"],
+            dispatch_id="scientific-"+request_sha,operation_id=operation_id,
+            host_id=enrollment["host_id"],host_enrollment_sha256=content_digest(enrollment),
+            role=role,scope="independent_review")
+        key=content_digest({k:binding[k] for k in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+        binding["idempotency_key"]=key
+        prior=roster.get(key)
+        # New tasks use v2; replay keeps the original exact v1 or v2 prompt.
+        prior_doc=parse_scientific_prompt(prior["prompt"]) if prior is not None else None
+        version=prior_doc.get("version",1) if prior_doc is not None else 2
+        task=dict(binding=binding,prompt=scientific_prompt(kind,statement,evidence,version=version))
+        require(prior is None or prior==task,"original scientific review task cannot be replaced")
+        # Also reject duplicate same-request work from a prior noncanonical roster.
+        for other,value in roster.items():
+            if other==key:
+                continue
+            doc=parse_scientific_prompt(value["prompt"])
+            if doc is not None:
+                require(doc["request_sha256"]!=request_sha,"original scientific request already has another binding")
+        roster[key]=task
+        tasks.append(task)
+    return roster,tasks
+
+
+def build_commissioned_scientific_roster(config_ref,commissioning_ref,administrator_sid,roots,*,
+                                        project_index_ref,evidence_root,workspace,evidence_ids,enrollment,
+                                        previous=None,protect=protected,now_ns=None):
+    """Derive exact live project, trial and native-phase questions from real inputs.
+
+    Original project commissioning and index are authenticated first. The
+    roster is a task proposal, not proof of isolation or scientific approval.
+    Existing prior task bytes are retained; new bounded candidate questions
+    use the existing additive roster protocol and require independent isolation.
+    """
+    import time
+    from .ua_case_cycle import APPEND_SCHEMA,project_sha256,trial_approval,_bounded_trial
+    from .ua_node_delegation import _coordinator_roots,_private_ref
+    from .ua_production_host import (validate_host_configuration,read_local_resource_receipt,
+                                     _validate_preparation)
+    from .ua_commissioning_authority import read_commissioning
+    from .ua_live_authority import validate_enrollment
+    now_ns=time.time_ns if now_ns is None else now_ns
+    roots=_coordinator_roots(roots)
+    config=_private_ref(config_ref,administrator_sid,roots,protect)
+    validate_host_configuration(config)
+    project=config["project"]
+    require(project["schema"]==APPEND_SCHEMA,"original strict commissioned project required")
+    resource=read_local_resource_receipt(config,administrator_sid,project["resource_id"],protect=protect)
+    packet,trust,refs,retained,read=read_commissioning(config,resource,administrator_sid,
+        commissioning_ref,protect=protect,now_ns=now_ns)
+    live=packet["statement"].get("live_authority")
+    validate_enrollment(live,trust,administrator_sid)
+    require(LIVE_SCIENCE_KINDS<=set(live["allowed_kinds"]),
+            "original live scientific decision scope incomplete")
+    index=_private_ref(project_index_ref,administrator_sid,roots,protect)
+    index_sha=content_digest(index)
+    require(index_sha==retained["project_grant_receipt"]["statement"]["index_sha256"],
+            "current scientific roster needs the original signed index or independently accepted lineage")
+    project_sha=project_sha256(project)
+    requests=[("ua_project_grant_live",dict(project_sha256=project_sha,
+        receipt=config["project_grant_receipt"],trust=config["project_grant_trust"]),
+        "project-live-"+project_sha)]
+    operations=set()
+    for case in project["cases"]:
+        require(case["spec"]["execution_profile"]=="STRICT_MULTI_AGENT"
+                and case["spec"]["review_requirement"]=="INDEPENDENT_REQUIRED"
+                and case["spec"]["interaction_mode"]=="AI_ONLY",
+                "original strict science contract required")
+        for trial in case["trials"]:
+            _bounded_trial(case,trial)
+            oid=trial["scope"]["operation_id"]
+            require(oid not in operations and trial["scope"]["plan_sha256"]==project["plan_sha256"]
+                    and trial["scope"]["resource_id"]==project["resource_id"]
+                    and canonical_path(trial["scope"]["output_root"]) in roots
+                    and trial["scope"]["expires_ns"]<=project["expires_ns"],
+                    "derived scientific trial outside original project")
+            operations.add(oid)
+            op=config["operations"][oid]
+            _validate_preparation(case,trial,op)
+            phase=_private_ref(op["phase_review"],administrator_sid,roots,protect)
+            requests.append(("ua_case_trial",trial_approval(project,case,trial),oid))
+            requests.append(("ua_native_phase_enrollment",dict(case=case,trial=trial,
+                preparation=op["preparation"],review=phase,reference=op["phase_review"]),oid))
+    require(operations and operations==set(config["operations"]),
+            "exact original trial host inventory required")
+    roster,tasks=_build_scientific_roster(project,index,roots,evidence_root,workspace,evidence_ids,
+                                         enrollment,previous,requests)
+    require(read(commissioning_ref)==packet and all(read(refs[k])==v for k,v in retained.items())
+            and _private_ref(config_ref,administrator_sid,roots,protect)==config
+            and _private_ref(project_index_ref,administrator_sid,roots,protect)==index,
+            "original commissioned scientific inputs changed during task production")
+    return dict(project_sha256=project_sha,index_sha256=index_sha,tasks=tasks,roster=roster,
+                native_execution_authorized=False)
 
 
 def scientific_project_index(gateway):
