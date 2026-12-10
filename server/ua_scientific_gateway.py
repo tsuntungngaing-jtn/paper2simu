@@ -39,6 +39,21 @@ def scientific_prompt(kind,payload,evidence):
     return text
 
 
+def scientific_project_index(gateway):
+    """Resolve the project index without conflating it with process isolation."""
+    require(isinstance(gateway,HostGateway) and isinstance(gateway.authority,ReviewAuthority),
+            "original scientific Gateway authority required")
+    isolation=gateway.authority.index_sha256
+    project=getattr(gateway,"scientific_project_index_sha256",isolation)
+    require(digest(project),"original project evidence index required")
+    if project!=isolation:
+        require(gateway.authority.verify("ua_scientific_project_index",dict(
+                    plan_sha256=gateway.authority.plan_sha256,project_index_sha256=project,
+                    isolation_index_sha256=isolation)) is True,
+                "original independently signed project/isolation index linkage required")
+    return project
+
+
 def bind_gateway_scientific_evaluator(base,gateway,*,service_sid,writer_sids,administrator_sid,
                                      native_roots,observe_process,protect=protected,kinds=SCIENCE_KINDS):
     """Bind an already bootstrapped isolated independent Gateway.
@@ -52,7 +67,7 @@ def bind_gateway_scientific_evaluator(base,gateway,*,service_sid,writer_sids,adm
             and isinstance(gateway.authority,ReviewAuthority)
             and gateway.authority is not base and gateway.authority.verify is not base.verify
             and gateway.authority.plan_sha256==base.plan_sha256
-            and gateway.authority.index_sha256==base.index_sha256
+            and scientific_project_index(gateway)==base.index_sha256
             and gateway.enrollment.get("roles") in (["A05"],["A07"])
             and gateway.enrollment.get("native_writes") is False
             and gateway.enrollment.get("provider_acl")=="READ_ONLY_ENFORCED"
@@ -87,6 +102,7 @@ def bind_gateway_scientific_evaluator(base,gateway,*,service_sid,writer_sids,adm
     original_provider=current_provider()
     def recheck():
         return (protect(gateway.db,service_sid)==db and protect(db.parent,service_sid)==db.parent
+                and scientific_project_index(gateway)==base.index_sha256
                 and gateway.enrollment==enrollment and gateway.roster==roster
                 and gateway.isolation_admission==isolation and current_provider()==original_provider)
     def read_evidence(evidence):
@@ -203,7 +219,7 @@ def issue_independent_project_review(config_ref,administrator_sid,roots,*,purpos
     config=_private_ref(config_ref,administrator_sid,roots,protect)
     validate_host_configuration(config)
     live_authority=json.loads(canonical(live_authority))
-    index_sha256=gateway.authority.index_sha256
+    index_sha256=scientific_project_index(gateway)
     node,trust,statement=reviewable_delegated_statement(config,administrator_sid,roots,
         purpose=purpose,index_sha256=index_sha256,live_authority=live_authority,
         protect=protect,now_ns=now_ns)
@@ -232,7 +248,8 @@ def issue_independent_project_review(config_ref,administrator_sid,roots,*,purpos
         native_roots=roots,observe_process=observe_process,protect=protect,kinds={kind})
     require(evaluator.verify(kind,statement) is True,"actual independent scientific project review not ALLOW")
     def recheck():
-        return (_private_ref(config_ref,administrator_sid,roots,protect)==config
+        return (scientific_project_index(gateway)==index_sha256
+                and _private_ref(config_ref,administrator_sid,roots,protect)==config
                 and protect(registry,administrator_sid).read_bytes()==registry_raw
                 and local_process_identity(os.getpid())==identity
                 and reviewable_delegated_statement(config,administrator_sid,roots,purpose=purpose,

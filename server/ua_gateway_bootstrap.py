@@ -34,6 +34,7 @@ FIELDS_PROOF={"purpose","node_delegation","project_sha256","plan_sha256","source
 
 
 REVIEW_LANE_FIELDS={"review_publication_root","project_review_key"}
+PROJECT_INDEX_FIELDS={"project_evidence_index"}
 
 
 def read_scientific_bootstrap(config_ref,bootstrap_ref,administrator_sid,roots,*,
@@ -48,7 +49,9 @@ def read_scientific_bootstrap(config_ref,bootstrap_ref,administrator_sid,roots,*
     require(isinstance(packet,dict) and set(packet)=={"statement","review"},
             "original independently authenticated isolation proof required")
     s=packet["statement"];project=config["project"]
-    require(isinstance(s,dict) and set(s) in (FIELDS_PROOF,FIELDS_PROOF|REVIEW_LANE_FIELDS) and s["purpose"]==PURPOSE
+    require(isinstance(s,dict) and set(s) in (FIELDS_PROOF,FIELDS_PROOF|REVIEW_LANE_FIELDS,
+                FIELDS_PROOF|PROJECT_INDEX_FIELDS,FIELDS_PROOF|REVIEW_LANE_FIELDS|PROJECT_INDEX_FIELDS)
+            and s["purpose"]==PURPOSE
             and s["node_delegation"]==config["node_delegation"]
             and s["project_sha256"]==project_sha256(project)
             and s["plan_sha256"]==project["plan_sha256"]
@@ -61,6 +64,23 @@ def read_scientific_bootstrap(config_ref,bootstrap_ref,administrator_sid,roots,*
     except (KeyError,TypeError,ValueError,InvalidSignature) as exc:
         raise PermissionError("original independent isolation signature rejected") from exc
     return config,node,trust,packet
+
+
+def _project_evidence(s,administrator_sid,roots,protect):
+    """The project evidence is frozen before its review prompt and isolation index.
+
+    Legacy proof without the explicit project index keeps its old interpretation.
+    The independently signed proof binds both refs; no unsigned index switch.
+    """
+    isolation=_private_ref(s["evidence_index"],administrator_sid,roots,protect)
+    if "project_evidence_index" not in s:
+        return isolation
+    project=_private_ref(s["project_evidence_index"],administrator_sid,roots,protect)
+    require(isinstance(project,dict) and project
+            and all(isinstance(row,dict) and digest(row.get("sha256")) for row in project.values())
+            and content_digest(project)!=content_digest(isolation),
+            "distinct original project evidence index required")
+    return project
 
 
 def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
@@ -107,6 +127,8 @@ def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
     require(e["roles"]==[rc["role"]] and e["native_writes"] is False
             and e["provider_acl"]=="READ_ONLY_ENFORCED" and e["provider_id"]=="codex-app-server"
             and time.time()<e["expires_at"],"original scientific read-only enrollment required")
+    project_index=_project_evidence(s,administrator_sid,roots,protect)
+    project_index_sha=content_digest(project_index)
     require(isinstance(roster,dict) and roster,"original scientific roster required")
     for key,task in roster.items():
         b=task["binding"];prompt=task["prompt"]
@@ -120,6 +142,12 @@ def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
         require(request["kind"] in ALL_REVIEW_KINDS and doc["request_sha256"]==content_digest(request)
                 and prompt==scientific_prompt(request["kind"],request["payload"],doc["evidence"]),
                 "original scientific prompt differs")
+        if "project_evidence_index" in s:
+            hashes={row["sha256"] for row in project_index.values()}
+            require(isinstance(doc["evidence"],list) and doc["evidence"]
+                    and all(isinstance(item,dict) and item.get("sha256") in hashes
+                            for item in doc["evidence"]),
+                    "scientific prompt evidence outside signed original project index")
     index=_private_ref(s["evidence_index"],administrator_sid,roots,protect)
     index_sha=content_digest(index)
     root=protect(s["evidence_root"],administrator_sid)
@@ -166,10 +194,14 @@ def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
                 and _private_ref(s["role_config"],administrator_sid,roots,protect)==rc
                 and _private_ref(rc["registry"],administrator_sid,roots,protect)==caller_registry
                 and _private_ref(s["evidence_index"],administrator_sid,roots,protect)==index
+                and _project_evidence(s,administrator_sid,roots,protect)==project_index
                 and sha_file(protect(kp,sid,secret=True))==keyref["sha256"])
     def verify(kind,payload):
         try:
             if not original():return False
+            if kind=="ua_scientific_project_index":
+                return payload==dict(plan_sha256=s["plan_sha256"],project_index_sha256=project_index_sha,
+                                     isolation_index_sha256=index_sha)
             if kind in {"round12_app_server_launch","round13_external_launcher"}:return payload==g
             if kind=="round12_gateway_isolation":return payload==e
             if kind=="round12_gateway_roster":
@@ -221,6 +253,10 @@ def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
         receipt_key=key,isolated_launcher=launch,observe_process=lambda c:c.observation(),
         evidence_root=root,evidence_index=index,isolation_approval_id=s["isolation_approval_id"])
     state["gateway"]=gateway
+    if "project_evidence_index" in s:
+        # The authority above independently checks the signed exact linkage.
+        # The attribute is a selector, never by itself authorization.
+        gateway.scientific_project_index_sha256=project_index_sha
     return gateway
 
 
@@ -237,7 +273,7 @@ def _review_lane(config_ref,bootstrap_ref,administrator_sid,roots,*,purpose,inde
         roots,protect=protect,now_ns=now_ns)
     s=packet["statement"]
     require(REVIEW_LANE_FIELDS<=set(s),"original signed independent review publication lane required")
-    index=_private_ref(s["evidence_index"],administrator_sid,roots,protect)
+    index=_project_evidence(s,administrator_sid,roots,protect)
     require(content_digest(index)==index_sha256,"original independent review index differs")
     same_node,same_trust,statement=reviewable_delegated_statement(config,administrator_sid,roots,
         purpose=purpose,index_sha256=index_sha256,live_authority=live_authority,
@@ -260,6 +296,8 @@ def _review_lane(config_ref,bootstrap_ref,administrator_sid,roots,*,purpose,inde
     refs=(config_ref,bootstrap_ref,config["node_delegation"],config["project_grant_trust"],
           config["recovery_trust"],node["statement"]["resource_template"],s["role_config"],
           s["evidence_index"],s["receipt_key"],s["project_review_key"])
+    if "project_evidence_index" in s:
+        refs+= (s["project_evidence_index"],)
     require(root.is_dir()
             and all(not root.is_relative_to(p) and not p.is_relative_to(root) for p in disjoint)
             and all(not Path(ref["path"]).is_relative_to(root) for ref in refs),
@@ -319,7 +357,7 @@ def run_project_review(request_ref,administrator_sid,roots,*,protect=protected,n
         request["live_authority"],administrator_sid,roots,protect)
     _,_,_,packet=read_scientific_bootstrap(cr,br,administrator_sid,roots,protect=protect,now_ns=now_ns)
     s=packet["statement"]
-    index_sha=content_digest(_private_ref(s["evidence_index"],administrator_sid,roots,protect))
+    index_sha=content_digest(_project_evidence(s,administrator_sid,roots,protect))
     def lane():
         return _review_lane(cr,br,administrator_sid,roots,purpose=purpose,index_sha256=index_sha,
                             live_authority=live,protect=protect,now_ns=now_ns)

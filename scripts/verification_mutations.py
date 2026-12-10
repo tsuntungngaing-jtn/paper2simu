@@ -124,6 +124,9 @@ SCIENCE_MUTANTS = {
         ','),
 }
 NODE_MUTANTS = {
+    'science_project_index_ignore_linkage': ('ua_scientific_gateway.py',
+        'require(gateway.authority.verify("ua_scientific_project_index",dict(\n                    plan_sha256=gateway.authority.plan_sha256,project_index_sha256=project,\n                    isolation_index_sha256=isolation)) is True,',
+        'require(True,'),
     'review_lane_ignore_exact_slot': ('ua_gateway_bootstrap.py',
         'and review_ref["path"]==str(path),"exact signed project review publication slot required")',
         ',"exact signed project review publication slot required")'),
