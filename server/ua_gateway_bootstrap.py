@@ -231,6 +231,18 @@ def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
                 return payload==expected
             if kind in {"round12_gateway_dispatch","round12_gateway_lookup"}:
                 return roster.get(payload["binding"]["idempotency_key"])==payload
+            if kind=="ua_gateway_roster_resume_append":
+                # The original Gateway transaction independently compares
+                # previous rows with durable SQLite; this signed proof fixes
+                # the exact additive result and existing project/enrollment.
+                previous=payload["previous"];addition=payload["addition"]
+                require(isinstance(previous,dict) and isinstance(addition,dict)
+                        and bool(previous) and bool(addition) and not set(previous)&set(addition)
+                        and dict(previous,**addition)==roster,"original additive scientific roster required")
+                return payload==dict(project_sha256=s["project_sha256"],enrollment_sha256=content_digest(e),
+                    previous_roster_sha256=content_digest(previous),addition_sha256=content_digest(addition),
+                    current_roster_sha256=content_digest(roster),plan_sha256=s["plan_sha256"],
+                    index_sha256=index_sha,previous=previous,addition=addition)
             if kind=="round12_worker_receipt":
                 gateway=state.get("gateway")
                 b=payload["host_binding"];actual_id=payload["actual_identity"]
@@ -251,7 +263,8 @@ def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
         return client
     gateway=open_isolated_gateway(g,enrollment=e,roster=roster,authority=authority,environment={},
         receipt_key=key,isolated_launcher=launch,observe_process=lambda c:c.observation(),
-        evidence_root=root,evidence_index=index,isolation_approval_id=s["isolation_approval_id"])
+        evidence_root=root,evidence_index=index,isolation_approval_id=s["isolation_approval_id"],
+        append_project_sha256=s["project_sha256"])
     state["gateway"]=gateway
     if "project_evidence_index" in s:
         # The authority above independently checks the signed exact linkage.

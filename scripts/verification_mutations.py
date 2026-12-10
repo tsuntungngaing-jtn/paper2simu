@@ -124,6 +124,9 @@ SCIENCE_MUTANTS = {
         ','),
 }
 NODE_MUTANTS = {
+    'scientific_roster_replace_original_task': ('ua_scientific_gateway.py',
+        'require(prior is None or prior==task,"original scientific review task cannot be replaced")',
+        'require(True,"original scientific review task cannot be replaced")'),
     'science_project_index_ignore_linkage': ('ua_scientific_gateway.py',
         'require(gateway.authority.verify("ua_scientific_project_index",dict(\n                    plan_sha256=gateway.authority.plan_sha256,project_index_sha256=project,\n                    isolation_index_sha256=isolation)) is True,',
         'require(True,'),

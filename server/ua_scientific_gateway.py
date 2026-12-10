@@ -39,6 +39,85 @@ def scientific_prompt(kind,payload,evidence):
     return text
 
 
+def build_project_review_roster(config_ref,administrator_sid,roots,*,purpose,project_index_ref,
+                                evidence_root,workspace,evidence_ids,enrollment,previous=None,
+                                live_authority=None,protect=protected,now_ns=None):
+    """Produce exact project-review tasks without pre-signing a future grant.
+
+    The original protected scientific index precedes prompt construction.
+    The existing node capability bounds the project. No model decision,
+    gateway isolation, resource grant or OS launch is authorized here.
+    Output is input to the existing role enrollment/actual isolation process.
+    Exact replay is idempotent; the same statement cannot get a new ID merely
+    because a caller requests different evidence or changes an old prompt.
+    """
+    import time
+    from .ua_node_delegation import _coordinator_roots,_private_ref,reviewable_delegated_statement
+    from .ua_production_host import validate_host_configuration
+    from .ua_case_cycle import project_sha256
+    from .ua_role_service import _roster_prompts
+    now_ns=time.time_ns if now_ns is None else now_ns
+    roots=_coordinator_roots(roots)
+    config=_private_ref(config_ref,administrator_sid,roots,protect)
+    validate_host_configuration(config)
+    project=config["project"]
+    index=_private_ref(project_index_ref,administrator_sid,roots,protect)
+    require(isinstance(index,dict) and index and isinstance(evidence_ids,list)
+            and 0<len(evidence_ids)<=64 and len(set(evidence_ids))==len(evidence_ids)
+            and all(isinstance(i,str) and i in index for i in evidence_ids),
+            "original indexed scientific evidence required")
+    _,_,statement=reviewable_delegated_statement(config,administrator_sid,roots,purpose=purpose,
+        index_sha256=content_digest(index),live_authority=live_authority,
+        protect=protect,now_ns=now_ns)
+    root=canonical_path(evidence_root);work=canonical_path(workspace)
+    require(root.is_dir() and work.is_dir()
+            and not any(work.is_relative_to(p) or p.is_relative_to(work) for p in roots),
+            "separate original scientific workspace required")
+    evidence=[]
+    for eid in evidence_ids:
+        row=index[eid]
+        name=Path(row["path"])
+        require(not name.is_absolute() and ".." not in name.parts and digest(row["sha256"]),
+                "original relative scientific evidence locator required")
+        path=canonical_path(root/name)
+        require(path.is_file() and path.is_relative_to(root) and path.is_relative_to(work)
+                and sha_file(path)==row["sha256"],"original indexed scientific evidence differs")
+        evidence.append(dict(path=str(path),sha256=row["sha256"]))
+    require(len({item["sha256"] for item in evidence})==len(evidence),
+            "distinct original indexed evidence required")
+    require(isinstance(enrollment,dict) and enrollment.get("roles") in (["A05"],["A07"])
+            and enrollment.get("provider_id")=="codex-app-server"
+            and enrollment.get("provider_acl")=="READ_ONLY_ENFORCED"
+            and enrollment.get("native_writes") is False and time.time()<enrollment["expires_at"],
+            "original independent read-only role enrollment required")
+    role=enrollment["roles"][0]
+    roster=json.loads(canonical(previous if previous is not None else {}))
+    require(isinstance(roster,dict),"original roster mapping required")
+    if roster:
+        _roster_prompts(roster,enrollment,role)
+        require(all(task["binding"]["plan_sha256"]==project["plan_sha256"] for task in roster.values()),
+                "original scientific roster plan cannot change")
+    kind=PROJECT_REVIEW_KINDS[purpose]
+    request_sha=content_digest(dict(kind=kind,payload=statement))
+    binding=dict(task_id=project["project_id"],plan_sha256=project["plan_sha256"],
+        dispatch_id="scientific-"+request_sha,operation_id="project-review-"+project_sha256(project),
+        host_id=enrollment["host_id"],host_enrollment_sha256=content_digest(enrollment),
+        role=role,scope="independent_review")
+    key=content_digest({k:binding[k] for k in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+    binding["idempotency_key"]=key
+    task=dict(binding=binding,prompt=scientific_prompt(kind,statement,evidence))
+    prior=roster.get(key)
+    require(prior is None or prior==task,"original scientific review task cannot be replaced")
+    # Also reject duplicate same-request work from a prior noncanonical roster.
+    for other,value in roster.items():
+        if other==key or not value["prompt"].startswith(PREFIX):
+            continue
+        doc=json.loads(value["prompt"][len(PREFIX):])
+        require(doc["request_sha256"]!=request_sha,"original scientific request already has another binding")
+    roster[key]=task
+    return dict(statement=statement,task=task,roster=roster,native_execution_authorized=False)
+
+
 def scientific_project_index(gateway):
     """Resolve the project index without conflating it with process isolation."""
     require(isinstance(gateway,HostGateway) and isinstance(gateway.authority,ReviewAuthority),

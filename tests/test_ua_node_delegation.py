@@ -337,7 +337,7 @@ class NodeDelegationTests(TestCase):
         from server.ua_gateway_bootstrap import (PURPOSE,open_scientific_gateway,run_project_review,
             REVIEW_REQUEST_SCHEMA,read_project_review_artifact)
         from server.ua_scientific_gateway import (scientific_prompt,bind_gateway_scientific_evaluator,
-            PROJECT_REVIEW_KINDS)
+            PROJECT_REVIEW_KINDS,build_project_review_roster)
         from server.ua_node_delegation import run_delegate_request,SERVICE_SCHEMA,REQUEST_SCHEMA
         from cryptography.hazmat.primitives.serialization import PrivateFormat,NoEncryption
         from server.isolation_evidence import PROBES
@@ -376,12 +376,18 @@ class NodeDelegationTests(TestCase):
         pir=self.write("scientific-project-index.json",project_index)
         index_sha=content_digest(project_index)
         kind=PROJECT_REVIEW_KINDS["UA_PROJECT_GRANT"]
-        payload=grant_statement(self.config,ADMIN,index_sha)
-        prompt=scientific_prompt(kind,payload,[source])
-        b=dict(task_id="task",plan_sha256=H,dispatch_id="science",operation_id="op",host_id=enrollment["host_id"],
-            host_enrollment_sha256=content_digest(enrollment),role="A05",scope="independent_review")
-        b["idempotency_key"]=content_digest({k:b[k] for k in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
-        roster={b["idempotency_key"]:dict(binding=b,prompt=prompt)}
+        def build(purpose,config_ref,previous=None,live=None):
+            return build_project_review_roster(config_ref,ADMIN,[self.output],purpose=purpose,
+                project_index_ref=pir,evidence_root=self.root,workspace=workspace,evidence_ids=["physical"],
+                enrollment=enrollment,previous=previous,live_authority=live,
+                protect=self.protect,now_ns=lambda:self.now)
+        first=build("UA_PROJECT_GRANT",cr)
+        payload=first["statement"];b=first["task"]["binding"];prompt=first["task"]["prompt"];roster=first["roster"]
+        self.assertEqual(payload,grant_statement(self.config,ADMIN,index_sha))
+        self.assertEqual(build("UA_PROJECT_GRANT",cr,roster),first)
+        changed=copy.deepcopy(roster);changed[b["idempotency_key"]]["prompt"]="wrong original prompt"
+        with self.assertRaisesRegex(PermissionError,"cannot be replaced"):
+            build("UA_PROJECT_GRANT",cr,changed)
         g=dict(executable=str(exe),profile=str(profile),workspace=str(workspace),gateway_db=str(private/"db.sqlite"),
             schema_file=schema["path"],executable_sha256=sha_file(exe),schema_file_sha256=schema["sha256"],
             mode="ISOLATED_READ_ONLY",permission_mode="EXTERNAL_RESTRICTED_READS",production_access=False,
@@ -491,6 +497,7 @@ class NodeDelegationTests(TestCase):
             observe=lambda pid:processes[pid],exchange=lambda *args: self.fail("replay must not start provider")),result)
         self.assertEqual(target.read_bytes(),original_review)
         self.assertEqual(result["reference"]["path"],str(target))
+        review_ref=result["reference"]
         self.assertEqual(target.read_bytes(),canonical(review))
         self.assertEqual(read_project_review_artifact(cr,proof,result["reference"],ADMIN,[self.output],
             purpose="UA_PROJECT_GRANT",index_sha256=index_sha,protect=self.protect,now_ns=lambda:self.now),review)
@@ -513,8 +520,82 @@ class NodeDelegationTests(TestCase):
         self.config["project_grant_receipt"]=result["reference"]
         self.assertTrue(signed_project_authority(self.config,ReviewAuthority(H,index_sha,lambda k,p:True),
             ADMIN,[self.output],now_ns=lambda:self.now,protect=self.protect).verify("ua_project_grant",project_grant(self.project)))
+        # Commissioning is built only AFTER the actual grant is published.
+        # Reuse the original gateway DB, enrollment and first call, with
+        # a new controlled role instance and newly bound isolation evidence.
+        grant_ref=result["reference"];original_grant=Path(grant_ref["path"]).read_bytes()
+        old_row=gateway._row(b["idempotency_key"])
+        cr2=self.write("bootstrap-project-commissioning.json",self.config)
+        second=build("UA_PROJECT_COMMISSIONING",cr2,roster,self.live)
+        b2=second["task"]["binding"];prompt2=second["task"]["prompt"];roster2=second["roster"]
+        self.assertEqual(len(roster2),2)
+        self.assertEqual(roster2[b["idempotency_key"]],roster[b["idempotency_key"]])
+        self.assertEqual(second["statement"],commissioning_statement(self.config,ADMIN,self.live))
+        self.assertEqual(build("UA_PROJECT_COMMISSIONING",cr2,roster2,self.live),second)
+        rc2=self.write("science-role-commissioning.json",dict(json.loads(Path(rc["path"]).read_bytes()),roster=roster2))
+        server2=dict(server,pid=server["pid"]+2000,birth_ns=20)
+        provider2=dict(provider,pid=provider["pid"]+2000,birth_ns=21)
+        processes.update({server2["pid"]:server2,provider2["pid"]:provider2})
+        pin2=dict(pin,server_identity=server2,provider_identity=provider2,role_config_sha256=rc2["sha256"])
+        g2=dict(g,role_transport=pin2)
+        obs2=dict(observation,pid=provider2["pid"],process_birth_id=str(provider2["birth_ns"]),
+            configuration_sha256=content_digest(g2),service_identity=server2,provider_identity=provider2)
+        binding2=dict(binding,configuration_sha256=content_digest(g2),process=obs2)
+        evidence2=self.root/"isolation-commissioning";evidence2.mkdir()
+        index2={}
+        for probe,expected in PROBES.items():
+            ref=self.write("isolation-commissioning/"+probe+".json",dict(receipt_id=probe,binding=binding2,
+                probe=probe,actual=expected,evidence_class="actual_host",producer_worker="controlled-observer",
+                observation=dict(controlled=True),observed_at=time.time()))
+            index2[probe]=dict(path=probe+".json",sha256=ref["sha256"])
+        ref=self.write("isolation-commissioning/approval.json",dict(receipt_id="approval",binding=binding2,
+            decision="APPROVE_ACTUAL_ISOLATION",probes={p:p for p in PROBES},
+            reviewer_worker="controlled-independent",reviewer_role="A07"))
+        index2["approval"]=dict(path="approval.json",sha256=ref["sha256"])
+        ir2=self.write("isolation-commissioning-index.json",index2)
+        statement2=dict(statement,role_config=rc2,transport=pin2,evidence_index=ir2,evidence_root=str(evidence2))
+        proof2=self.write("isolation-commissioning-proof.json",dict(statement=statement2,
+            review=self.sign("independent_reviewer",statement2)))
+        decision2=dict(decision="ALLOW",scope_sha256=content_digest(dict(
+            kind=PROJECT_REVIEW_KINDS["UA_PROJECT_COMMISSIONING"],payload=second["statement"])),
+            reason="controlled commissioning scientific decision",evidence_sha256=[source["sha256"]])
+        def start2(cwd):calls.append("start2");return "thread2"
+        def turn2(th,p):calls.append("turn2");return "turn2"
+        def read2(th,tr):
+            if th=="thread":return read(th,tr)
+            return dict(thread_id=th,turn_id=tr,status="completed",outputs=[dict(text=json.dumps(decision2))],
+                input_sha256=hashlib.sha256(prompt2.encode()).hexdigest())
+        client2=SimpleNamespace(start_thread=start2,start_turn=turn2,read_turn=read2,start_observation=lambda t,v:None)
+        info2=dict(info,role_config_sha256=rc2["sha256"],roster_sha256=content_digest(roster2),
+            service_identity=server2,provider_identity=provider2)
+        relay2=RoleLifecycle(client2,str(workspace),{k:v["prompt"] for k,v in roster2.items()},info2)
+        def exchange2(name,expected,req):
+            self.assertEqual(expected,server2)
+            return dict(ok=True,result=relay2.dispatch(req))
+        live_ref=self.write("commission-live-enrollment.json",self.live)
+        req2=self.write("science-commission-review-request.json",dict(schema=REVIEW_REQUEST_SCHEMA,
+            host_config=cr2,bootstrap=proof2,purpose="UA_PROJECT_COMMISSIONING",live_authority=live_ref))
+        target2=review_root/(content_digest(second["statement"])+"-review.json")
+        self.assertFalse(target2.exists())
+        with patch("server.a04_windows_peer.local_process_identity",return_value=me):
+            rv2=run_project_review(req2,ADMIN,[self.output],protect=self.protect,now_ns=lambda:self.now,
+                observe=lambda pid:processes[pid],exchange=exchange2)
+        self.assertEqual(rv2["reference"]["path"],str(target2))
+        self.assertEqual(gateway._row(b["idempotency_key"]),old_row)
+        self.assertEqual(calls.count("turn"),1)
+        self.assertEqual(calls.count("turn2"),1)
+        delegate_request2=self.write("delegate-commission-request.json",dict(schema=REQUEST_SCHEMA,host_config=cr2,
+            purpose="UA_PROJECT_COMMISSIONING",index_sha256=index_sha,review=rv2["reference"],
+            review_bootstrap=proof2,live_authority=self.live))
+        with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
+            cresult=run_delegate_request(service,delegate_request2,ADMIN,protect=self.protect,now_ns=lambda:self.now)
+        self.assertTrue(open_commissioned_authority(self.config,self.resource,ReviewAuthority(H,index_sha,lambda k,p:True),
+            ADMIN,cresult["reference"],protect=self.protect,now_ns=lambda:self.now).verify("ua_original_resource_receipt",
+                dict(reference=self.config["resource_receipt"],receipt=self.resource)))
+        self.assertEqual(Path(grant_ref["path"]).read_bytes(),original_grant)
         Path(pir["path"]).write_bytes(b"changed")
-        with self.assertRaises(PermissionError):
-            read_project_review_artifact(cr,proof,result["reference"],ADMIN,[self.output],
+        with self.assertRaisesRegex(PermissionError,"hash mismatch"):
+            read_project_review_artifact(cr,proof,review_ref,ADMIN,[self.output],
                 purpose="UA_PROJECT_GRANT",index_sha256=index_sha,protect=self.protect,now_ns=lambda:self.now)
         self.assertEqual(calls.count("turn"),1)
+        self.assertEqual(calls.count("turn2"),1)
