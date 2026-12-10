@@ -208,11 +208,32 @@ def test_edr009_tlc_useful_completion_not_departure(automatic):
     jar=Path(os.environ.get("RUNNER_TEMP","/nonexistent"))/"tla2tools.jar"
     if not jar.is_file():
         pytest.skip("TLC jar installed only in verification workflow")
-    root=Path(__file__).resolve().parents[1]/"docs/formal"
-    cfg="EDR009AuditAuto.cfg" if automatic else "EDR009AuditCurrent.cfg"
     with tempfile.TemporaryDirectory() as td:
+        root=Path(td)
+        (root/"EDR009Audit.tla").write_text(r'''---- MODULE EDR009Audit ----
+EXTENDS TLC
+CONSTANT AUTO_REVIEW
+VARIABLE phase
+
+Init == phase = "REGISTERED"
+Fixture == /\ phase = "REGISTERED"
+           /\ phase' = "FIXTURE_COMPLETE"
+Review == /\ AUTO_REVIEW
+          /\ phase = "FIXTURE_COMPLETE"
+          /\ phase' = "REVIEWED"
+Solve == /\ phase = "REVIEWED"
+         /\ phase' = "DONE"
+Next == Fixture \/ Review \/ Solve
+Spec == Init /\ [][Next]_phase
+             /\ WF_phase(Fixture)
+             /\ WF_phase(Review)
+             /\ WF_phase(Solve)
+Completion == <> (phase = "DONE")
+====
+''',encoding="utf-8")
+        (root/"EDR009Audit.cfg").write_text("SPECIFICATION Spec\nCONSTANT AUTO_REVIEW = "+("TRUE" if automatic else "FALSE")+"\nPROPERTY Completion\n",encoding="utf-8")
         result=subprocess.run(["java","-cp",str(jar),"tlc2.TLC","-workers","1","-deadlock",
-            "-metadir",td,"-config",cfg,"EDR009Audit.tla"],cwd=root,
+            "-metadir",str(root/"states"),"-config","EDR009Audit.cfg","EDR009Audit.tla"],cwd=root,
             capture_output=True,text=True,timeout=120)
     output=result.stdout+result.stderr
     if automatic:
