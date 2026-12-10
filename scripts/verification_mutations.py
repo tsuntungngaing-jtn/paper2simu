@@ -68,6 +68,17 @@ LIVE_MUTANTS = {
         'and key.public_bytes(Encoding.Raw,PublicFormat.Raw)==\n                    private_key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw),',
         ','),
 }
+STRICT_ENTRY_MUTANTS = {
+    'strict_entry_ignore_pinned_bytes': ('ua_host_entry.py',
+        'require(hashlib.sha256(raw).hexdigest()==ref["sha256"],',
+        'require(True,'),
+    'strict_entry_execute_uncertain_lookup': ('ua_host_entry.py',
+        'require(report.get("status")=="FOUND_UNVERIFIED",',
+        'require(True,'),
+    'strict_entry_ignore_operation_identity': ('ua_host_entry.py',
+        'require(_match_original_operation(config,case_id,operation_id) is not None,',
+        'require(True,'),
+}
 CLOCK_MUTANTS = {
     'clock_publish_before_commit': ('persistent_native_clock.py',
         '        staged=Path(name)\n        try:',
@@ -87,6 +98,7 @@ def run(root=ROOT):
             ("scripts", ["tests/test_verification_gate.py"], MUTANTS),
             ("server", ["tests/test_pc10_delegated_run.py"], ENTRY_MUTANTS),
             ("server", ["tests/test_ua_live_authority.py"], LIVE_MUTANTS),
+            ("server", ["tests/test_ua_host_entry.py"], STRICT_ENTRY_MUTANTS),
             ("server", ["tests/test_native_clock_terminal_settlement.py"], CLOCK_MUTANTS),
         )
         for directory, test, mutants in campaigns:

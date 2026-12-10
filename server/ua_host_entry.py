@@ -5,6 +5,7 @@ signed live authority. No account, task, remote listener, privilege, key,
 resource ledger or native operation is enrolled by this entry.
 """
 import argparse
+import hashlib
 import json
 import os
 import socket
@@ -28,18 +29,22 @@ ROLE_ENTRY_FIELDS={"role_config","transport","receipt_key","evidence_root","evid
                    "isolation_approval_id"}
 
 
-def _private_ref(ref,sid,roots):
+def _private_bytes(ref,sid,roots):
     require(isinstance(ref,dict) and set(ref)=={"path","sha256"} and digest(ref["sha256"]),
             "exact retained host reference required")
     path=protected(ref["path"],sid)
     protected(path.parent,sid)
-    require(path.is_file() and not any(path.is_relative_to(root) for root in roots)
-            and sha_file(path)==ref["sha256"],"original private host reference differs")
-    return path
+    require(path.is_file() and not any(path.is_relative_to(root) for root in roots),
+            "original private host reference differs")
+    raw=path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==ref["sha256"],
+            "original private host reference differs")
+    return path,raw
 
 
 def _load(ref,sid,roots):
-    return json.loads(_private_ref(ref,sid,roots).read_bytes())
+    _,raw=_private_bytes(ref,sid,roots)
+    return json.loads(raw)
 
 
 def _role_launches(entries,config,resource,administrator_sid,state_sid,commissioning,roots):
@@ -71,7 +76,7 @@ def _role_launches(entries,config,resource,administrator_sid,state_sid,commissio
         sids.add(rc["role_sid"])
         g=dict(rc["gateway_config"],role_transport=pin)
         e=rc["enrollment"];roster=rc["roster"]
-        key=_private_ref(entry["receipt_key"],state_sid,roots).read_bytes()
+        _,key=_private_bytes(entry["receipt_key"],state_sid,roots)
         require(len(key)>=32,"original private Gateway receipt authentication key required")
         index=_load(entry["evidence_index"],administrator_sid,roots)
         evidence_root=protected(entry["evidence_root"],administrator_sid)
@@ -108,21 +113,40 @@ def _load_installed_binding(manifest_path, manifest_sha256, administrator_sid, e
             "actual expected resource execution host required")
     path=protected(manifest_path,administrator_sid)
     protected(path.parent,administrator_sid)
-    require(digest(manifest_sha256) and sha_file(path)==manifest_sha256,
+    raw=path.read_bytes()
+    require(digest(manifest_sha256) and hashlib.sha256(raw).hexdigest()==manifest_sha256,
             "original fixed installed-host manifest required")
-    m=json.loads(path.read_bytes())
+    m=json.loads(raw)
     require(isinstance(m,dict) and set(m)==FIELDS and m["schema"]==SCHEMA
             and m["administrator_sid"]==administrator_sid and m["host_id"]==local
             and digest(m["source_sha256"]) and digest(m["index_sha256"]),
             "original approved installed-host binding differs")
     output=canonical(m["output_root"])
-    config_path=_private_ref(m["host_config"],administrator_sid,[output])
-    config=json.loads(config_path.read_bytes())
+    config_path,raw=_private_bytes(m["host_config"],administrator_sid,[output])
+    config=json.loads(raw)
     validate_host_configuration(config)
     project=config["project"]
     require(project["schema"]==APPEND_SCHEMA and config["source_sha256"]==m["source_sha256"],
             "strict commissioned appendable project required")
     return path,m,output,config_path,config
+
+
+def _match_original_operation(config,case_id,operation_id):
+    """One identity selector for discovery and the actual execution entry."""
+    require(all(isinstance(v,str) and v.strip() for v in (case_id,operation_id)),
+            "exact original case and operation required")
+    project=config["project"]
+    cases=project["cases"]
+    require(isinstance(cases,list) and cases,"original case inventory required")
+    matches=[(case,trial) for case in cases for trial in case["trials"]
+             if trial["scope"]["operation_id"]==operation_id]
+    if not matches:
+        return None
+    require(len(matches)==1 and matches[0][0]["case_id"]==case_id
+            and matches[0][1]["scope"]["case_id"]==case_id
+            and matches[0][1]["scope"]["resource_id"]==project["resource_id"]
+            and operation_id in config["operations"],"original task identity conflicts")
+    return matches[0][1]["scope"]
 
 
 def discover_installed_host(manifest_path,manifest_sha256,administrator_sid,*,case_id,operation_id):
@@ -142,17 +166,9 @@ def discover_installed_host(manifest_path,manifest_sha256,administrator_sid,*,ca
         path,m,output,config_path,config=_load_installed_binding(
             manifest_path,manifest_sha256,administrator_sid)
         project=config["project"]
-        cases=project["cases"]
-        require(isinstance(cases,list) and cases,"original case inventory required")
-        matches=[(case,trial) for case in cases for trial in case["trials"]
-                 if trial["scope"]["operation_id"]==operation_id]
-        if not matches:
+        scope=_match_original_operation(config,case_id,operation_id)
+        if scope is None:
             return dict(result,status="NOT_FOUND_IN_QUERIED_SCOPE")
-        require(len(matches)==1 and matches[0][0]["case_id"]==case_id
-                and matches[0][1]["scope"]["case_id"]==case_id
-                and matches[0][1]["scope"]["resource_id"]==project["resource_id"]
-                and operation_id in config["operations"],"original task identity conflicts")
-        scope=matches[0][1]["scope"]
         require(sha_file(protected(path,administrator_sid))==manifest_sha256
                 and sha_file(protected(config_path,administrator_sid))==m["host_config"]["sha256"],
                 "original installed-host input changed")
@@ -160,6 +176,7 @@ def discover_installed_host(manifest_path,manifest_sha256,administrator_sid,*,ca
         return dict(result,status="FOUND_UNVERIFIED" if m["source_sha256"]==observed
                     else "DEPLOYMENT_INCOMPATIBLE",
                     manifest=dict(path=str(path),sha256=manifest_sha256),
+                    administrator_sid=administrator_sid,
                     resource_id=project["resource_id"],route=scope["route"],
                     registered_source_sha256=m["source_sha256"],observed_source_sha256=observed,
                     entry="server.ua_host_entry")
@@ -173,7 +190,7 @@ def discover_installed_host(manifest_path,manifest_sha256,administrator_sid,*,ca
         return dict(result,status="UNKNOWN",reason=str(exc))
 
 
-def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_execution_host=None,*,case_id=None):
+def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_execution_host=None,*,case_id=None,operation_id=None):
     """Execute through the existing enrolled production composition.
 
     The immutable launch manifest is pinned by the actual site's fixed OS
@@ -183,6 +200,9 @@ def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_
     path,m,output,config_path,config=_load_installed_binding(
         manifest_path,manifest_sha256,administrator_sid,expected_execution_host)
     require(m["source_sha256"]==source_digest(),"original approved installed-host deployment differs")
+    if operation_id is not None:
+        require(_match_original_operation(config,case_id,operation_id) is not None,
+                "original requested operation not present")
     me=local_process_identity(os.getpid())
     project=config["project"]
     runtime=Runtime(output_root=output)
@@ -213,6 +233,29 @@ def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_
         runtime.executor.shutdown(wait=False,cancel_futures=True)
 
 
+def run_discovered_host(case_id,operation_id,expected_execution_host=None):
+    """Locate and consume the original strict entry with the caller's existing rights.
+
+    The operation is a locator for its approved case cycle, not an instruction
+    to force a native call. Discovery is not authority. No scheduler Run,
+    elevation, registration, account creation, fallback or retry is attempted.
+    """
+    from .local_execution_entry import discover_local_strict_task
+    report=discover_local_strict_task(case_id,operation_id)
+    require(report.get("status")=="FOUND_UNVERIFIED",
+            "original local strict entry unavailable: "+str(report.get("status")))
+    match=report.get("match")
+    require(isinstance(match,dict) and match.get("status")=="FOUND_UNVERIFIED"
+            and match.get("case_id")==case_id and match.get("operation_id")==operation_id
+            and isinstance(match.get("manifest"),dict)
+            and set(match["manifest"])=={"path","sha256"}
+            and isinstance(match.get("administrator_sid"),str),
+            "exact original local strict entry locator required")
+    return run_installed_host(match["manifest"]["path"],match["manifest"]["sha256"],
+        match["administrator_sid"],expected_execution_host,case_id=case_id,
+        operation_id=operation_id)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest")
@@ -220,6 +263,7 @@ def main():
     parser.add_argument("--administrator-sid")
     parser.add_argument("--expected-execution-host",help="optional legacy local host assertion")
     parser.add_argument("--case",help="execute only this originally approved case on the local host")
+    parser.add_argument("--operation",help="locate the original approved case by this operation (not a forced solve)")
     parser.add_argument("--discover-case")
     parser.add_argument("--discover-operation")
     args=parser.parse_args()
@@ -237,10 +281,16 @@ def main():
             else:
                 parser.error("manifest, manifest-sha256 and administrator-sid must be supplied together")
         else:
-            if not (args.manifest and args.manifest_sha256 and args.administrator_sid):
-                parser.error("execution requires the exact original manifest, digest and administrator SID")
-            result=run_installed_host(args.manifest,args.manifest_sha256,args.administrator_sid,
-                                      args.expected_execution_host,case_id=args.case)
+            supplied=[args.manifest,args.manifest_sha256,args.administrator_sid]
+            if args.operation is not None and not args.case:
+                parser.error("--operation requires --case")
+            if all(supplied):
+                result=run_installed_host(*supplied,args.expected_execution_host,case_id=args.case,
+                    **({"operation_id":args.operation} if args.operation is not None else {}))
+            elif not any(supplied) and args.case and args.operation:
+                result=run_discovered_host(args.case,args.operation,args.expected_execution_host)
+            else:
+                parser.error("execution requires the exact original manifest binding or case and operation")
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))
     except (ValueError,PermissionError,OSError,RuntimeError,KeyError,TypeError) as exc:
         parser.exit(1,json.dumps(dict(status="BLOCKED",error_type=type(exc).__name__,

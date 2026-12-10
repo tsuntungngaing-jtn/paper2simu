@@ -103,3 +103,51 @@ class InstalledHost(TestCase):
                 runtime.assert_not_called();authority.assert_not_called();run.assert_not_called()
                 self.assertFalse((root/"original.db").exists())
                 self.assertEqual(sha_file(manifest),pin)
+
+
+
+    def test_discovered_entry_handoff_never_treats_metadata_as_authority(self):
+        match=dict(status="FOUND_UNVERIFIED",case_id="case",operation_id="op",
+                   manifest=dict(path="original.json",sha256="a"*64),administrator_sid="admin")
+        report=dict(status="FOUND_UNVERIFIED",match=match)
+        with patch("server.local_execution_entry.discover_local_strict_task",return_value=report) as discover, \
+             patch.object(entry,"run_installed_host",return_value={"status":"original"}) as run:
+            self.assertEqual(entry.run_discovered_host("case","op"),{"status":"original"})
+            discover.assert_called_once_with("case","op")
+            run.assert_called_once_with("original.json","a"*64,"admin",None,case_id="case",operation_id="op")
+            run.reset_mock()
+            for status in ("ACCESS_DENIED","UNKNOWN","NOT_FOUND_IN_QUERIED_SCOPE",
+                           "DEPLOYMENT_INCOMPATIBLE","REQUEST_UNCONFIRMED"):
+                discover.return_value=dict(report,status=status)
+                with self.assertRaises(PermissionError):
+                    entry.run_discovered_host("case","op")
+            discover.return_value=dict(report,match=dict(match,operation_id="other"))
+            with self.assertRaises(PermissionError):
+                entry.run_discovered_host("case","op")
+            run.assert_not_called()
+
+
+    def test_original_pinned_bytes_and_operation_rechecked_before_runtime(self):
+        with TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            path=root/"private.json";raw=b'{"key":"original"}';path.write_bytes(raw)
+            ref=dict(path=str(path),sha256=sha_file(path))
+            with patch.object(entry,"protected",side_effect=lambda p,sid:Path(p)):
+                self.assertEqual(entry._private_bytes(ref,"admin",[]),(path,raw))
+                path.write_bytes(b'{"key":"changed"}')
+                with self.assertRaisesRegex(PermissionError,"original private host reference"):
+                    entry._private_bytes(ref,"admin",[])
+                path.write_bytes(raw)
+                with self.assertRaises(PermissionError):
+                    entry._private_bytes(ref,"admin",[root])
+            config=dict(project=dict(resource_id="r",cases=[dict(case_id="case",trials=[
+                dict(scope=dict(case_id="case",operation_id="op",resource_id="r"))])]),
+                operations={"op":{}})
+            m=dict(source_sha256="a"*64)
+            with patch.object(entry,"_load_installed_binding",return_value=(path,m,root,path,config)), \
+                 patch.object(entry,"source_digest",return_value="a"*64), \
+                 patch.object(entry,"Runtime") as runtime,patch.object(entry,"local_process_identity"):
+                for case,operation in (("case","absent"),("other","op")):
+                    with self.assertRaises(PermissionError):
+                        entry.run_installed_host(path,"a"*64,"admin",case_id=case,operation_id=operation)
+                runtime.assert_not_called()

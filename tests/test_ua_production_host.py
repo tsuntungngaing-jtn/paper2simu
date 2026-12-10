@@ -422,9 +422,15 @@ class ProductionComposition(TestCase):
                         commissioning=self.commissioning_ref,index_sha256=self.authority.index_sha256,
                         coordination_db=str(self.c.path),output_root=str(self.out),
                         roles={} if without_launchers else entries))
-                    argv=["paper2simu-ua-host","--manifest",str(manifest),
-                          "--manifest-sha256",sha_file(manifest),"--administrator-sid",self.admin,
-                          "--case","case"]
+                    argv=["paper2simu-ua-host","--case","case","--operation",self.scope["operation_id"]]
+                    # Control scheduler inventory only. Resolve the actual
+                    # protected manifest, then consume the same installed entry.
+                    def discover_case(case_id,operation_id):
+                        match=entry.discover_installed_host(manifest,sha_file(manifest),self.admin,
+                            case_id=case_id,operation_id=operation_id)
+                        return dict(status=match["status"],match=match)
+                    stack.enter_context(patch("server.local_execution_entry.discover_local_strict_task",
+                        side_effect=discover_case))
                     stack.enter_context(patch.object(entry,"_windows_host",return_value=True))
                     stack.enter_context(patch.object(entry,"protected",lambda p,sid:Path(p)))
                     stack.enter_context(patch.object(entry,"local_process_identity",return_value=self.identity))
