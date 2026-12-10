@@ -181,14 +181,24 @@ class ControlledWorker:
     def solve_once(self, *, arm, started, returned, record):
         import time
         arm({"phase": "ready"})
-        started({"at_ns": time.time_ns(), "phase": "call_started"})
+        start_wall, start_mono = time.time_ns(), time.monotonic_ns()
+        started({"at_ns": start_wall, "phase": "call_started"})
         if self.scope["case_id"] == "fixture:stop":
             if not self.job.exited.wait(3):
                 raise AssertionError("actual host deadline timer did not fire")
             raise EOFError("controlled stop")
-        if self.scope["case_id"] == "P044":
-            time.sleep(.01)
-        returned({"call_end_ns": time.time_ns(), "call_end_mono_ns": time.monotonic_ns()})
+        # Windows Python 3.12 monotonic/time clocks can return identical ticks
+        # for an immediate synthetic result. Observe a real positive interval
+        # instead of fabricating nanoseconds or relaxing production admission.
+        limit = time.perf_counter() + 1
+        while True:
+            end_wall, end_mono = time.time_ns(), time.monotonic_ns()
+            if end_wall > start_wall and end_mono > start_mono:
+                break
+            if time.perf_counter() >= limit:
+                raise AssertionError("controlled clocks did not advance")
+            time.sleep(.002)
+        returned({"call_end_ns": end_wall, "call_end_mono_ns": end_mono})
 
     def save_and_close(self, record):
         from server.pc10_native_policy import sha_file
