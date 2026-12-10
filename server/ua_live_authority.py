@@ -275,3 +275,97 @@ def open_live_decision_producer(config,resource,administrator_sid,commissioning_
         plan_sha256=statement["plan_sha256"],index_sha256=evaluator.index_sha256,
         resource_id=statement["resource_id"],source_sha256=statement["source_sha256"],
         private_key=private_key,evaluator=evaluator,recheck=recheck,now_ns=now_ns)
+
+
+def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,commissioning_ref,*,
+                                  evaluator,private_key,audit_dir,endpoint_id):
+    """Local-only transport for the existing independently commissioned service.
+
+    Called by trusted independent service code with its actual evaluator/key.
+    No generic CLI, default evaluator, remote listener, account creation,
+    new authorization store or native operation is provided here.
+    """
+    require(os.name=="nt","actual Windows independent decision host required")
+    import win32pipe,win32file,pywintypes
+    from pathlib import Path
+    from .a04_pipe_host import _pipe,_security,receive,send,audit_event
+    from .a04_windows_peer import observe_connected_peer
+    from .pc10_host_primitives import canonical as canonical_path,sha_file,source_digest
+    from .ua_production_host import validate_host_configuration,read_local_resource_receipt
+    path=protected(config_path,administrator_sid)
+    protected(path.parent,administrator_sid)
+    require(path.is_file() and digest(config_sha256) and sha_file(path)==config_sha256,
+            "original protected independent service configuration required")
+    config=json.loads(path.read_bytes())
+    validate_host_configuration(config)
+    require(source_digest()==config["source_sha256"],
+            "actual commissioned independent service deployment differs")
+    resource=read_local_resource_receipt(config,administrator_sid,
+                                        config["project"]["resource_id"],protect=protected)
+    producer=open_live_decision_producer(config,resource,administrator_sid,commissioning_ref,
+                                          evaluator=evaluator,private_key=private_key)
+    me=local_process_identity(os.getpid())
+    require(me==producer.enrollment["server_identity"],"actual independent service identity required")
+    roots=[canonical_path(root) for root in resource["roots"]]
+    audit=protected(audit_dir,me["sid"])
+    registry_path=protected(config["a04_registry"],administrator_sid)
+    protected(registry_path.parent,administrator_sid)
+    require(audit.is_dir() and all(not p.is_relative_to(root)
+                for p in (audit,path,registry_path) for root in roots),
+            "independent service state outside native writable roots required")
+    require(endpoint_id in {t["scope"]["endpoint_id"] for case in config["project"]["cases"]
+                            for t in case["trials"]},"original enrolled writer endpoint required")
+
+    def registry():
+        require(sha_file(protected(path,administrator_sid))==config_sha256,
+                "original independent service configuration changed")
+        raw=protected(registry_path,administrator_sid).read_bytes()
+        rows=json.loads(raw)
+        require(isinstance(rows,list) and bool(rows) and all(isinstance(row,dict)
+                and row.get("role")=="A04" and isinstance(row.get("sid"),str)
+                and row["sid"] not in {administrator_sid,me["sid"]} for row in rows),
+                "actual independent writer registry required")
+        return raw,rows
+
+    _,initial=registry()
+    sids={row["sid"] for row in initial if row.get("endpoint_id")==endpoint_id}
+    require(bool(sids),"actual local writer enrollment required")
+    pipe=win32pipe.CreateNamedPipe(_pipe(producer.enrollment["pipe"]),3|0x00080000,0x8,
+                1,65536,65536,0,_security(me["sid"],sids))
+    try:
+        while True:
+            try:
+                win32pipe.ConnectNamedPipe(pipe,None)
+            except pywintypes.error as exc:
+                if exc.winerror!=535:
+                    raise
+            request=None
+            try:
+                request=receive(pipe)
+                raw,rows=registry()
+                require({row["sid"] for row in rows if row.get("endpoint_id")==endpoint_id}==sids,
+                        "original enrolled pipe ACL scope changed")
+                with observe_connected_peer(pipe,rows,endpoint_id) as observe:
+                    response=producer.respond(request,observe_peer=observe)
+                    require(registry()[0]==raw and producer._recheck() is True,
+                            "original enrollment changed before response")
+                    audit_event(audit,dict(request=request,response=response,
+                                           service_identity=me,at_ns=time.time_ns()))
+                    require(registry()[0]==raw and producer._recheck() is True,
+                            "original enrollment changed before response")
+            except Exception as exc:
+                # A malformed/failed exchange cannot be mistaken for a signed
+                # ALLOW. No retry, fabricated receipt or native dispatch.
+                response={"status":"HOLD","error_type":type(exc).__name__}
+            try:
+                send(pipe,response)
+                win32file.FlushFileBuffers(pipe)
+            except (OSError,pywintypes.error):
+                pass
+            finally:
+                try:
+                    win32pipe.DisconnectNamedPipe(pipe)
+                except pywintypes.error:
+                    pass
+    finally:
+        pipe.Close()

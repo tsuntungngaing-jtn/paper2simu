@@ -804,7 +804,7 @@ class ProductionComposition(TestCase):
                 ("project_grant_trust","project_grant_receipt","resource_receipt","recovery_trust")})
         # The same original commissioning authorizes the exact independently
         # enrolled live decision service. No callback is passed to the host.
-        from server.ua_live_authority import PROTOCOL
+        from server.ua_live_authority import open_live_decision_producer
         import re
         live_kinds=set()
         root=Path(host.__file__).parent
@@ -881,14 +881,14 @@ class ProductionComposition(TestCase):
             self.assertEqual(request["scope"]["project_sha256"],project_sha256(self.project))
             self.assertEqual(request["scope"]["index_sha256"],self.authority.index_sha256)
             signed_calls.append(request)
-            # The actual independent decision is controlled only inside
-            # this test transport. Production never owns this private key.
-            decision=self.verify(request["kind"],request["payload"])
-            at=wall_clock()
-            s=dict(protocol=PROTOCOL,request_sha256=content_digest(request),
-                principal=roles[0],decision="ALLOW" if decision is True else "DENY",
-                issued_ns=at,expires_ns=at+1_000_000_000)
-            return dict(statement=s,signature=base64.b64encode(keys[roles[0]].sign(canonical(s))).decode())
+            # Exercise the actual paired producer and the original signed
+            # commissioning opener. Only the independently enrolled service
+            # OS identity, transport and evidence evaluator are controlled.
+            with patch("server.ua_live_authority.local_process_identity",return_value=identity):
+                producer=open_live_decision_producer(self.config,resource,self.admin,
+                    self.commissioning_ref,evaluator=self.authority,private_key=keys[roles[0]],
+                    protect=lambda p,sid:Path(p),now_ns=wall_clock)
+                return producer.respond(request,observe_peer=lambda:dict(role="A04",**self.identity))
         self.live_exchange=exchange
         with self.assertRaisesRegex((ValueError,PermissionError),"trusted UA project verification rejected"):
             self.execute(launch=True)
