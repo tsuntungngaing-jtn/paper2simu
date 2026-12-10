@@ -202,3 +202,8 @@ Code Clinic ARE02/06/08, AR05/11. The installed host automatically advances mult
 ### WP05 — actual adapter boundary
 
 Code Clinic ARE03/06, AR10. Native-first planner intersects host-reported installed routes with method capability observations. The actual production consumer resolves the fixed strict held-call COMSOL adapter before opening role Gateways for claim-free trials. Original claims use readback. No alternate adapter or route-changing grant is fabricated; strict route substitution remains blocked until a compatible independent adapter and signed route scope actually exist. Controlled positive/negative selection test and targeted mutation. Exact-head CI pending.
+
+
+### WP04/WP01–06 — rebind original installed manifest to commissioned deployment
+
+The actual --rebind-manifest consumer authenticates the retained predecessor, exact original signed grant/resource/trust and current separately commissioned deployment, inherits the original Coordinator/output and preserves full project/case/trial/clock identities, original claimed operation composition and private history paths. Uses read-only Coordinator validation, never initializes a replacement state. Existing execution re-verifies clock events and live independent authority. Controlled real signed receipt + manifest publisher/rebind test preserves old manifest and SQLite bytes, checks changed run identity refusal and exact idempotent replay. No migration of unsupported legacy database schemas or actual OS role re-enrollment is claimed. Exact-head CI pending.

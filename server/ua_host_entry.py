@@ -275,6 +275,111 @@ def publish_installed_manifest(config_ref,commissioning_ref,administrator_sid,*,
                 task_origin="UNKNOWN",native_execution="NOT_RUN",native_execution_authorized=False)
 
 
+def rebind_installed_manifest(request_ref,administrator_sid,*,protect=protected,now_ns=None):
+    """Rebind a technical deployment to the original authorized project.
+
+    This is the existing manifest publisher, not a migration of ledger
+    contents. The old signed commissioning is independently authenticated
+    before consuming the newly commissioned deployment. All original case,
+    trial, grant, recovery trust, clock and Coordinator identities are
+    inherited, never supplied as replacement paths by the new request.
+    """
+    import time
+    from .coordination import Coordinator
+    from .ua_case_cycle import _assert_no_prior_case_execution
+    from .ua_production_host import _pending_trials
+    from .ua_node_delegation import _private_ref,_coordinator_roots
+    from .ua_commissioning_authority import read_commissioning
+    now_ns=time.time_ns if now_ns is None else now_ns
+    request=_private_ref(request_ref,administrator_sid,(),protect)
+    require(isinstance(request,dict) and set(request)=={
+        "schema","original_manifest","host_config","commissioning","roles","manifest_root"}
+        and request["schema"]=="ua-deployment-rebind/1",
+        "exact original deployment rebind request required")
+    original=request["original_manifest"]
+    require(isinstance(original,dict) and set(original)=={"path","sha256"},
+            "exact retained original manifest reference required")
+    path,m,output,old_path,old=_load_installed_binding(original["path"],original["sha256"],administrator_sid)
+    project=old["project"]
+    resource=read_local_resource_receipt(old,administrator_sid,project["resource_id"],protect=protect)
+    roots=_coordinator_roots(resource["roots"])
+    require(_private_ref(request_ref,administrator_sid,roots,protect)==request
+            and output in roots,"original private deployment rebind request required")
+    packet,trust,refs,retained,read=read_commissioning(old,resource,administrator_sid,
+        m["commissioning"],protect=protect,now_ns=now_ns)
+    new=_private_ref(request["host_config"],administrator_sid,roots,protect)
+    validate_host_configuration(new)
+    require(new["project"]==project and all(new.get(k)==old.get(k) for k in (
+        "project_grant_receipt","project_grant_trust","node_delegation","recovery_trust",
+        "resource_receipt","project_index_lineage","a04_registry")),
+        "deployment rebind cannot change original project, authority or controller scope")
+    require(new["source_sha256"]==source_digest()
+            and read_local_resource_receipt(new,administrator_sid,project["resource_id"],
+                                             protect=protect)==resource,
+            "actual newly commissioned deployment required")
+    registry=protect(old["a04_registry"],administrator_sid);protect(registry.parent,administrator_sid)
+    registry_raw=registry.read_bytes()
+    writers={row["sid"] for row in json.loads(registry_raw) if row.get("role")=="A04"}
+    require(len(writers)==1,"one original private native writer required")
+    sid=next(iter(writers))
+    ledger=protect(m["coordination_db"],sid);protect(ledger.parent,sid)
+    require(ledger.is_file() and not any(ledger.is_relative_to(r) for r in roots),
+            "original private Coordinator required")
+    st=ledger.stat();identity=(st.st_dev,st.st_ino)
+    c=Coordinator(ledger,project["resource_id"],read_only=True)
+    require(set(_coordinator_roots(c.roots()))==set(roots),"original Coordinator resource scope differs")
+    pending={trial["scope"]["operation_id"] for _,trial in _pending_trials(project,c)}
+    operations={t["scope"]["operation_id"] for case in project["cases"] for t in case["trials"]}
+    require(set(old["operations"])==operations==set(new["operations"]),
+            "original operation composition inventory differs")
+    for oid in operations:
+        before=old["operations"][oid];after=new["operations"][oid]
+        if oid not in pending:
+            require(before==after,"original claimed operation composition cannot change")
+        else:
+            # A new technical phase review and reviewer binding may be
+            # needed, but model, parameter, output and audit ownership stay.
+            require(set(before)==set(after) and all(before[k]==after[k] for k in before
+                if k not in {"phase_review","review_policy","review_bindings"}),
+                "deployment rebind cannot change original preparation or history paths")
+    controller=protect(project["controller_root"],sid)
+    require(controller.is_dir() and not any(controller.is_relative_to(r) for r in roots),
+            "original private controller required")
+    for case in project["cases"]:
+        clock=Path(case["clock_path"])
+        if os.path.lexists(clock):
+            require(protect(clock,sid).is_file(),"original native clock unavailable")
+        else:
+            require(case.get("clock_origin")=="FIRST","original RESTORE clock unavailable")
+            _assert_no_prior_case_execution(case,c)
+        snapshot=controller/(case["case_id"]+".json")
+        if os.path.lexists(snapshot):
+            state=json.loads(protect(snapshot,sid).read_bytes())
+            require(state["case_id"]==case["case_id"]
+                    and state.get("initial_spec",state.get("spec"))==case["spec"],
+                    "original retained case contract differs")
+            require(clock.is_file(),"original case snapshot exists without clock")
+    def recheck():
+        now=ledger.stat()
+        require((now.st_dev,now.st_ino)==identity
+                and sha_file(protect(path,administrator_sid))==original["sha256"]
+                and sha_file(protect(old_path,administrator_sid))==m["host_config"]["sha256"]
+                and protect(registry,administrator_sid).read_bytes()==registry_raw
+                and read(m["commissioning"])==packet
+                and all(read(refs[k])==v for k,v in retained.items())
+                and _private_ref(request_ref,administrator_sid,roots,protect)==request
+                and _private_ref(request["host_config"],administrator_sid,roots,protect)==new,
+                "original deployment or retained authority changed during rebind")
+    recheck()
+    result=publish_installed_manifest(request["host_config"],request["commissioning"],administrator_sid,
+        index_sha256=m["index_sha256"],coordination_db=str(ledger),output_root=str(output),
+        roles=request["roles"],manifest_root=request["manifest_root"],protect=protect,now_ns=now_ns)
+    recheck()
+    return dict(result,previous_manifest=original,original_coordinator=str(ledger),
+                pending_original_claims=[r["operation_id"] for r in c.inspect() if not r["released"]],
+                state_migration="ORIGINAL_PATHS_RETAINED",native_execution_authorized=False)
+
+
 def _match_original_operation(config,case_id,operation_id):
     """One identity selector for discovery and the actual execution entry."""
     require(all(isinstance(v,str) and v.strip() for v in (case_id,operation_id)),
@@ -592,6 +697,7 @@ def main():
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument("--advance-project")
     mode.add_argument("--prepare-live-role")
+    mode.add_argument("--rebind-manifest")
     mode.add_argument("--scan-projects")
     mode.add_argument("--watch-projects")
     mode.add_argument("--batch",action="store_true",help="advance original cases separately")
@@ -600,11 +706,15 @@ def main():
     parser.add_argument("--poll-seconds",type=int,default=10)
     args=parser.parse_args()
     try:
-        if args.advance_project or args.prepare_live_role or args.scan_projects or args.watch_projects:
+        if args.advance_project or args.prepare_live_role or args.rebind_manifest or args.scan_projects or args.watch_projects:
             require(_windows_host() and args.administrator_sid and not any(
                 (args.manifest,args.manifest_sha256,args.case,args.operation,args.discover_case,args.discover_operation)),
                 "actual local protected project intake required")
-            if args.prepare_live_role:
+            if args.rebind_manifest:
+                require(digest(args.project_sha256),"exact deployment rebind SHA-256 required")
+                result=rebind_installed_manifest(dict(path=args.rebind_manifest,sha256=args.project_sha256),
+                                                 args.administrator_sid)
+            elif args.prepare_live_role:
                 require(digest(args.project_sha256),"exact scientific role intake SHA-256 required")
                 result=publish_commissioned_scientific_role(
                     dict(path=args.prepare_live_role,sha256=args.project_sha256),args.administrator_sid)

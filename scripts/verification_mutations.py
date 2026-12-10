@@ -177,6 +177,9 @@ SCIENCE_MUTANTS = {
         'if False:'),
 }
 NODE_MUTANTS = {
+    'deployment_rebind_ignore_original_project': ('ua_host_entry.py',
+        'require(new["project"]==project and all(new.get(k)==old.get(k) for k in (',
+        'require(all(new.get(k)==old.get(k) for k in ('),
     'deployment_overwrite_original_commissioning_slot': ('ua_node_delegation.py',
         '    return variant\n\n\ndef read_project_artifact', '    return base\n\n\ndef read_project_artifact'),
     'scientific_roster_replace_original_task': ('ua_scientific_gateway.py',

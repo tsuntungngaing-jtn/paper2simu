@@ -201,6 +201,8 @@ class NodeDelegationTests(TestCase):
         key_path=key_dir/"delegate.key"
         key_path.write_bytes(self.keys["node_delegate"].private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
         self.config["source_sha256"]=source_digest()
+        self.project["cases"][0]["trials"][0].update(native_run_id="run",summary_path=str(self.root/"summary.json"))
+        self.config["operations"]={"op":{"preparation":{"controlled":True}}}
         service=self.write("service.json",dict(schema=SERVICE_SCHEMA,administrator_sid=ADMIN,
             node_delegation=self.config["node_delegation"],project_grant_trust=self.config["project_grant_trust"],
             recovery_trust=self.config["recovery_trust"],roots=[str(self.output)],key_path=str(key_path),
@@ -286,6 +288,17 @@ class NodeDelegationTests(TestCase):
         backup.write_bytes(saved)
         import copy
         previous=copy.deepcopy(self.config)
+        from server import ua_host_entry as entry
+        from server.coordination import initialize
+        ledger=self.root/"original-coordinator.sqlite"
+        initialize(ledger,"resource",[self.output])
+        ledger_bytes=ledger.read_bytes()
+        manifests=self.root/"manifests";manifests.mkdir()
+        old_config=self.write("original-deployment.json",previous)
+        old_manifest=entry.publish_installed_manifest(old_config,c["reference"],ADMIN,index_sha256=I,
+            coordination_db=str(ledger),output_root=str(self.output),roles={},manifest_root=str(manifests),
+            protect=self.protect,now_ns=lambda:self.now)["manifest"]
+        old_manifest_bytes=Path(old_manifest["path"]).read_bytes()
         original_publications={p.name:p.read_bytes() for p in publication.glob("*.json")}
         self.config["source_sha256"]="d"*64
         self.config["worker_python_sha256"]="e"*64
@@ -313,6 +326,29 @@ class NodeDelegationTests(TestCase):
                        side_effect=AssertionError("versioned receipt must not be signed again")):
                 self.assertEqual(run_delegate_request(upgraded_service,upgraded_request,ADMIN,
                     protect=acl,now_ns=lambda:self.now),upgraded)
+        rebind=self.write("rebind.json",dict(schema="ua-deployment-rebind/1",
+            original_manifest=old_manifest,host_config=upgraded_config,commissioning=upgraded["reference"],
+            roles={},manifest_root=str(manifests)))
+        with patch.object(entry,"_windows_host",return_value=True), \
+             patch.object(entry,"protected",side_effect=self.protect), \
+             patch.object(entry,"source_digest",return_value="d"*64):
+            rebound=entry.rebind_installed_manifest(rebind,ADMIN,protect=self.protect,now_ns=lambda:self.now)
+            self.assertEqual(rebound["state_migration"],"ORIGINAL_PATHS_RETAINED")
+            self.assertEqual(rebound["previous_manifest"],old_manifest)
+            self.assertNotEqual(rebound["manifest"],old_manifest)
+            self.assertEqual(rebound["original_coordinator"],str(ledger))
+            self.assertFalse(rebound["native_execution_authorized"])
+            self.assertEqual(entry.rebind_installed_manifest(rebind,ADMIN,
+                protect=self.protect,now_ns=lambda:self.now),rebound)
+            altered=copy.deepcopy(self.config)
+            altered["project"]["cases"][0]["trials"][0]["native_run_id"]="replacement"
+            bad=self.write("bad-rebind.json",dict(json.loads(Path(rebind["path"]).read_bytes()),
+                host_config=self.write("changed-deployment.json",altered)))
+            with self.assertRaisesRegex(PermissionError,"cannot change original project"):
+                entry.rebind_installed_manifest(bad,ADMIN,protect=self.protect,now_ns=lambda:self.now)
+        self.assertEqual(ledger.read_bytes(),ledger_bytes)
+        self.assertEqual(Path(old_manifest["path"]).read_bytes(),old_manifest_bytes)
+        self.assertFalse(Path(self.project["cases"][0]["clock_path"]).exists())
         upgraded_path=Path(upgraded["reference"]["path"])
         self.assertEqual(upgraded_path.read_bytes(),(archive/upgraded_path.name).read_bytes())
         self.assertEqual({name:(publication/name).read_bytes() for name in original_publications},
