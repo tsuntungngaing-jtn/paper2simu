@@ -739,8 +739,14 @@ class ProductionComposition(TestCase):
     def test_next_approved_candidate_runs_on_same_clock_after_save_failure(self):
         self.check_signed_appendable_project(first_save_error=True)
 
-    def check_signed_appendable_project(self,*,first_save_error=False):
+    def test_delegated_first_missing_scheduler_and_recovery_preserve_original_clock(self):
+        self.check_signed_appendable_project(first_save_error=True,delegated_first=True)
+
+    def check_signed_appendable_project(self,*,first_save_error=False,delegated_first=False):
         from server.ua_case_cycle import APPEND_SCHEMA, project_grant, project_sha256
+        from server.ua_node_delegation import (NODE_ADMISSION,grant_statement,read_node_delegation,
+                                               issue_delegated_packet)
+        from server.ua_commissioning_authority import commissioning_statement
         from server.dynamic_evidence import stage
         index_root=self.root/"project-evidence";index_root.mkdir()
         anchor=stage(index_root,"initial",canonical({"receipt_id":"initial","kind":"controlled original source"}))
@@ -762,24 +768,62 @@ class ProductionComposition(TestCase):
             capability_sha256=content_digest(self.cap),parameters={"T":{"unit":"K","range":[80,100]}})
         self.config["schema"]=host.APPEND_HOST_SCHEMA
         roles=("independent_reviewer","resource_admin")
+        if delegated_first:
+            roles+=("node_delegate",)
+            # Remove only the pristine, never-used synthetic setUp clock to
+            # exercise actual FIRST publication (no site or historical file).
+            self.assertEqual(self.clock.pristine_contract(),self.contract)
+            self.assertEqual(self.c.inspect(),[])
+            self.clock.path.unlink()
+            case["clock_origin"]="FIRST"
         keys={r:Ed25519PrivateKey.generate() for r in roles}
         trust=self.write("project-trust.json",dict(host_id=socket.gethostname().casefold(),
             resource_id="resource",principals={r:dict(role=r,public_key=base64.b64encode(
                 k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode()) for r,k in keys.items()}))
         trust_ref=dict(path=str(trust),sha256=sha_file(trust))
-        statement=dict(purpose="UA_PROJECT_GRANT",host_id=socket.gethostname().casefold(),
-            resource_id="resource",administrator_sid=self.admin,plan_sha256=H,index_sha256=anchor_sha,
-            project_sha256=project_sha256(self.project),project=project_grant(self.project),
-            trust_sha256=trust_ref["sha256"])
-        def sign(role,review=None,subject=statement):
+        self.config["project_grant_trust"]=trust_ref
+        def sign(role,review=None,subject=None):
+            if subject is None:subject=statement
             at=time.time()-.1
             body=dict(protocol="paper2simu-reconciliation-v1",role=role,statement=subject,
                       principal=role,signed_at=at)
             if review is not None: body["review"]=review
             return dict(principal=role,signed_at=at,signature=base64.b64encode(keys[role].sign(canonical(body))).decode())
-        review=sign(roles[0]);approval=sign(roles[1],review)
-        packet=dict(statement=statement,review=review,approval=approval)
-        self.config["project_grant_trust"]=trust_ref
+        if delegated_first:
+            template=json.loads(self.resource.read_bytes())
+            controls=template["current_admission"]
+            del controls["operation_ids"];controls["schema"]=NODE_ADMISSION
+            template_path=self.write("node-resource-template.json",template)
+            delegate_sid="S-1-5-21-100-200-300-1011"
+            node=dict(purpose="UA_NODE_DELEGATION",host_id=socket.gethostname().casefold(),
+                resource_id="resource",administrator_sid=self.admin,trust_sha256=trust_ref["sha256"],
+                delegate_principal="node_delegate",delegate_sid=delegate_sid,not_before_ns=self.now-NS,
+                expires_ns=self.project["expires_ns"]+500*NS,plan_sha256s=[H],
+                routes=["comsol_java_mph"],controller_root=str(self.cases),max_cases=2,allow_first=True,
+                resource_template=dict(path=str(template_path),sha256=sha_file(template_path)),
+                recovery_trust=self.config["recovery_trust"])
+            n_review=sign(roles[0],subject=node)
+            node_path=self.write("node-delegation.json",dict(statement=node,review=n_review,
+                approval=sign(roles[1],n_review,subject=node)))
+            self.config["node_delegation"]=dict(path=str(node_path),sha256=sha_file(node_path))
+            resource=read_node_delegation(self.config,self.admin,[self.out],
+                protect=lambda p,sid:Path(p),now_ns=lambda:self.now)[3]
+            self.resource.write_bytes(canonical(resource))
+            self.config["resource_receipt"]=dict(path=str(self.resource),sha256=sha_file(self.resource))
+            def issue(purpose,review,live=None):
+                with patch("server.ua_node_delegation.local_process_identity",
+                           return_value=dict(sid=delegate_sid,pid=777,birth_ns=1)):
+                    return issue_delegated_packet(self.config,self.admin,[self.out],purpose=purpose,
+                        index_sha256=anchor_sha,review=review,private_key=keys["node_delegate"],
+                        live_authority=live,protect=lambda p,sid:Path(p),now_ns=lambda:self.now)
+        statement=grant_statement(self.config,self.admin,anchor_sha)
+        review=sign(roles[0])
+        if delegated_first:
+            packet=issue("UA_PROJECT_GRANT",review)
+            approval=packet["approval"]
+        else:
+            approval=sign(roles[1],review)
+            packet=dict(statement=statement,review=review,approval=approval)
         receipt=self.write("project-grant.json",dict(packet,approval=dict(approval,signature=review["signature"])))
         def install():
             self.config["project_grant_receipt"]=dict(path=str(receipt),sha256=sha_file(receipt))
@@ -792,29 +836,26 @@ class ProductionComposition(TestCase):
         receipt.write_bytes(canonical(packet));install()
         # /2 resource disposition is separately issued for the stable grant.
         # It is not derived by editing an old /1 operation list at runtime.
-        resource=json.loads(self.resource.read_bytes())
-        controls=resource["current_admission"]
-        del controls["operation_ids"]
-        controls.update(schema="current-resource-admission/2",project_sha256=project_sha256(self.project))
-        self.resource.write_bytes(canonical(resource))
-        self.config["resource_receipt"]=dict(path=str(self.resource),sha256=sha_file(self.resource))
+        if not delegated_first:
+            resource=json.loads(self.resource.read_bytes())
+            controls=resource["current_admission"]
+            del controls["operation_ids"]
+            controls.update(schema="current-resource-admission/2",project_sha256=project_sha256(self.project))
+            self.resource.write_bytes(canonical(resource))
+            self.config["resource_receipt"]=dict(path=str(self.resource),sha256=sha_file(self.resource))
         # A grant cannot be enlarged even when the controlled generic host
         # verifier would have accepted the altered JSON.
         case["candidate_scope"]["parameters"]["T"]["range"]=[0,100]
         install()
-        with self.assertRaisesRegex(PermissionError,"stable project grant differs"):
+        with self.assertRaisesRegex(PermissionError,"resource receipt differs" if delegated_first
+                                    else "stable project grant differs"):
             self.execute(launch=True)
         self.assertEqual(self.gateway_opened,[])
         case["candidate_scope"]["parameters"]["T"]["range"]=[80,100]
         install()
         # The original enrolled independent keys sign stable commissioning,
         # not the mutable candidate inventory or the later evidence index.
-        commissioning=dict(purpose="UA_PROJECT_COMMISSIONING",
-            host_id=socket.gethostname().casefold(),administrator_sid=self.admin,
-            resource_id="resource",plan_sha256=H,project_sha256=project_sha256(self.project),
-            source_sha256=self.config["source_sha256"],worker_python_sha256=self.config["worker_python_sha256"],
-            expires_ns=self.project["expires_ns"],**{k:self.config[k] for k in
-                ("project_grant_trust","project_grant_receipt","resource_receipt","recovery_trust")})
+        commissioning=commissioning_statement(self.config,self.admin)
         # The same original commissioning authorizes the exact independently
         # enrolled live decision service. No callback is passed to the host.
         from server.ua_live_authority import open_live_decision_producer
@@ -852,13 +893,17 @@ class ProductionComposition(TestCase):
             server_identity=dict(sid="S-1-5-21-100-200-300-1009",pid=999,birth_ns=1),
             principal=roles[0],allowed_kinds=sorted(live_kinds),timeout_seconds=2)
         c_review=sign(roles[0],subject=commissioning)
-        c_approval=sign(roles[1],c_review,subject=commissioning)
-        c_packet=dict(statement=commissioning,review=c_review,approval=c_approval)
+        if delegated_first:
+            c_packet=issue("UA_PROJECT_COMMISSIONING",c_review,commissioning["live_authority"])
+            c_approval=c_packet["approval"]
+        else:
+            c_approval=sign(roles[1],c_review,subject=commissioning)
+            c_packet=dict(statement=commissioning,review=c_review,approval=c_approval)
         c_path=self.write("commissioning.json",dict(c_packet,approval=dict(c_approval,signature=c_review["signature"])))
         def pin_commissioning():
             self.commissioning_ref=dict(path=str(c_path),sha256=sha_file(c_path))
         pin_commissioning()
-        with self.assertRaisesRegex(PermissionError,"commissioning signatures rejected"):
+        with self.assertRaisesRegex(PermissionError,"signatures rejected"):
             self.execute(launch=True)
         self.assertEqual(self.gateway_opened,[])
         self.assertEqual(self.c.inspect(),[])
@@ -929,6 +974,11 @@ class ProductionComposition(TestCase):
         # original reopened result. No additional human grant or resource
         # receipt; real Gateway SQLite and signer crypto, controlled AI/vendor.
         old_state=ClosedLoopController(self.cases).state("case")
+        if delegated_first:
+            self.assertEqual(old_state["ua_first_clock"]["state"],"ACTIVE")
+            self.assertEqual(old_state["ua_first_clock"]["inode"],self.clock.path.stat().st_ino)
+            original_clock_identity=(self.clock.path.stat().st_dev,self.clock.path.stat().st_ino)
+            original_node=node_path.read_bytes()
         stable_project=project_sha256(self.project)
         old_receipts={}
         for role,g in self.gateways.items():
@@ -1021,6 +1071,10 @@ class ProductionComposition(TestCase):
                          "FAIL" if first_save_error else "COMPLETED")
         self.assertEqual(resumed["native_candidate_archive"]["op-2"]["run"]["status"],"COMPLETED")
         self.assertEqual(resumed["budgets"]["solve_count"],2)
+        if delegated_first:
+            self.assertEqual(resumed["ua_first_clock"],old_state["ua_first_clock"])
+            self.assertEqual((self.clock.path.stat().st_dev,self.clock.path.stat().st_ino),original_clock_identity)
+            self.assertEqual(node_path.read_bytes(),original_node)
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],80*NS)
         self.assertEqual(self.clock.status()["remaining_settled_ns"],14320*NS)
         self.assertEqual(self.started_calls,["A05","A07","A05","A07"])
