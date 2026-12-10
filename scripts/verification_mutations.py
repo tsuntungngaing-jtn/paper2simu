@@ -75,6 +75,15 @@ LIVE_MUTANTS = {
         ','),
 }
 STRICT_ENTRY_MUTANTS = {
+    'strict_entry_block_existing_deployment_locator': ('ua_host_entry.py',
+        'if report.get("status")!="NOT_FOUND_IN_QUERIED_SCOPE":',
+        'if True:'),
+    'strict_entry_bypass_uncertain_scheduler': ('ua_host_entry.py',
+        'if report.get("status")!="NOT_FOUND_IN_QUERIED_SCOPE":',
+        'if False:'),
+    'strict_entry_ignore_locator_result': ('ua_host_entry.py',
+        'status=match["status"]\n    return dict(result,status=status,match=dict(match,locator_source="LOCAL_DEPLOYMENT_LOCATOR"),',
+        'status="FOUND_UNVERIFIED"\n    return dict(result,status=status,match=dict(match,status=status,locator_source="LOCAL_DEPLOYMENT_LOCATOR"),'),
     'strict_entry_ignore_pinned_bytes': ('ua_host_entry.py',
         'require(hashlib.sha256(raw).hexdigest()==ref["sha256"],',
         'require(True,'),

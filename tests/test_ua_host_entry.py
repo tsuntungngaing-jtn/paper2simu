@@ -151,3 +151,40 @@ class InstalledHost(TestCase):
                     with self.assertRaises(PermissionError):
                         entry.run_installed_host(path,"a"*64,"admin",case_id=case,operation_id=operation)
                 runtime.assert_not_called()
+
+
+    def test_missing_scheduler_can_consume_existing_local_deployment_locator(self):
+        match=dict(status="FOUND_UNVERIFIED",case_id="case",operation_id="op",
+                   manifest=dict(path="original.json",sha256="a"*64),administrator_sid="admin",
+                   task_origin="UNKNOWN",native_execution_authorized=False)
+        missing=dict(status="NOT_FOUND_IN_QUERIED_SCOPE",task_origin="UNKNOWN",
+                     native_execution_authorized=False)
+        env=dict(zip(entry.LOCAL_LOCATOR_ENV,("original.json","a"*64,"admin")))
+        with patch.dict(entry.os.environ,env), \
+             patch("server.local_execution_entry.discover_local_strict_task",return_value=missing) as scheduler, \
+             patch.object(entry,"discover_installed_host",return_value=match) as locate, \
+             patch.object(entry,"run_installed_host",return_value={"status":"original"}) as run:
+            found=entry.resolve_local_strict_entry("case","op")
+            self.assertEqual(found["status"],"FOUND_UNVERIFIED")
+            self.assertEqual(found["task_origin"],"UNKNOWN")
+            self.assertFalse(found["native_execution_authorized"])
+            self.assertEqual(found["match"]["locator_source"],"LOCAL_DEPLOYMENT_LOCATOR")
+            locate.assert_called_once_with("original.json","a"*64,"admin",case_id="case",operation_id="op")
+            run.assert_not_called()
+            self.assertEqual(entry.run_discovered_host("case","op"),{"status":"original"})
+            run.assert_called_once_with("original.json","a"*64,"admin",None,case_id="case",operation_id="op")
+            run.reset_mock();locate.reset_mock()
+            for status in ("UNKNOWN","ACCESS_DENIED","DEPLOYMENT_INCOMPATIBLE","REQUEST_UNCONFIRMED"):
+                scheduler.return_value=dict(missing,status=status)
+                with self.assertRaises(PermissionError):
+                    entry.run_discovered_host("case","op")
+            run.assert_not_called();locate.assert_not_called()
+            scheduler.return_value=missing
+            with patch.dict(entry.os.environ,{entry.LOCAL_LOCATOR_ENV[1]:""}):
+                self.assertEqual(entry.resolve_local_strict_entry("case","op")["status"],"UNKNOWN")
+            locate.assert_not_called()
+            for status in ("NOT_FOUND_IN_QUERIED_SCOPE","UNKNOWN","ACCESS_DENIED","DEPLOYMENT_INCOMPATIBLE"):
+                locate.return_value=dict(match,status=status)
+                with self.assertRaises(PermissionError):
+                    entry.run_discovered_host("case","op")
+            run.assert_not_called()

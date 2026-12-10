@@ -233,6 +233,36 @@ def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_
         runtime.executor.shutdown(wait=False,cancel_futures=True)
 
 
+LOCAL_LOCATOR_ENV=("PAPER2SIMU_UA_HOST_MANIFEST","PAPER2SIMU_UA_HOST_MANIFEST_SHA256",
+                   "PAPER2SIMU_UA_HOST_ADMINISTRATOR_SID")
+
+
+def resolve_local_strict_entry(case_id,operation_id):
+    """Use an existing local deployment locator if scheduler metadata is absent.
+
+    The optional environment triple is a locator, not a trust anchor; it is
+    equivalent to the existing explicit manifest CLI arguments. Discovery
+    never provisions anything, asserts FIRST, or authorizes native execution.
+    Do not resolve around an ambiguous, inaccessible or incompatible entry.
+    """
+    from .local_execution_entry import discover_local_strict_task
+    report=discover_local_strict_task(case_id,operation_id)
+    if report.get("status")!="NOT_FOUND_IN_QUERIED_SCOPE":
+        return report
+    supplied=[os.environ.get(key) for key in LOCAL_LOCATOR_ENV]
+    if not any(supplied):
+        return report
+    result=dict(report,scope="EXACT_LOCAL_DEPLOYMENT_LOCATOR",
+                scheduler_status=report["status"],task_origin="UNKNOWN",
+                native_execution_authorized=False,native_execution="NOT_RUN")
+    if not all(supplied):
+        return dict(result,status="UNKNOWN",reason="incomplete local deployment locator")
+    match=discover_installed_host(*supplied,case_id=case_id,operation_id=operation_id)
+    status=match["status"]
+    return dict(result,status=status,match=dict(match,locator_source="LOCAL_DEPLOYMENT_LOCATOR"),
+                candidate_count=1 if status in {"FOUND_UNVERIFIED","DEPLOYMENT_INCOMPATIBLE"} else 0)
+
+
 def run_discovered_host(case_id,operation_id,expected_execution_host=None):
     """Locate and consume the original strict entry with the caller's existing rights.
 
@@ -240,8 +270,7 @@ def run_discovered_host(case_id,operation_id,expected_execution_host=None):
     to force a native call. Discovery is not authority. No scheduler Run,
     elevation, registration, account creation, fallback or retry is attempted.
     """
-    from .local_execution_entry import discover_local_strict_task
-    report=discover_local_strict_task(case_id,operation_id)
+    report=resolve_local_strict_entry(case_id,operation_id)
     require(report.get("status")=="FOUND_UNVERIFIED",
             "original local strict entry unavailable: "+str(report.get("status")))
     match=report.get("match")
@@ -276,8 +305,7 @@ def main():
                 result=discover_installed_host(*supplied,
                     case_id=args.discover_case,operation_id=args.discover_operation)
             elif not any(supplied):
-                from .local_execution_entry import discover_local_strict_task
-                result=discover_local_strict_task(args.discover_case,args.discover_operation)
+                result=resolve_local_strict_entry(args.discover_case,args.discover_operation)
             else:
                 parser.error("manifest, manifest-sha256 and administrator-sid must be supplied together")
         else:

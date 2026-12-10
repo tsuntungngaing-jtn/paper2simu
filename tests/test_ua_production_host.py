@@ -268,7 +268,7 @@ class ProductionComposition(TestCase):
                             outputs=[{"text":json.dumps(self.decisions[thread])}] if done else [])
         return ControlledProvider()
 
-    def execute(self,*,launch=False,without_launchers=False,save_error=False,solve_error=False,installed=False):
+    def execute(self,*,launch=False,without_launchers=False,save_error=False,solve_error=False,installed=False,missing_scheduler=False):
         outer=self
         class Job:
             pid=101;created_at=1
@@ -429,8 +429,15 @@ class ProductionComposition(TestCase):
                         match=entry.discover_installed_host(manifest,sha_file(manifest),self.admin,
                             case_id=case_id,operation_id=operation_id)
                         return dict(status=match["status"],match=match)
-                    stack.enter_context(patch("server.local_execution_entry.discover_local_strict_task",
-                        side_effect=discover_case))
+                    if missing_scheduler:
+                        stack.enter_context(patch.dict(os.environ,dict(zip(entry.LOCAL_LOCATOR_ENV,
+                            (str(manifest),sha_file(manifest),self.admin)))))
+                        stack.enter_context(patch("server.local_execution_entry.discover_local_strict_task",
+                            return_value=dict(status="NOT_FOUND_IN_QUERIED_SCOPE",task_origin="UNKNOWN",
+                                              native_execution_authorized=False)))
+                    else:
+                        stack.enter_context(patch("server.local_execution_entry.discover_local_strict_task",
+                            side_effect=discover_case))
                     stack.enter_context(patch.object(entry,"_windows_host",return_value=True))
                     stack.enter_context(patch.object(entry,"protected",lambda p,sid:Path(p)))
                     stack.enter_context(patch.object(entry,"local_process_identity",return_value=self.identity))
@@ -901,7 +908,8 @@ class ProductionComposition(TestCase):
         self.assertEqual(self.gateway_opened,[])
         self.assertEqual(self.c.inspect(),[])
         self.deny_live_project=False
-        self.assertEqual(self.execute(launch=True,save_error=first_save_error,installed=True)["status"],
+        self.assertEqual(self.execute(launch=True,save_error=first_save_error,installed=True,
+                                      missing_scheduler=first_save_error)["status"],
                          "AWAITING_APPROVED_CANDIDATES")
         self.assertEqual(self.gateway_opened,["A05","A07"])
         self.assertEqual(self.clock.status()["verified_elapsed_ns"],40*NS)
