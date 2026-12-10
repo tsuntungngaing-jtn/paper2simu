@@ -303,6 +303,87 @@ def bind_protected_host_configuration(evaluator,config_path,config_sha256,admini
     return ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify)
 
 
+def bind_protected_clock_observations(evaluator,config_path,config_sha256,administrator_sid,
+                                      *,protect=protected,now_ns=time.time_ns):
+    """Check ordinary clock facts on the independent service, not by an AI.
+
+    The installed configuration and original protected A04 review policy
+    select the observation and writer; request JSON selects neither path
+    nor identity. The independent signed transport still authenticates the
+    caller, commissioning, scope and result. Terminal/reconciliation and
+    scientific decisions remain with the independent evidence evaluator.
+    """
+    from pathlib import Path
+    from .ua_production_host import validate_host_configuration,verify_retained_clock_observation
+    from .pc10_host_primitives import canonical as canonical_path
+    require(isinstance(evaluator,ReviewAuthority) and callable(evaluator.verify)
+            and digest(config_sha256),"actual independent evaluator and configuration pin required")
+    path=protect(config_path,administrator_sid)
+    protect(path.parent,administrator_sid)
+    ref=dict(path=str(path),sha256=config_sha256)
+
+    def verify(kind,payload):
+        if kind!="native_clock_event":
+            return evaluator.verify(kind,payload)
+        try:
+            if not isinstance(payload,dict) or set(payload)!={"contract_sha256","phase","event"}:
+                return False
+            if payload["phase"] not in {"reserve","start","end"}:
+                return evaluator.verify(kind,payload)
+            protect(path.parent,administrator_sid)
+            config=read_ref(ref,administrator_sid,protect=protect)
+            validate_host_configuration(config)
+            project=config["project"]
+            event=payload["event"]
+            require(isinstance(event,dict),"exact clock event required")
+            oid=event["operation_id"]
+            matches=[(case,trial) for case in project["cases"] for trial in case["trials"]
+                     if trial["scope"]["operation_id"]==oid]
+            require(len(matches)==1,"original clock operation required")
+            case,trial=matches[0]
+            scope=trial["scope"]
+            require(payload["contract_sha256"]==case["clock_contract_sha256"]
+                    and event["native_run_id"]==trial["native_run_id"]
+                    and scope["case_id"]==case["case_id"]
+                    and project["plan_sha256"]==evaluator.plan_sha256,
+                    "original clock case/contract binding required")
+            op=config["operations"][oid]
+            policy_path=protect(op["review_policy"],administrator_sid)
+            protect(policy_path.parent,administrator_sid)
+            policy_bytes=policy_path.read_bytes()
+            policy=json.loads(policy_bytes)
+            peer=policy["a04_peer"]
+            require(peer["role"]=="A04" and peer["worker_id"]==scope["actor_id"]
+                    and peer["session_id"]==scope["session_id"]
+                    and peer["endpoint_id"]==scope["endpoint_id"]
+                    and policy["resource_id"]==scope["resource_id"]
+                    and policy["case_id"]==scope["case_id"]
+                    and policy["plan_sha256"]==scope["plan_sha256"],
+                    "original protected clock writer scope required")
+            sid=peer["sid"]
+            require(sid!=administrator_sid,"separate original clock writer required")
+            root=protect(op["clock_evidence_root"],sid)
+            require(root.is_dir() and not root.is_relative_to(canonical_path(scope["output_root"])),
+                    "private original clock evidence directory required")
+            receipt=root/("clock-"+content_digest(payload)+".json")
+            try:
+                receipt.lstat()
+            except FileNotFoundError:
+                # No ordinary receipt: only the original independent
+                # reconciliation evaluator can authenticate other evidence.
+                return evaluator.verify(kind,payload)
+            raw=verify_retained_clock_observation(receipt,payload,trial,case["clock_contract_sha256"],
+                                                  sid,now_ns=now_ns,protect=protect)
+            require(raw["host"]=={k:peer[k] for k in ("sid","pid","birth_ns")},
+                    "original clock writer instance differs")
+            # Do not accept a receipt across a changed protected policy/config.
+            return (protect(policy_path,administrator_sid).read_bytes()==policy_bytes
+                    and read_ref(ref,administrator_sid,protect=protect)==config)
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):
+            return False
+    return ReviewAuthority(evaluator.plan_sha256,evaluator.index_sha256,verify)
+
+
 def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,commissioning_ref,*,
                                   evaluator,private_key,audit_dir,endpoint_id):
     """Local-only transport for the existing independently commissioned service.
@@ -329,6 +410,7 @@ def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,co
     resource=read_local_resource_receipt(config,administrator_sid,
                                         config["project"]["resource_id"],protect=protected)
     evaluator=bind_protected_host_configuration(evaluator,path,config_sha256,administrator_sid)
+    evaluator=bind_protected_clock_observations(evaluator,path,config_sha256,administrator_sid)
     producer=open_live_decision_producer(config,resource,administrator_sid,commissioning_ref,
                                           evaluator=evaluator,private_key=private_key)
     me=local_process_identity(os.getpid())

@@ -256,3 +256,68 @@ class LiveAuthority(TestCase):
         change[0]="expire"
         self.assertFalse(authority.verify(kind,{}))
         self.assertEqual(len(calls),count+1)
+
+
+    def test_independent_service_checks_clock_facts_without_scientific_evaluator(self):
+        from server.ua_live_authority import bind_protected_clock_observations
+        from server.ua_production_host import APPEND_HOST_SCHEMA
+        from server.ua_case_cycle import APPEND_SCHEMA
+        from server.pc10_host_primitives import sha_file
+        from server.review_authority import content_digest
+        from unittest.mock import patch
+        with TemporaryDirectory() as d:
+            root=Path(d).resolve(); out=root/"output";out.mkdir()
+            evidence=root/"clock";evidence.mkdir()
+            sid="S-1-5-21-100-200-300-1004";admin="S-1-5-21-100-200-300-1002"
+            peer=dict(role="A04",worker_id="actor",session_id="session",endpoint_id="endpoint",
+                      sid=sid,pid=123,birth_ns=1)
+            scope=dict(operation_id="op",case_id="case",resource_id="resource",plan_sha256="a"*64,
+                       actor_id="actor",session_id="session",endpoint_id="endpoint",output_root=str(out))
+            trial=dict(scope=scope,native_run_id="run")
+            policy=dict(a04_peer=peer,resource_id="resource",case_id="case",plan_sha256="a"*64)
+            policy_path=root/"policy.json";policy_path.write_bytes(canonical(policy))
+            config=dict(schema=APPEND_HOST_SCHEMA,project=dict(schema=APPEND_SCHEMA,plan_sha256="a"*64,
+                cases=[dict(case_id="case",clock_contract_sha256="b"*64,trials=[trial])]),
+                worker_python="",worker_python_sha256="",source_sha256="",a04_registry="",
+                operations={"op":dict(review_policy=str(policy_path),clock_evidence_root=str(evidence))},
+                resource_receipt={},recovery_trust={},project_grant_receipt={},project_grant_trust={})
+            path=root/"config.json";path.write_bytes(canonical(config))
+            calls=[]
+            def independent(kind,payload):
+                calls.append(kind)
+                return kind in {"native_clock_event","ua_native_independent_review_record"}
+            base=ReviewAuthority("a"*64,"c"*64,independent)
+            verify=bind_protected_clock_observations(base,path,sha_file(path),admin,
+                protect=lambda p,sid:Path(p),now_ns=lambda:100).verify
+            obs=dict(phase="call_return",call_start_ns=10,call_end_ns=20,at_ns=21,
+                     call_start_mono_ns=100,call_end_mono_ns=110,nonce="held")
+            event=dict(operation_id="op",native_run_id="run",at_ns=20,call_start_ns=10,
+                       elapsed_mono_ns=10,evidence_sha256=content_digest(obs))
+            payload=dict(contract_sha256="b"*64,phase="end",event=event)
+            receipt=evidence/("clock-"+content_digest(payload)+".json")
+            row=dict(kind="native_clock_event",payload=payload,observation=obs,
+                     host={k:peer[k] for k in ("sid","pid","birth_ns")},recorded_ns=22)
+            receipt.write_bytes(canonical(row))
+            self.assertTrue(verify("native_clock_event",payload))
+            self.assertEqual(calls,[])
+            # A present corrupt receipt cannot fall through to the permissive
+            # reconciliation evaluator. An altered duration changes the digest
+            # and must not be accepted on the ordinary receipt path.
+            receipt.write_bytes(canonical(dict(row,host=dict(row["host"],pid=456))))
+            self.assertFalse(verify("native_clock_event",payload))
+            self.assertEqual(calls,[])
+            receipt.write_bytes(canonical(dict(row,observation=dict(obs,call_end_mono_ns=111))))
+            self.assertFalse(verify("native_clock_event",payload))
+            self.assertFalse(verify("native_clock_event",dict(payload,contract_sha256="d"*64)))
+            self.assertEqual(calls,[])
+            receipt.write_bytes(canonical(row))
+            self.assertTrue(verify("native_clock_event",payload))
+            # Terminal decisions and absent ordinary receipts remain the
+            # independent evaluator's responsibility, never automatic ALLOW.
+            self.assertTrue(verify("native_clock_event",dict(payload,phase="terminal")))
+            receipt.unlink()
+            self.assertTrue(verify("native_clock_event",payload))
+            self.assertTrue(verify("ua_native_independent_review_record",{}))
+            self.assertEqual(calls,["native_clock_event","native_clock_event","ua_native_independent_review_record"])
+            path.write_bytes(b"changed config")
+            self.assertFalse(verify("native_clock_event",payload))
