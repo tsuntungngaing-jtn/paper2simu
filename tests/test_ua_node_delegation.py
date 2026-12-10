@@ -756,7 +756,8 @@ class NodeDelegationTests(TestCase):
             request=dict(protocol=PROTOCOL,scope=producer.scope,kind=kind,payload=payload,
                          nonce="e"*64,requested_ns=self.now)
             peer=dict(role="A04",sid=WRITER)
-            with patch.object(gateway,"dispatch_or_lookup",side_effect=AssertionError("live call must only read")):
+            with (patch("server.ua_live_authority.local_process_identity",return_value=me),
+                  patch.object(gateway,"dispatch_or_lookup",side_effect=AssertionError("live call must only read"))):
                 result=producer.respond(request,observe_peer=lambda:peer)
                 self.assertEqual(result["statement"]["decision"],"ALLOW")
                 self.keys["independent_reviewer"].public_key().verify(
