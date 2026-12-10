@@ -238,7 +238,8 @@ def scientific_project_index(gateway):
 
 
 def bind_gateway_scientific_evaluator(base,gateway,*,service_sid,writer_sids,administrator_sid,
-                                     native_roots,observe_process,protect=protected,kinds=SCIENCE_KINDS):
+                                     native_roots,observe_process,protect=protected,kinds=SCIENCE_KINDS,
+                                     receipt_only=False):
     """Bind an already bootstrapped isolated independent Gateway.
 
     The trusted service composition supplies an actual Gateway and its
@@ -257,7 +258,8 @@ def bind_gateway_scientific_evaluator(base,gateway,*,service_sid,writer_sids,adm
             and isinstance(gateway.isolation_admission,dict)
             and callable(observe_process),"actual separately bootstrapped scientific Gateway required")
     kinds=frozenset(kinds)
-    require(bool(kinds) and kinds<=ALL_REVIEW_KINDS,"bounded scientific review kinds required")
+    require(bool(kinds) and kinds<=ALL_REVIEW_KINDS and type(receipt_only) is bool,
+            "bounded scientific review kinds required")
     writers=set(writer_sids)
     require(bool(writers) and service_sid not in writers|{administrator_sid},
             "scientific authority must be separate from native writer")
@@ -335,7 +337,15 @@ def bind_gateway_scientific_evaluator(base,gateway,*,service_sid,writer_sids,adm
                 return None
             hashes=read_evidence(doc["evidence"])
             require(gateway.approved_prompt(binding)==prompt,"original approved prompt changed")
-            receipt=json.loads(gateway.dispatch_or_lookup(binding))
+            if receipt_only:
+                # The fixed live pipe must not start or wait for a long AI
+                # turn. Read the existing durable completed receipt only.
+                row=gateway._row(binding["idempotency_key"])
+                if row is None or row[1]!="TERMINAL" or row[4] is None:
+                    return None
+                receipt=json.loads(gateway.lookup_original(binding,wait=False))
+            else:
+                receipt=json.loads(gateway.dispatch_or_lookup(binding))
             require(gateway.verify_receipt(receipt)
                     and receipt["host_binding"]==binding
                     and receipt["identity_kind"]=="app_server_thread_worker"

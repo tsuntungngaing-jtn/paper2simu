@@ -421,6 +421,150 @@ def run_project_review(request_ref,administrator_sid,roots,*,protect=protected,n
                 project_sha256=project_sha256(config["project"]),native_execution="NOT_RUN")
 
 
+def run_installed_scientific_live_service(manifest_ref,bootstrap_ref,administrator_sid,*,
+                                          audit_dir,endpoint_id,protect=protected,
+                                          now_ns=time.time_ns,observe=local_process_identity,
+                                          exchange=None):
+    """Fixed local live service entry using an existing installed manifest.
+
+    The original commissioning names the live identity/key. The existing
+    separately authenticated scientific bootstrap names the private key,
+    roster and isolated provider. No user-selected callback or new trust
+    store. Only exact static scientific decisions are prepared before the
+    pipe opens; the live evaluator reads original terminal receipts and
+    rechecks evidence. Unimplemented live veto/recovery kinds HOLD rather
+    than borrowing approval from the static scientific results.
+    """
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+    from .ua_host_entry import _load_installed_binding
+    from .ua_production_host import read_local_resource_receipt
+    from .ua_commissioning_authority import read_commissioning
+    from .ua_live_authority import (_matches_live_instance,validate_enrollment,
+                                    serve_enrolled_live_authority)
+    from .ua_scientific_gateway import (SCIENCE_KINDS,bind_gateway_scientific_evaluator,
+                                        scientific_project_index)
+    require(isinstance(manifest_ref,dict) and set(manifest_ref)=={"path","sha256"},
+            "exact original installed manifest reference required")
+    path,manifest,output,config_path,config=_load_installed_binding(
+        manifest_ref["path"],manifest_ref["sha256"],administrator_sid)
+    require(manifest["source_sha256"]==source_digest(),
+            "original installed scientific service deployment differs")
+    cr=manifest["host_config"];project=config["project"]
+    resource=read_local_resource_receipt(config,administrator_sid,project["resource_id"],protect=protect)
+    roots=_coordinator_roots(resource["roots"])
+    require(output in roots,"original installed output root differs")
+    require(_private_ref(manifest_ref,administrator_sid,roots,protect)==manifest
+            and _private_ref(cr,administrator_sid,roots,protect)==config,
+            "original protected installed service input differs")
+    packet,trust,refs,retained,read=read_commissioning(config,resource,administrator_sid,
+        manifest["commissioning"],protect=protect,now_ns=now_ns)
+    enrollment=packet["statement"].get("live_authority")
+    key=validate_enrollment(enrollment,trust,administrator_sid)
+    original=read_scientific_bootstrap(cr,bootstrap_ref,administrator_sid,roots,
+        protect=protect,now_ns=now_ns)
+    boot_config,node,boot_trust,proof=original
+    statement=proof["statement"];me=observe(os.getpid());sid=me["sid"]
+    require(boot_config==config and boot_trust==trust and _matches_live_instance(enrollment,me)
+            and statement["service_sid"]==sid and proof["review"]["principal"]==enrollment["principal"]
+            and sid not in {administrator_sid,node["statement"]["delegate_sid"]},
+            "actual commissioned independent live identity and scientific signer required")
+    index_sha=content_digest(_project_evidence(statement,administrator_sid,roots,protect))
+    require(index_sha==manifest["index_sha256"] and "project_review_key" in statement,
+            "original commissioned scientific index and enrolled key required")
+    registry=protect(config["a04_registry"],administrator_sid)
+    protect(registry.parent,administrator_sid)
+    registry_raw=registry.read_bytes();rows=json.loads(registry_raw)
+    require(isinstance(rows,list) and rows and all(row.get("role")=="A04" and isinstance(row.get("sid"),str)
+                                                  for row in rows),
+            "original writer registry required")
+    writers={row["sid"] for row in rows}
+    require(sid not in writers and endpoint_id in {t["scope"].get("endpoint_id")
+        for case in project["cases"] for t in case["trials"]},
+        "actual separate live service and original writer endpoint required")
+    keyref=statement["project_review_key"]
+    require(isinstance(keyref,dict) and set(keyref)=={"path","sha256"} and digest(keyref["sha256"]),
+            "exact original independent live signing key reference required")
+    keypath=protect(keyref["path"],sid,secret=True);protect(keypath.parent,sid)
+    audit=protect(audit_dir,sid);protect(audit.parent,sid)
+    rc=_private_ref(statement["role_config"],administrator_sid,roots,protect)
+    outside=[*roots,audit,Path(statement["review_publication_root"]),
+             *(Path(rc["gateway_config"][k]) for k in ("workspace","profile","gateway_db"))]
+    require(audit.is_dir() and not any(audit.is_relative_to(root) for root in roots)
+            and not any(keypath.is_relative_to(p) for p in outside)
+            and keyref!=statement["receipt_key"],"private live key outside provider, audit and native state required")
+    raw=keypath.read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==keyref["sha256"],
+            "original live signing key differs")
+    private_key=Ed25519PrivateKey.from_private_bytes(raw)
+    require(private_key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)==
+            key.public_bytes(Encoding.Raw,PublicFormat.Raw),
+            "actual commissioned independent live key required")
+    def recheck():
+        return (observe(os.getpid())==me and now_ns()<packet["statement"]["expires_ns"]
+                and _private_ref(manifest_ref,administrator_sid,roots,protect)==manifest
+                and _private_ref(cr,administrator_sid,roots,protect)==config
+                and read_scientific_bootstrap(cr,bootstrap_ref,administrator_sid,roots,
+                    protect=protect,now_ns=now_ns)==original
+                and read(manifest["commissioning"])==packet
+                and all(read(refs[k])==v for k,v in retained.items())
+                and protect(registry,administrator_sid).read_bytes()==registry_raw
+                and sha_file(protect(keypath,sid,secret=True))==keyref["sha256"])
+    require(recheck(),"original commissioned live inputs changed")
+    gateway=open_scientific_gateway(cr,bootstrap_ref,administrator_sid,roots,
+        protect=protect,now_ns=now_ns,observe=observe,exchange=exchange)
+    try:
+        require(scientific_project_index(gateway)==index_sha,"actual scientific index differs")
+        # Do not turn retained scientific evidence into permission for
+        # unrelated live kinds. The existing deterministic fact wrappers
+        # and signed commissioning remain separate.
+        base=ReviewAuthority(project["plan_sha256"],index_sha,lambda k,p:None)
+        kinds=SCIENCE_KINDS&set(enrollment["allowed_kinds"])
+        require(bool(kinds),"commissioning has no enrolled static scientific decision kinds")
+        args=dict(service_sid=sid,writer_sids=writers|{node["statement"]["delegate_sid"]},
+            administrator_sid=administrator_sid,native_roots=roots,
+            observe_process=lambda c:c.observation(),protect=protect,kinds=kinds)
+        prepare=bind_gateway_scientific_evaluator(base,gateway,**args)
+        # Existing immutable Gateway calls are the only checkpoint. Long
+        # provider waits happen before the 30s live challenge, not inside it.
+        for task in gateway.roster.values():
+            doc=parse_scientific_prompt(task["prompt"])
+            if doc is not None and doc["request"]["kind"] in kinds:
+                require(recheck(),"original commissioned live inputs changed during preparation")
+                request=doc["request"]
+                prepare.verify(request["kind"],request["payload"])
+        require(recheck(),"original commissioned live inputs changed before serving")
+        evaluator=bind_gateway_scientific_evaluator(base,gateway,receipt_only=True,**args)
+        def verify(kind,payload):
+            if not recheck():
+                return None
+            return evaluator.verify(kind,payload)
+        guarded=ReviewAuthority(base.plan_sha256,base.index_sha256,verify)
+        return serve_enrolled_live_authority(config_path,cr["sha256"],administrator_sid,
+            manifest["commissioning"],evaluator=guarded,private_key=private_key,
+            audit_dir=audit,endpoint_id=endpoint_id,installed_manifest=manifest_ref)
+    finally:
+        gateway.client.close()
+
+
+def live_main():
+    import argparse
+    parser=argparse.ArgumentParser(description="Run the commissioned independent local live science service")
+    parser.add_argument("--manifest",required=True)
+    parser.add_argument("--manifest-sha256",required=True)
+    parser.add_argument("--bootstrap",required=True)
+    parser.add_argument("--bootstrap-sha256",required=True)
+    parser.add_argument("--administrator-sid",required=True)
+    parser.add_argument("--audit-dir",required=True)
+    parser.add_argument("--endpoint-id",required=True)
+    args=parser.parse_args()
+    require(os.name=="nt","actual local Windows independent review service required")
+    run_installed_scientific_live_service(dict(path=args.manifest,sha256=args.manifest_sha256),
+        dict(path=args.bootstrap,sha256=args.bootstrap_sha256),args.administrator_sid,
+        audit_dir=args.audit_dir,endpoint_id=args.endpoint_id)
+
+
 def main():
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)

@@ -78,10 +78,25 @@ class ScientificGatewayTests(TestCase):
         if self.mode=="DUPLICATE":output=output[:-1]+',"decision":"ALLOW"}'
         return dict(thread_id=thread,turn_id=turn,status="completed",
             outputs=[dict(text=output)],input_sha256=hashlib.sha256(self.prompt.encode()).hexdigest())
-    def bind(self):
+    def bind(self,**kwargs):
         return bind_gateway_scientific_evaluator(self.base,self.gateway,service_sid=SERVICE,
             writer_sids={WRITER},administrator_sid=ADMIN,native_roots=[self.out],
-            observe_process=lambda client:dict(self.actual),protect=lambda p,sid:Path(p))
+            observe_process=lambda client:dict(self.actual),protect=lambda p,sid:Path(p),**kwargs)
+    def test_live_lookup_only_never_dispatches_and_uses_original_terminal(self):
+        live=self.bind(receipt_only=True)
+        self.assertIsNone(live.verify(self.kind,self.payload))
+        self.assertEqual(self.calls,[])
+        self.assertIs(self.bind().verify(self.kind,self.payload),True)
+        with patch.object(self.gateway,"dispatch_or_lookup",side_effect=AssertionError("live dispatch forbidden")):
+            self.assertIs(live.verify(self.kind,self.payload),True)
+        self.assertEqual(self.calls,["start","turn","read"])
+        self.data.write_bytes(b"drift")
+        self.assertIsNone(live.verify(self.kind,self.payload))
+    def test_live_lookup_only_does_not_resubmit_unresolved_original(self):
+        self.mode="LOST"
+        self.assertIsNone(self.bind().verify(self.kind,self.payload))
+        self.assertIsNone(self.bind(receipt_only=True).verify(self.kind,self.payload))
+        self.assertEqual(self.calls,["start","turn"])
     def test_actual_gateway_allow_and_original_readback_no_replay(self):
         a=self.bind()
         self.assertIs(a.verify(self.kind,self.payload),True)

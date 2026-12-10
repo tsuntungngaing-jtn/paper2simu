@@ -664,3 +664,119 @@ class NodeDelegationTests(TestCase):
             with self.assertRaises(PermissionError):
                 scan_delegate_inbox(startup,ADMIN,protect=self.protect,now_ns=lambda:self.now)
         self.assertEqual(len(list(publication.iterdir())),2)
+
+
+    def test_installed_live_science_entry_prepares_once_and_uses_commissioned_key(self):
+        from server.ua_gateway_bootstrap import (run_installed_scientific_live_service,PURPOSE)
+        from server.ua_scientific_gateway import scientific_prompt
+        from server.ua_host_entry import SCHEMA
+        from server.ua_case_cycle import project_sha256
+        from server.pc10_host_primitives import source_digest
+        from server.review_authority import content_digest
+        from server.host_gateway import HostGateway
+        from server.ua_live_authority import open_live_decision_producer,PROTOCOL
+        from cryptography.hazmat.primitives.serialization import PrivateFormat,NoEncryption
+        import os,hashlib
+        from types import SimpleNamespace
+
+        self.config["source_sha256"]=source_digest()
+        self.project["cases"][0]["trials"][0]["scope"]["endpoint_id"]="writer"
+        me=dict(sid=REVIEWER,pid=os.getpid(),birth_ns=1)
+        self.live.update(server_identity=me,allowed_kinds=["ua_case_trial","ua_project_grant_live"])
+        workspace=self.root/"live-work";workspace.mkdir()
+        profile=self.root/"live-profile";profile.mkdir()
+        private=self.root/"live-private";private.mkdir()
+        keydir=self.root/"live-keys";keydir.mkdir()
+        audit=self.root/"live-audit";audit.mkdir()
+        published=self.root/"live-published";published.mkdir()
+        proofroot=self.root/"live-isolation";proofroot.mkdir()
+        k=keydir/"review.key";k.write_bytes(self.keys["independent_reviewer"].private_bytes(
+            Encoding.Raw,PrivateFormat.Raw,NoEncryption()))
+        receiptkey=keydir/"receipt.key";receiptkey.write_bytes(b"z"*32)
+        evidence=self.write("live-work/source.json",{"controlled":True})
+        index=self.write("live-index.json",{"physical":dict(path="live-work/source.json",sha256=evidence["sha256"])})
+        index_sha=content_digest(json.loads(Path(index["path"]).read_bytes()))
+        with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
+            grant=issue_delegated_packet(self.config,ADMIN,[self.output],purpose="UA_PROJECT_GRANT",
+                index_sha256=index_sha,review=self.sign("independent_reviewer",grant_statement(self.config,ADMIN,index_sha)),
+                private_key=self.keys["node_delegate"],protect=self.protect,now_ns=lambda:self.now)
+            self.config["project_grant_receipt"]=self.write("installed-live-grant.json",grant)
+            commission=issue_delegated_packet(self.config,ADMIN,[self.output],purpose="UA_PROJECT_COMMISSIONING",
+                index_sha256=index_sha,review=self.sign("independent_reviewer",commissioning_statement(self.config,ADMIN,self.live)),
+                private_key=self.keys["node_delegate"],live_authority=self.live,
+                protect=self.protect,now_ns=lambda:self.now)
+        cref=self.write("installed-live-commission.json",commission)
+        cr=self.write("installed-live-config.json",self.config)
+        isolation=self.write("live-isolation-index.json",{"controlled":"isolation"})
+        rc=self.write("live-role-config.json",dict(gateway_config=dict(workspace=str(workspace),
+            profile=str(profile),gateway_db=str(private/"gateway.sqlite"))))
+        statement=dict(purpose=PURPOSE,node_delegation=self.config["node_delegation"],
+            project_sha256=project_sha256(self.project),plan_sha256=H,source_sha256=self.config["source_sha256"],
+            role_config=rc,transport={},evidence_index=isolation,evidence_root=str(proofroot),
+            isolation_approval_id="approval",receipt_key=dict(path=str(receiptkey),sha256=sha_file(receiptkey)),
+            service_sid=REVIEWER,expires_ns=self.project["expires_ns"],review_publication_root=str(published),
+            project_review_key=dict(path=str(k),sha256=sha_file(k)),project_evidence_index=index)
+        proof=self.write("live-proof.json",dict(statement=statement,review=self.sign("independent_reviewer",statement)))
+        db=self.controller/"coordinator.sqlite";db.touch()
+        manifest=self.write("live-manifest.json",dict(schema=SCHEMA,administrator_sid=ADMIN,host_id=self.host,
+            source_sha256=self.config["source_sha256"],host_config=cr,commissioning=cref,index_sha256=index_sha,
+            coordination_db=str(db),output_root=str(self.output),roles={}))
+        provider_sid="S-1-5-21-100-200-300-1099"
+        obs=dict(pid=77,process_birth_id="2",os_identity=provider_sid,provider_instance="scientist")
+        enrollment=dict(host_id=self.host,provider_id="codex-app-server",provider_instance="scientist",
+            roles=["A05"],native_writes=False,provider_acl="READ_ONLY_ENFORCED",expires_at=time.time()+300)
+        payload=dict(original="controlled case");kind="ua_case_trial"
+        prompt=scientific_prompt(kind,payload,[evidence])
+        b=dict(task_id="t",plan_sha256=H,dispatch_id="science",operation_id="op",host_id=self.host,
+            host_enrollment_sha256=content_digest(enrollment),role="A05",scope="independent_review")
+        b["idempotency_key"]=content_digest({key:b[key] for key in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+        calls=[]
+        decision=dict(decision="ALLOW",scope_sha256=content_digest(dict(kind=kind,payload=payload)),
+                      reason="controlled finding",evidence_sha256=[evidence["sha256"]])
+        def start(cwd):calls.append("start");return "thread"
+        def turn(th,p):calls.append("turn");return "turn"
+        def read(th,tr):calls.append("read");return dict(thread_id=th,turn_id=tr,status="completed",
+            outputs=[dict(text=json.dumps(decision))],input_sha256=hashlib.sha256(prompt.encode()).hexdigest())
+        client=SimpleNamespace(start_thread=start,start_turn=turn,read_turn=read,
+            observation=lambda:dict(obs),close=lambda:calls.append("close"))
+        gateway=HostGateway(private/"gateway.sqlite",enrollment=enrollment,
+            roster={b["idempotency_key"]:dict(binding=b,prompt=prompt)},
+            authority=ReviewAuthority(H,index_sha,lambda k,p:True),
+            client=client,cwd=workspace,receipt_key=b"x"*32,isolation_admission=dict(observation=obs))
+        def serve(path,sha,admin,commissioning_ref,**kwargs):
+            self.assertEqual(commissioning_ref,cref)
+            self.assertEqual(kwargs["installed_manifest"],manifest)
+            self.assertEqual(kwargs["endpoint_id"],"writer")
+            self.assertEqual(calls,["start","turn","read"])
+            evaluator=kwargs["evaluator"]
+            with patch("server.ua_live_authority.local_process_identity",return_value=me):
+                producer=open_live_decision_producer(self.config,self.resource,ADMIN,cref,
+                    evaluator=evaluator,private_key=kwargs["private_key"],
+                    protect=self.protect,now_ns=lambda:self.now)
+            request=dict(protocol=PROTOCOL,scope=producer.scope,kind=kind,payload=payload,
+                         nonce="e"*64,requested_ns=self.now)
+            peer=dict(role="A04",sid=WRITER)
+            with patch.object(gateway,"dispatch_or_lookup",side_effect=AssertionError("live call must only read")):
+                result=producer.respond(request,observe_peer=lambda:peer)
+                self.assertEqual(result["statement"]["decision"],"ALLOW")
+                self.keys["independent_reviewer"].public_key().verify(
+                    base64.b64decode(result["signature"]),canonical(result["statement"]))
+                result=producer.respond(dict(request,kind="ua_project_grant_live",payload={}),observe_peer=lambda:peer)
+                self.assertEqual(result["statement"]["decision"],"HOLD")
+                Path(evidence["path"]).write_bytes(b"changed")
+                self.assertIsNone(evaluator.verify(kind,payload))
+            return "controlled live exit"
+        with patch("server.ua_host_entry._windows_host",return_value=True),              patch("server.ua_host_entry.protected",side_effect=self.protect),              patch("server.ua_gateway_bootstrap.open_scientific_gateway",return_value=gateway) as opened,              patch("server.ua_live_authority.serve_enrolled_live_authority",side_effect=serve):
+            self.assertEqual(run_installed_scientific_live_service(manifest,proof,ADMIN,
+                audit_dir=str(audit),endpoint_id="writer",protect=self.protect,
+                now_ns=lambda:self.now,observe=lambda pid:me),"controlled live exit")
+            self.assertEqual(calls,["start","turn","read","close"])
+            with self.assertRaisesRegex(PermissionError,"commissioned independent live identity"):
+                run_installed_scientific_live_service(manifest,proof,ADMIN,audit_dir=str(audit),
+                    endpoint_id="writer",protect=self.protect,now_ns=lambda:self.now,
+                    observe=lambda pid:dict(me,sid=WRITER))
+            k.write_bytes(b"x"*32)
+            with self.assertRaisesRegex(PermissionError,"original live signing key differs"):
+                run_installed_scientific_live_service(manifest,proof,ADMIN,audit_dir=str(audit),
+                    endpoint_id="writer",protect=self.protect,now_ns=lambda:self.now,observe=lambda pid:me)
+            self.assertEqual(opened.call_count,1)

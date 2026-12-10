@@ -116,6 +116,9 @@ STRICT_ENTRY_MUTANTS = {
         'require(True,'),
 }
 SCIENCE_MUTANTS = {
+    'scientific_live_dispatch_unprepared': ('ua_scientific_gateway.py',
+        'if receipt_only:\n                # The fixed live pipe',
+        'if False:\n                # The fixed live pipe'),
     'scientific_ignore_conflicting_findings': ('ua_scientific_gateway.py',
         'require(decision["decision"]==expected,"scientific decision contradicts its own findings")',
         'require(True,"scientific decision contradicts its own findings")'),
