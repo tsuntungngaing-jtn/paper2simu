@@ -6,12 +6,12 @@ Decision DEC-20261210-001; DT-020; base b2ac6d8725b53b92de9ff55b132b26e62dea9163
 |---|---|---|---|
 | REQ-M0708-Q1 | Standing node delegation for legal scientific work | LocalPolicy loads an elevated administrator policy and exclusive receipt | Not implemented; retain real issuer, node, account, resource and revocation constraints |
 | REQ-M0708-Q2 | AI plans new experiments within delegated scope | current_resource_admission._controls enumerates operation_ids; pc10_research.planned_trials bounds candidates | Variable fixture shape and explicit task-scoped resource admission implemented; standing node delegation and dynamic operation binding pending |
-| REQ-M0708-Q3 | Schedule or queue according to actual license, capacity, model and conflicts | current_resource_admission._controls uses exclusive allocation and host-wide process exclusion | Preserve existing Coordinator; scoped capacity and queue progress pending |
+| REQ-M0708-Q3 | Schedule or queue according to actual license, capacity, model and conflicts | current_resource_admission._controls uses exclusive allocation and host-wide process exclusion | Serial wait for verified active claims and bounded original transitions; structural queue inspection separated from writable dispatch; independent allocation/concurrency pending |
 | REQ-M0708-Q4 | Automatic recovery under valid authority and adequate evidence | historical risk gates and protected recovery paths | PR61/62 retained; PR59 standing recovery selective integration pending |
-| REQ-M0708-Q5 | AI scientific review without duplicate resource approval | phase_reference / production_phase_review and protected attachment | Separate method evidence from authorization; implementation pending |
-| REQ-M0708-Q6 | Authorization covers approved research lifecycle | LocalPolicy.check_submission separate submission-window expiry and renewal | Real external expiry stays; internal redundant window migration pending |
-| REQ-M0708-Q7 | Versions inherit applicable permission | LocalPolicy.__init__ requires source/interpreter pins; fixture_grant_digest binds policy | Separate trusted deployment identity and grant scope, never trust arbitrary code; pending |
-| REQ-M0708-Q8 | Only associated real risk blocks work | Exclusive current observation and historical checks | PR61 associated claim recovery retained; further resource-scoped verification pending |
+| REQ-M0708-Q5 | AI scientific review without duplicate resource approval | phase_reference / production_phase_review and protected attachment | Pre-reviewed method qualification from real normal/stop evidence in advisory baseline; genuine method evidence required; strict independent AI reviewer service pending |
+| REQ-M0708-Q6 | Authorization covers approved research lifecycle | LocalPolicy.check_submission separate submission-window expiry and renewal | Explicit task-lifetime receipt can remove redundant window; old narrow grants are not inferred to be broader |
+| REQ-M0708-Q7 | Versions inherit applicable permission | LocalPolicy.__init__ requires source/interpreter pins; fixture_grant_digest binds policy | Read-only historical identity separated; trusted writable cross-version migration pending |
+| REQ-M0708-Q8 | Only associated real risk blocks work | Exclusive current observation and historical checks | PR61 associated claim recovery retained; a later expired task no longer blocks earlier eligible dispatch; further resource-scoped recovery pending |
 
 ## Classification and dependencies (source review, not full AST/DSM)
 

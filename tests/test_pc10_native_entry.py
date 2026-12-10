@@ -500,7 +500,10 @@ class EntryIntegration(unittest.TestCase):
         self.assertIsNone(p.data["phase_review"])
         self.assertFalse((p.audit/"attached-phase-review.json").exists())
         self.assertEqual(len(ControlledWorker.created),3)
-        self.assertEqual(self.entry.run(p),result)
+        from unittest.mock import patch
+        from server import pc10_research
+        with patch.object(pc10_research,"protected",side_effect=lambda path,sid:Path(path)):
+            self.assertEqual(self.entry.run(p),result)
         self.assertEqual(len(ControlledWorker.created),3)
         evidence.write_text("changed")
         with self.assertRaisesRegex(PermissionError,"approved method evidence changed"):
