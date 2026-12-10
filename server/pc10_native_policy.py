@@ -160,6 +160,41 @@ def protected(path, sid):
     return p
 
 
+def task_lifetime(p, receipt):
+    """Interpret an explicitly issued lifetime in the existing protected receipt.
+
+    No missing, old or expired window becomes a standing grant by inference.
+    This helper consumes authenticated receipt data; it does not issue authority.
+    """
+    scope = receipt.get("current_admission") if isinstance(receipt, dict) else None
+    explicit = isinstance(scope, dict) and "authorization_expires_ns" in scope
+    if not explicit:
+        require(p.get("submission_window_expires_ns") is not None,
+                "separate window absent without actual task lifetime disposition")
+        return False
+    contract = p.get("clock_contract")
+    binding = receipt.get("enrollment_binding")
+    expiry = scope["authorization_expires_ns"]
+    require(not fixture_only(p) and scope.get("schema") == "current-resource-admission/task/1"
+            and isinstance(contract, dict) and isinstance(binding, dict)
+            and contract.get("case_id") and binding.get("case_id") == contract["case_id"]
+            and binding.get("clock_contract_sha256") == content_digest(contract)
+            and scope.get("resource_id") == p.get("resource_id")
+            and isinstance(scope.get("host"), str) and isinstance(p.get("host"), str)
+            and scope["host"].casefold() == p["host"].casefold()
+            and isinstance(scope.get("roots"), list) and isinstance(p.get("roots"), list)
+            and set(scope["roots"]) == set(p["roots"])
+            and "authorization_expires_ns" in p
+            and (expiry is None or type(expiry) is int and expiry > 0)
+            and type(expiry) is type(p["authorization_expires_ns"])
+            and expiry == p["authorization_expires_ns"]
+            and "submission_window_expires_ns" in p
+            and p["submission_window_expires_ns"] is None
+            and p.get("window_authorization") is None,
+            "actual task lifetime disposition conflicts with original scope or expiry")
+    return True
+
+
 def valid_fixture_plan(fixtures, *, require_both):
     """Validate plan shape, not authority. The protected grant still binds its exact contents."""
     if not isinstance(fixtures, list) or not fixtures:
@@ -190,7 +225,8 @@ def validate_policy(p):
     require(type(p["legacy_migration"]) is bool
             and (not p["legacy_migration"] or p["reconciliation_trust"] is not None),
             "legacy migration requires existing trust")
-    require(type(p["submission_window_expires_ns"]) is int and p["submission_window_expires_ns"] > 0
+    require((type(p["submission_window_expires_ns"]) is int and p["submission_window_expires_ns"] > 0
+             or not standalone and p["submission_window_expires_ns"] is None)
             and (p["authorization_expires_ns"] is None or
                  type(p["authorization_expires_ns"]) is int and p["authorization_expires_ns"] > 0),
             "actual operational expiry required; no invented appointment")
@@ -305,6 +341,7 @@ class LocalPolicy:
             from .pc10_enrollment import verify_fixture_binding
             verify_fixture_binding(p, receipt, self.sid)
         self.receipt = receipt
+        task_lifetime(p, receipt)
         if p.get("window_authorization") is not None:
             from .pc10_enrollment import read_window
             read_window(p,p["window_authorization"],self.sid)
@@ -361,6 +398,8 @@ class LocalPolicy:
         """
         from .pc10_enrollment import read_window
         p = self.data
+        if task_lifetime(p, getattr(self, "receipt", {})):
+            return p["authorization_expires_ns"]
         expiry = p["submission_window_expires_ns"]
         if fixture_only(p):
             return expiry
@@ -379,10 +418,14 @@ class LocalPolicy:
                                   previous=expiry, require_current=False)
             expiry = receipt["expires_ns"]
 
+    def check_submission_window(self):
+        expiry = self.effective_submission_window_ns()
+        require(expiry is None or time.time_ns() < expiry, "SUBMISSION_WINDOW_EXPIRED")
+
     def check_submission(self, rows):
         self.recheck()
         p = self.data
-        require(time.time_ns() < self.effective_submission_window_ns(), "SUBMISSION_WINDOW_EXPIRED")
+        self.check_submission_window()
         count = p["historical_submission_count"] + sum(
             r["job_id"] not in p["counted_job_ids"] and r["kind"] in
             {"shared_job", "isolated", "native_solve", "native_fixture"} for r in rows)
@@ -431,6 +474,8 @@ def attach_window(policy, receipt_path):
     require(me["sid"] == policy.sid == policy.data["administrator_sid"],
             "original approving administrator required")
     require(not fixture_only(policy.data), "independent fixture grant cannot be renewed here")
+    require(not task_lifetime(policy.data, getattr(policy, "receipt", {})),
+            "task lifetime has no separate window to renew")
     policy.recheck()
     previous = policy.effective_submission_window_ns()
     path = protected(receipt_path, policy.sid)
@@ -483,7 +528,7 @@ def register_policy(request, target):
     try:
         durable(stage,p)
         accepted=LocalPolicy(stage)
-        require(time.time_ns()<p["submission_window_expires_ns"],"SUBMISSION_WINDOW_EXPIRED")
+        accepted.check_submission_window()
         # No replace: create exact new target only. Windows hardlink uses the
         # same private protected volume; remove staging before readback.
         os.link(stage,target)

@@ -14,7 +14,7 @@ import time
 
 from .historical_evidence import _check_execution_times
 from .native_first import digest
-from .pc10_native_policy import canonical, protected, read_ref, require, sha_file
+from .pc10_native_policy import canonical, protected, read_ref, require, sha_file, task_lifetime
 from .review_authority import content_digest
 
 
@@ -62,6 +62,9 @@ def _controls(policy, operation_id, *, idle, observer):
               "license_type", "license_evidence", "coverage_evidence", "excluded_entries", "records"}
     if not task_scoped:
         fields.add("operation_ids")
+    elif "authorization_expires_ns" in scope:
+        fields.add("authorization_expires_ns")
+        task_lifetime(p, policy.receipt)
     require(isinstance(scope, dict) and set(scope) == fields
         and scope["schema"] in {"current-resource-admission/1", "current-resource-admission/task/1"}
         and isinstance(scope["epoch_id"], str) and scope["epoch_id"]

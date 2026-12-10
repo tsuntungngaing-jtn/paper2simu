@@ -81,6 +81,54 @@ class Preparation(unittest.TestCase):
         self.assertEqual(len(result["draft"]["fixtures"]), 3)
         self.assertFalse(result["native_execution_authorized"])
 
+    def test_explicit_task_lifetime_registers_without_second_window(self):
+        self.p.update(submission_window_expires_ns=None, authorization_expires_ns=time.time_ns()+10**12)
+        self.record["current_admission"] = dict(
+            schema="current-resource-admission/task/1", resource_id="original",
+            host=self.record["host"], roots=self.record["roots"],
+            authorization_expires_ns=self.p["authorization_expires_ns"])
+        self.request.write_text(json.dumps(self.p))
+        self.receipt.write_text(json.dumps(self.record))
+        original = self.request.read_bytes()
+        from server import pc10_adoption as adoption
+        ready = adoption.plan(self.request, self.receipt)
+        self.assertEqual(ready["status"], "REGISTRATION_DRAFT_READY")
+        self.assertIsNone(ready["management_window_request"])
+        self.assertIsNone(ready["draft"]["submission_window_expires_ns"])
+        target = self.root / "registered.json"
+        prepared = self.root / "prepared.json"
+        prepared.write_text(json.dumps(ready["draft"]))
+        with patch.object(policy,"windows_admin",return_value={"sid":"test-sid"}), \
+             patch.object(policy,"source_digest",return_value="b"*64), \
+             patch.dict("os.environ",{"PAPER2SIMU_REQUIRE_A04_GATE":"0"}):
+            result = policy.register_policy(prepared,target)
+            self.assertEqual(result["status"],"LOCAL_POLICY_REGISTERED")
+            loaded = policy.LocalPolicy(target)
+            self.assertEqual(loaded.check_submission([]),0)
+            self.assertEqual(loaded.effective_submission_window_ns(),self.p["authorization_expires_ns"])
+            with patch.object(policy.time,"time_ns",return_value=self.p["authorization_expires_ns"]+1):
+                with self.assertRaisesRegex(PermissionError,"actual task authorization expired"):
+                    loaded.check_submission([])
+        self.assertEqual(self.request.read_bytes(),original)
+        self.assertFalse(Path(ready["draft"]["production_clock"]).exists())
+        self.assertFalse(Path(ready["draft"]["coordination_db"]).exists())
+
+    def test_task_lifetime_cannot_be_inferred_from_null_or_old_window(self):
+        self.p.update(submission_window_expires_ns=None, authorization_expires_ns=None)
+        self.request.write_text(json.dumps(self.p))
+        result = enrollment.prepare_registration(self.request,self.receipt)
+        self.assertEqual(result["status"],"REGISTRATION_DRAFT_BLOCKED")
+        self.assertIn("TASK_LIFETIME_SCOPE_INVALID",{b["code"] for b in result["blockers"]})
+        self.record["current_admission"] = dict(
+            schema="current-resource-admission/task/1", resource_id="original",
+            host=self.record["host"], roots=self.record["roots"], authorization_expires_ns=None)
+        self.p["submission_window_expires_ns"]=1
+        self.request.write_text(json.dumps(self.p))
+        self.receipt.write_text(json.dumps(self.record))
+        result = enrollment.prepare_registration(self.request,self.receipt)
+        self.assertEqual(result["status"],"REGISTRATION_DRAFT_BLOCKED")
+        self.assertIn("TASK_LIFETIME_SCOPE_INVALID",{b["code"] for b in result["blockers"]})
+
     def test_expired_window_not_renewed(self):
         self.p["submission_window_expires_ns"]=1
         self.request.write_text(json.dumps(self.p))

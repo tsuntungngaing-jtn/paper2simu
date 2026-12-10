@@ -64,7 +64,8 @@ def progress(policy):
     try:
         expiry=policy.effective_submission_window_ns()
         report.update(submission_window_expires_ns=expiry,
-                      submission_window_state="OPEN" if time.time_ns()<expiry else "EXPIRED")
+                      submission_window_state=("NO_SEPARATE_EXPIRY" if expiry is None
+                                               else "OPEN" if time.time_ns()<expiry else "EXPIRED"))
         cpath,domain=_pinned(policy,"coordination_db","domain.json")
         c=Coordinator(cpath,p["resource_id"],read_only=True)
         require(set(c.roots())==set(policy.roots) and domain.get("roots")==sorted(str(x) for x in c.roots()),

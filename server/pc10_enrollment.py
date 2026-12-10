@@ -15,7 +15,7 @@ import time
 from .pc10_native_policy import (POLICY_FIELDS, OPTIONAL_POLICY_FIELDS, canonical,
                                  protected, require, sha_file, source_digest,
                                  read_ref, windows_admin, validate_policy, fixture_only, fixture_grant_digest,
-                                 valid_fixture_plan)
+                                 valid_fixture_plan, task_lifetime)
 from .review_authority import content_digest
 from .native_first import digest
 from .native_solve_accounting import project
@@ -157,12 +157,16 @@ def prepare_registration(request, receipt_path=None, *, window_path=None):
         if ref is not None:
             bind("resource_receipt",ref,"actual protected resource disposition")
     evidence=None
+    actual_receipt=None
     if p.get("resource_receipt") in MISSING:
         block("resource_receipt","ACTUAL_RESOURCE_DISPOSITION_REQUIRED",
               "Use actual administrator resource/license/all-entry evidence; no inferred exclusivity")
     else:
-        evidence=observe("resource_receipt",lambda:resolve_binding(
-            p,read_ref(p["resource_receipt"],sid),sid),"RESOURCE_OR_ENROLLMENT_EVIDENCE_INVALID")
+        actual_receipt=observe("resource_receipt",lambda:read_ref(p["resource_receipt"],sid),
+                               "RESOURCE_OR_ENROLLMENT_EVIDENCE_INVALID")
+        if actual_receipt is not None:
+            evidence=observe("resource_receipt",lambda:resolve_binding(
+                p,actual_receipt,sid),"RESOURCE_OR_ENROLLMENT_EVIDENCE_INVALID")
     if evidence is not None:
         for k in ("resource_id",*BINDINGS):
             # FIRST/RESTORE in an unregistered draft is an unconfirmed choice,
@@ -263,7 +267,18 @@ def prepare_registration(request, receipt_path=None, *, window_path=None):
         block("legacy_migration","HISTORICAL_TRUST_REQUIRED","Preserve original legacy migration trust")
     # Existing MCP process grants are scoped to that process, not transferable.
     # Only consume an actual applicable protected management authorization.
-    if window_path is not None:
+    # Only the actual authenticated issuer's explicit task lifetime can
+    # replace the independent window. A draft null or expired value cannot.
+    task_scope = False
+    if evidence is not None:
+        task_scope = observe("submission_window_expires_ns",
+                             lambda:task_lifetime(p, actual_receipt),
+                             "TASK_LIFETIME_SCOPE_INVALID")
+    if task_scope:
+        if window_path is not None:
+            block("window_authorization","TASK_LIFETIME_HAS_NO_WINDOW",
+                  "Use the original task lifetime, not a second management window")
+    elif window_path is not None:
         def apply_window():
             rp=protected(window_path,sid)
             ref={"path":str(rp),"sha256":sha_file(rp)}
@@ -283,7 +298,7 @@ def prepare_registration(request, receipt_path=None, *, window_path=None):
         observe("window_authorization",lambda:read_window(p,p["window_authorization"],sid),"WINDOW_EVIDENCE_INVALID")
     now=time.time_ns()
     window=p.get("submission_window_expires_ns")
-    if type(window) is not int or window<=now:
+    if not task_scope and (type(window) is not int or window<=now):
         block("submission_window_expires_ns","SUBMISSION_WINDOW_EXPIRED_OR_UNKNOWN",
               "Recover actual applicable management authorization; no automatic extension")
     expiry=p.get("authorization_expires_ns")
@@ -368,7 +383,9 @@ def verify_registration_binding(p,sid):
         verify_fixture_binding(p, read_ref(p["resource_receipt"], sid), sid)
         verify_ledger_path(p, sid, "coordination_db", "enrollment", "domain.json")
         return
-    evidence=resolve_binding(p,read_ref(p["resource_receipt"],sid),sid)
+    receipt=read_ref(p["resource_receipt"],sid)
+    evidence=resolve_binding(p,receipt,sid)
+    task_lifetime(p,receipt)
     require(all(p[k]==evidence[k] for k in ("resource_id",*BINDINGS,"clock_contract"))
             and p["production"]["case_id"]==evidence["production.case_id"],
             "registration differs from actual retained enrollment binding")

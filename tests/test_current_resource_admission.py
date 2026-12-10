@@ -104,6 +104,18 @@ class CurrentScope(TestCase):
         with self.assertRaisesRegex(PermissionError, "original enrollment contract"):
             self.verify()
 
+    def test_task_lifetime_is_consumed_by_actual_admission(self):
+        self.policy.data.update(submission_window_expires_ns=None,authorization_expires_ns=None)
+        self.scope["schema"]="current-resource-admission/task/1"
+        del self.scope["operation_ids"]
+        self.scope["authorization_expires_ns"]=None
+        self.policy.receipt["enrollment_binding"]={
+            "case_id":"P044","clock_contract_sha256":content_digest(self.policy.data["clock_contract"])}
+        self.assertEqual(self.verify()[self.path]["historical_outcome"],"failed")
+        self.scope["authorization_expires_ns"]=1
+        with self.assertRaisesRegex(PermissionError,"task lifetime disposition conflicts"):
+            self.verify()
+
     def test_task_scope_cannot_be_inferred_or_mixed_with_legacy_fields(self):
         self.scope["schema"] = "current-resource-admission/task/1"
         with self.assertRaisesRegex(PermissionError, "current scope differs"):
