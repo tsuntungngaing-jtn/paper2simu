@@ -256,7 +256,34 @@ class NodeDelegationTests(TestCase):
         with self.assertRaisesRegex(PermissionError,"exact signed delegate publication slot"):
             read_local_resource_receipt(self.config,ADMIN,"resource",protect=acl)
         self.config["resource_receipt"]=original_ref
-        self.assertEqual(len(list(publication.iterdir())),3)
+        # The exact published artifacts and signer-owned original copies
+        # must be checked separately, not counted as one flat directory.
+        archive=publication/".original-publications"
+        expected={Path(item["path"]).name:item for item in
+                  (original_ref,grant["reference"],c["reference"])}
+        self.assertEqual({p.name for p in publication.iterdir()},set(expected)|{archive.name})
+        self.assertTrue(archive.is_dir())
+        self.assertEqual({p.name for p in archive.iterdir()},set(expected))
+        for name,ref in expected.items():
+            public=publication/name;backup=archive/name
+            self.assertTrue(public.is_file() and backup.is_file())
+            self.assertEqual(public.read_bytes(),backup.read_bytes())
+            self.assertEqual(sha_file(public),ref["sha256"])
+            self.assertEqual(sha_file(backup),ref["sha256"])
+        # A lost backup is recovered from the authenticated original without
+        # a fresh signing action. A conflicting backup must never be replaced.
+        backup=archive/Path(c["reference"]["path"]).name
+        saved=backup.read_bytes();backup.unlink()
+        with patch("server.ua_node_delegation.issue_delegated_packet",
+                   side_effect=AssertionError("backup restoration cannot sign again")):
+            self.assertEqual(run(c_request),c)
+            self.assertEqual(backup.read_bytes(),saved)
+            backup.write_bytes(b"{}")
+            with self.assertRaises(PermissionError):
+                run(c_request)
+            self.assertEqual(backup.read_bytes(),b"{}")
+            self.assertEqual(Path(c["reference"]["path"]).read_bytes(),saved)
+        backup.write_bytes(saved)
         self.assertEqual(list(key_dir.iterdir()),[key_path])
         # An already published conflicting artifact is never replaced.
         target=Path(c["reference"]["path"]);target.write_bytes(b"{}")

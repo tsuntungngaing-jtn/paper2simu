@@ -167,3 +167,8 @@ Code Clinic v0.3.0 ARE01/05/06/08, r-checkpoint/r-durability/r-handoff; Trellis 
 ### WP02-A/WP02-B/WP03-A — original publication restoration and positive request production
 
 The existing continuous scans could re-sign when a previously published pathname disappeared. Keep the exact original canonical signed bytes in a private subdirectory of the existing signer publication lane; archive atomically before exposing the consumer-facing name, validate both copies and recover a missing public copy without invoking a provider or signer. No extra authority, ledger or privilege. The intake verifies the retained stage's pinned original publication/backup before asking a producer to restore. The controlled actual grant/commissioning test now obtains both scientific and delegate requests from the new producer, not manual request JSON. It deletes the public grant/review names and verifies exact byte/hash restoration under blocked signer/provider callbacks; adds a targeted mutation. Simultaneous loss of all authoritative copies still cannot prove history; complete independent recovery/journal and service restart remain to be implemented. Exact-head CI pending.
+
+
+### WP02-A/WP03-B — publication directory regression correction
+
+Exact-head ec77d44 offline/RSI/verification CI reported the same obsolete flat-directory count assertion (4 != 3) in test_delegate_service_publishes_existing_consumer_artifacts_and_replays. Keep the complete directory invariant: exactly the three expected public artifacts and the original-publications directory; exactly three byte-identical backups with the original SHA-256; missing backup reconstruction under disabled signer; conflicting backup retained and denied. No production check is relaxed. New exact-head CI required.
