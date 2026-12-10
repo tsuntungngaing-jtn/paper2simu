@@ -141,13 +141,13 @@ class SignedLiveVerifier:
 
 
 def open_live_authority(config,resource,administrator_sid,commissioning_ref,*,index_sha256,
-                        protect=protected):
+                        protect=protected,now_ns=time.time_ns):
     """Construct the production verifier from the original dual-signed
     commissioning statement; no callback or key from an operation request.
     """
     from .ua_commissioning_authority import read_commissioning
-    packet,trust,_refs,_retained,read=read_commissioning(
-        config,resource,administrator_sid,commissioning_ref,protect=protect)
+    packet,trust,refs,retained,read=read_commissioning(
+        config,resource,administrator_sid,commissioning_ref,protect=protect,now_ns=now_ns)
     enrollment=packet["statement"].get("live_authority")
     require(enrollment is not None,"original commissioning lacks live verifier enrollment")
     validate_enrollment(enrollment,trust,administrator_sid)
@@ -157,13 +157,15 @@ def open_live_authority(config,resource,administrator_sid,commissioning_ref,*,in
     require(digest(index_sha256),"actual current evidence index digest required")
     original=packet
     def recheck():
-        # Protected commissioning and the same public trust must remain exact.
-        return (read(commissioning_ref)==original and
-                read(config["project_grant_trust"])==trust)
+        # Same existing commissioning evidence as the issuer: no new approval.
+        # A signed ALLOW cannot outlive or replace the original authorization.
+        return (now_ns()<original["statement"]["expires_ns"]
+                and read(commissioning_ref)==original
+                and all(read(refs[k])==v for k,v in retained.items()))
     return SignedLiveVerifier(enrollment=enrollment,trust=trust,administrator_sid=administrator_sid,
         project_sha256=packet["statement"]["project_sha256"],plan_sha256=packet["statement"]["plan_sha256"],
         index_sha256=index_sha256,resource_id=packet["statement"]["resource_id"],
-        source_sha256=packet["statement"]["source_sha256"],recheck=recheck).authority
+        source_sha256=packet["statement"]["source_sha256"],recheck=recheck,now_ns=now_ns).authority
 
 
 class SignedLiveDecisionProducer:

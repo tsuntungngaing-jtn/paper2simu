@@ -43,6 +43,12 @@ ENTRY_MUTANTS = {
 # Protocol and clock publication mutants exercise independent decision
 # separation and recoverable FIRST initialization, not merely return codes.
 LIVE_MUTANTS = {
+    'live_client_ignore_original_receipt_drift': ('ua_live_authority.py',
+        'and all(read(refs[k])==v for k,v in retained.items()))',
+        'and read(refs["project_grant_trust"])==retained["project_grant_trust"])'),
+    'live_client_ignore_commissioning_expiry': ('ua_live_authority.py',
+        'return (now_ns()<original["statement"]["expires_ns"]',
+        'return (True'),
     'host_config_default_allow': ('ua_live_authority.py',
         'return isinstance(actual,dict) and content_digest(payload)==content_digest(actual)',
         'return True'),
