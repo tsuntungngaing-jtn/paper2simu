@@ -73,8 +73,8 @@ def windows_identity():
     return dict(local_process_identity(os.getpid()), elevated=elevated, administrator=administrator)
 
 
-def protected(path, sid):
-    """Reject untrusted write ACEs on the existing private file/directory."""
+def protected(path, sid, *, secret=False):
+    """Reject untrusted write ACEs; secret files also reject untrusted data reads."""
     import win32security
     p = canonical(path)
     sd = win32security.GetNamedSecurityInfo(str(p), win32security.SE_FILE_OBJECT,
@@ -87,13 +87,15 @@ def protected(path, sid):
     # FILE_WRITE_DATA/APPEND/EA/ATTRIBUTES/DELETE_CHILD, DELETE, WRITE_DAC,
     # WRITE_OWNER, GENERIC_WRITE/ALL. Ordinary read/synchronize is not write.
     write_mask = 0x00000156 | 0x000D0000 | 0x50000000
+    if secret:
+        write_mask |= 0x80000001  # GENERIC_READ or FILE_READ_DATA
     for i in range(dacl.GetAceCount()):
         ace = dacl.GetAce(i)
         kind, _flags = ace[0]
         require(kind in (0, 1) and len(ace) == 3, "unsupported protected-state ACL")
         if kind == 0 and ace[1] & write_mask:
             require(win32security.ConvertSidToStringSid(ace[2]) in allowed,
-                    "untrusted write permission on " + str(p))
+                    ("untrusted access to secret file: " if secret else "untrusted write permission on ") + str(p))
     return p
 
 

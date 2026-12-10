@@ -929,7 +929,7 @@ class ProductionComposition(TestCase):
         self.assertTrue(fixed.verify("ua_original_resource_receipt",original_payload))
         self.deny_live_project=True
         self.assertFalse(fixed.verify("ua_project_grant_live",{}))
-        signed_calls=[]; scientific_clock_phases=[]
+        signed_calls=[]; scientific_clock_phases=[]; scientific_initializations=[]
         # Capture real wall time before execute() patches the native worker
         # clock. The live verifier uses real time, not the simulated solver.
         wall_clock=WALL_TIME_NS
@@ -943,14 +943,19 @@ class ProductionComposition(TestCase):
             # commissioning opener. Only the independently enrolled service
             # OS identity, transport and evidence evaluator are controlled.
             with patch("server.ua_live_authority.local_process_identity",return_value=identity):
-                from server.ua_live_authority import bind_protected_clock_observations
+                from server.ua_live_authority import bind_protected_clock_observations,bind_protected_first_clock_contract
                 def scientific(kind,payload):
                     if kind=="native_clock_event":
                         scientific_clock_phases.append(payload["phase"])
+                    if kind=="native_clock_initialize":
+                        scientific_initializations.append(payload)
                     return self.authority.verify(kind,payload)
                 science=ReviewAuthority(self.authority.plan_sha256,self.authority.index_sha256,scientific)
                 evaluator=bind_protected_clock_observations(science,self.config_path,sha_file(self.config_path),
                     self.admin,protect=lambda p,sid:Path(p),now_ns=lambda:self.now)
+                if delegated_first:
+                    evaluator=bind_protected_first_clock_contract(evaluator,self.config_path,
+                        sha_file(self.config_path),self.admin,self.c.path,protect=lambda p,sid:Path(p))
                 producer=open_live_decision_producer(self.config,resource,self.admin,
                     self.commissioning_ref,evaluator=evaluator,private_key=keys[roles[0]],
                     protect=lambda p,sid:Path(p),now_ns=wall_clock)
@@ -1072,6 +1077,8 @@ class ProductionComposition(TestCase):
         self.assertEqual(resumed["native_candidate_archive"]["op-2"]["run"]["status"],"COMPLETED")
         self.assertEqual(resumed["budgets"]["solve_count"],2)
         if delegated_first:
+            self.assertIn("native_clock_initialize",{c["kind"] for c in signed_calls})
+            self.assertEqual(scientific_initializations,[])
             self.assertEqual(resumed["ua_first_clock"],old_state["ua_first_clock"])
             self.assertEqual((self.clock.path.stat().st_dev,self.clock.path.stat().st_ino),original_clock_identity)
             self.assertEqual(node_path.read_bytes(),original_node)

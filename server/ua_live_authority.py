@@ -30,18 +30,35 @@ ENROLLMENT_FIELDS={"pipe","server_identity","principal","allowed_kinds","timeout
 MAX_DECISION_NS=30_000_000_000
 
 
+STABLE_SERVICE_IDENTITY="STABLE_SERVICE_SID"
+
+
+def _stable_enrollment(enrollment):
+    return enrollment.get("identity_mode")==STABLE_SERVICE_IDENTITY
+
+
+def _matches_live_instance(enrollment,actual):
+    if not (isinstance(actual,dict) and set(actual)=={"sid","pid","birth_ns"}
+            and type(actual["pid"]) is int and actual["pid"]>0
+            and type(actual["birth_ns"]) is int and actual["birth_ns"]>0):
+        return False
+    return (actual["sid"]==enrollment["server_identity"]["sid"] if _stable_enrollment(enrollment)
+            else actual==enrollment["server_identity"])
+
+
 def validate_enrollment(enrollment,trust,administrator_sid):
     from .a04_pipe_host import _pipe
     from .a04_signed_build import SID
-    require(isinstance(enrollment,dict) and set(enrollment)==ENROLLMENT_FIELDS,
+    require(isinstance(enrollment,dict) and (set(enrollment)==ENROLLMENT_FIELDS
+            or (set(enrollment)==ENROLLMENT_FIELDS|{"identity_mode"} and _stable_enrollment(enrollment))),
             "exact independently approved live verifier enrollment required")
     _pipe(enrollment["pipe"])
     identity=enrollment["server_identity"]
-    require(isinstance(identity,dict) and set(identity)=={"sid","pid","birth_ns"}
+    stable=_stable_enrollment(enrollment)
+    require(isinstance(identity,dict) and set(identity)==({"sid"} if stable else {"sid","pid","birth_ns"})
             and isinstance(identity["sid"],str) and SID.fullmatch(identity["sid"])
             and identity["sid"]!=administrator_sid
-            and type(identity["pid"]) is int and identity["pid"]>0
-            and type(identity["birth_ns"]) is int and identity["birth_ns"]>0,
+            and (stable or _matches_live_instance(enrollment,identity)),
             "independent live verifier OS identity required")
     principal=enrollment["principal"]
     entry=trust["principals"].get(principal)
@@ -85,8 +102,8 @@ class SignedLiveVerifier:
         self.lock=threading.Lock()
         self.fenced=False
         if exchange is None:
-            from .a04_pipe_host import call_pipe
-            exchange=call_pipe
+            from .a04_pipe_host import call_pipe,call_stable_live_pipe
+            exchange=call_stable_live_pipe if _stable_enrollment(enrollment) else call_pipe
         self.exchange=exchange
         self.authority=ReviewAuthority(plan_sha256,index_sha256,self.verify)
 
@@ -261,11 +278,12 @@ def open_live_decision_producer(config,resource,administrator_sid,commissioning_
     statement=packet["statement"]
     enrollment=statement.get("live_authority")
     require(enrollment is not None,"original commissioning lacks live verifier enrollment")
-    require(local_process_identity(os.getpid())==enrollment["server_identity"],
+    instance=local_process_identity(os.getpid())
+    require(_matches_live_instance(enrollment,instance),
             "actual commissioned independent verifier process required")
     require(isinstance(evaluator,ReviewAuthority),"actual independent evidence evaluator required")
     def recheck():
-        return (local_process_identity(os.getpid())==enrollment["server_identity"]
+        return (local_process_identity(os.getpid())==instance
                 and read(commissioning_ref)==packet
                 and all(read(_refs[k])==v for k,v in _retained.items())
                 and now_ns()<statement["expires_ns"])
@@ -500,7 +518,8 @@ def serve_enrolled_live_authority(config_path,config_sha256,administrator_sid,co
     producer=open_live_decision_producer(config,resource,administrator_sid,commissioning_ref,
                                           evaluator=evaluator,private_key=private_key)
     me=local_process_identity(os.getpid())
-    require(me==producer.enrollment["server_identity"],"actual independent service identity required")
+    require(_matches_live_instance(producer.enrollment,me) and producer._recheck() is True,
+            "actual independent service identity required")
     roots=[canonical_path(root) for root in resource["roots"]]
     audit=protected(audit_dir,me["sid"])
     registry_path=protected(config["a04_registry"],administrator_sid)

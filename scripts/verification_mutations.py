@@ -49,6 +49,12 @@ LIVE_MUTANTS = {
     'live_client_ignore_commissioning_expiry': ('ua_live_authority.py',
         'return (now_ns()<original["statement"]["expires_ns"]',
         'return (True'),
+    'live_stable_rebind_during_exchange': ('ua_live_authority.py',
+        'return (local_process_identity(os.getpid())==instance',
+        'return (_matches_live_instance(enrollment,local_process_identity(os.getpid()))'),
+    'stable_pipe_ignore_instance_change': ('a04_pipe_host.py',
+        'check(observe_pipe_server(handle)==actual,"live pipe server instance changed")',
+        'check(True,"live pipe server instance changed")'),
     'first_clock_accept_wrong_contract': ('ua_live_authority.py',
         'return (content_digest(payload)==content_digest(expected)',
         'return (True'),
@@ -104,6 +110,9 @@ STRICT_ENTRY_MUTANTS = {
         'require(True,'),
 }
 NODE_MUTANTS = {
+    'delegate_publication_ignore_conflict': ('ua_node_delegation.py',
+        'require(validate(actual) is True,"conflicting original delegated artifact")',
+        'require(True,"conflicting original delegated artifact")'),
     'node_delegate_ignore_first_scope': ('ua_node_delegation.py',
         '(case["clock_origin"]=="FIRST" and statement["allow_first"]))',
         '(case["clock_origin"]=="FIRST"))'),

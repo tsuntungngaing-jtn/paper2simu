@@ -341,7 +341,9 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
     node,trust,_,resource=read_node_delegation(config,administrator_sid,roots,
                                                 protect=protect,now_ns=now_ns)
     sid=node["statement"]["delegate_sid"]
-    key_path=protect(startup["key_path"],sid)
+    require(local_process_identity(os.getpid())["sid"]==sid,
+            "actual enrolled delegate service identity required")
+    key_path=protect(startup["key_path"],sid,secret=True)
     protect(key_path.parent,sid)
     root=protect(startup["publication_root"],administrator_sid)
     require(root.is_dir() and all(not p.is_relative_to(r) for p in (key_path,root) for r in roots)

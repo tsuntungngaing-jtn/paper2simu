@@ -359,3 +359,68 @@ class LiveAuthority(TestCase):
             self.assertEqual(calls,["ua_native_independent_review_record"])
             path.write_bytes(b"changed")
             self.assertFalse(verify("native_clock_initialize",contract))
+
+
+    def test_explicit_stable_service_enrollment_restarts_without_new_commissioning(self):
+        from server.ua_live_authority import (open_live_decision_producer,
+            STABLE_SERVICE_IDENTITY,validate_enrollment)
+        key=Ed25519PrivateKey.generate();sid="S-1-5-21-100-200-300-1001"
+        admin="S-1-5-21-100-200-300-1002"
+        trust=dict(host_id=socket.gethostname().casefold(),resource_id="r",principals={
+            "independent":dict(role="independent_reviewer",public_key=base64.b64encode(
+                key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode())})
+        enrollment=dict(pipe=r"\\.\pipe\Paper2Simu-A04-live-review",server_identity=dict(sid=sid),
+            identity_mode=STABLE_SERVICE_IDENTITY,principal="independent",
+            allowed_kinds=["ua_project_grant_live"],timeout_seconds=3)
+        packet=dict(statement=dict(live_authority=enrollment,project_sha256="a"*64,plan_sha256="b"*64,
+            resource_id="r",source_sha256="d"*64,expires_ns=10_000_000_000))
+        now=lambda:1_000_000_000
+        read=lambda ref:packet
+        instance=[dict(sid=sid,pid=99,birth_ns=1)]
+        authority=ReviewAuthority("b"*64,"c"*64,lambda k,p:True)
+        with patch("server.ua_commissioning_authority.read_commissioning",
+                   return_value=(packet,trust,{}, {},read)), \
+             patch("server.ua_live_authority.local_process_identity",side_effect=lambda pid:dict(instance[0])):
+            first=open_live_decision_producer({}, {},admin,"commissioning",evaluator=authority,
+                private_key=key,now_ns=now)
+            self.assertTrue(first._recheck())
+            instance[0]=dict(sid=sid,pid=100,birth_ns=2)
+            self.assertFalse(first._recheck())
+            second=open_live_decision_producer({}, {},admin,"commissioning",evaluator=authority,
+                private_key=key,now_ns=now)
+            self.assertTrue(second._recheck())
+            instance[0]["sid"]="S-1-5-21-100-200-300-1003"
+            self.assertFalse(second._recheck())
+            with self.assertRaises(PermissionError):
+                open_live_decision_producer({}, {},admin,"commissioning",evaluator=authority,
+                    private_key=key,now_ns=now)
+        legacy=dict(enrollment);del legacy["identity_mode"]
+        with self.assertRaises(PermissionError):
+            validate_enrollment(legacy,trust,admin)
+
+    def test_stable_live_pipe_binds_actual_instance_before_and_after_exchange(self):
+        import sys
+        from unittest.mock import Mock
+        from server.a04_pipe_host import call_stable_live_pipe
+        sid="S-1-5-21-100-200-300-1001"
+        instance=dict(sid=sid,pid=7,birth_ns=1)
+        handle=Mock();win=Mock();win.CreateFile.return_value=handle
+        pipe=r"\\.\pipe\Paper2Simu-A04-live-review"
+        with patch.dict(sys.modules,{"win32file":win}), \
+             patch("server.a04_windows_peer.observe_pipe_server",side_effect=[instance,instance]) as peer, \
+             patch("server.a04_pipe_host.send") as send, \
+             patch("server.a04_pipe_host.receive",return_value={"controlled":True}):
+            self.assertEqual(call_stable_live_pipe(pipe,{"sid":sid},{"request":True}),{"controlled":True})
+            self.assertEqual(peer.call_count,2)
+            send.assert_called_once()
+        with patch.dict(sys.modules,{"win32file":win}), \
+             patch("server.a04_windows_peer.observe_pipe_server",side_effect=[instance,dict(instance,pid=8)]), \
+             patch("server.a04_pipe_host.send"),patch("server.a04_pipe_host.receive",return_value={}):
+            with self.assertRaises(PermissionError):
+                call_stable_live_pipe(pipe,{"sid":sid},{})
+        with patch.dict(sys.modules,{"win32file":win}), \
+             patch("server.a04_windows_peer.observe_pipe_server",return_value=dict(instance,sid="other")), \
+             patch("server.a04_pipe_host.send") as send:
+            with self.assertRaises(PermissionError):
+                call_stable_live_pipe(pipe,{"sid":sid},{})
+            send.assert_not_called()

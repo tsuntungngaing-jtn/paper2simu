@@ -73,7 +73,7 @@ class NodeDelegationTests(TestCase):
             allowed_kinds=["ua_project_grant_live"],timeout_seconds=2)
         self.identity=dict(sid=DELEGATE,pid=11,birth_ns=1)
 
-    def protect(self,p,sid):return Path(p)
+    def protect(self,p,sid,*,secret=False):return Path(p)
     def write(self,name,value):
         p=self.root/name;p.write_bytes(canonical(value))
         return dict(path=str(p),sha256=sha_file(p))

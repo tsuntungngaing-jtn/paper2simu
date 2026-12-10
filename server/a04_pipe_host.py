@@ -61,6 +61,29 @@ def call_pipe(name,expected_server,request):
         return receive(handle)
     finally: handle.Close()
 
+def call_stable_live_pipe(name,expected_server,request):
+    """Only the explicitly enrolled stable-SID signed live protocol uses this.
+
+    Authenticate the exact real instance for the complete exchange. The caller
+    separately verifies the challenge-bound enrolled Ed25519 signature.
+    Do not use this as a replacement for other process-pinned pipe clients.
+    """
+    import win32file
+    from .a04_windows_peer import observe_pipe_server
+    check(isinstance(expected_server,dict) and set(expected_server)=={"sid"}
+          and SID.fullmatch(expected_server["sid"]),"explicit stable live service SID required")
+    handle=win32file.CreateFile(_pipe(name),ACCESS,0,None,3,0x00100000|0x00010000,None)
+    try:
+        actual=observe_pipe_server(handle)
+        check(actual["sid"]==expected_server["sid"],"unexpected stable live service SID")
+        send(handle,request)
+        response=receive(handle)
+        check(observe_pipe_server(handle)==actual,"live pipe server instance changed")
+        return response
+    finally:
+        handle.Close()
+
+
 def protected_json(path):
     p=Path(path)
     _canonical_directory(p.parent)
