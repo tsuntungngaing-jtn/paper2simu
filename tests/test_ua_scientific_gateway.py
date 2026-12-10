@@ -16,7 +16,8 @@ from server.host_gateway import HostGateway
 from server.historical_evidence import canonical
 from server.review_authority import ReviewAuthority,content_digest
 from server.ua_live_authority import SignedLiveDecisionProducer,PROTOCOL
-from server.ua_scientific_gateway import scientific_prompt,bind_gateway_scientific_evaluator
+from server.ua_scientific_gateway import (scientific_prompt,bind_gateway_scientific_evaluator,
+    scientific_rubric,parse_scientific_prompt)
 from server.pc10_host_primitives import sha_file
 
 H="a"*64
@@ -27,6 +28,7 @@ SERVICE="S-1-5-21-100-200-300-1003"
 PROVIDER="S-1-5-21-100-200-300-1004"
 
 class ScientificGatewayTests(TestCase):
+    prompt_version=1
     def setUp(self):
         d=TemporaryDirectory();self.addCleanup(d.cleanup);self.root=Path(d.name).resolve()
         self.out=self.root/"out";self.out.mkdir()
@@ -39,7 +41,7 @@ class ScientificGatewayTests(TestCase):
         self.actual=dict(self.obs);self.calls=[];self.base_calls=[];self.mode="ALLOW"
         self.kind="ua_case_trial";self.payload=dict(case="case",candidate="original")
         self.request_sha=content_digest(dict(kind=self.kind,payload=self.payload))
-        self.prompt=scientific_prompt(self.kind,self.payload,self.evidence)
+        self.prompt=scientific_prompt(self.kind,self.payload,self.evidence,version=self.prompt_version)
         b=dict(task_id="t",plan_sha256=H,dispatch_id="science",operation_id="op",
                host_id="h",host_enrollment_sha256=content_digest(self.enrollment),
                role="A05",scope="independent_review")
@@ -63,8 +65,19 @@ class ScientificGatewayTests(TestCase):
         decision=dict(decision=self.mode if self.mode!="FORGED" else "ALLOW",
             scope_sha256=self.request_sha if self.mode!="FORGED" else "f"*64,
             reason="controlled independent judgement",evidence_sha256=[self.evidence[0]["sha256"]])
+        if self.prompt_version==2:
+            states={"DENY":"CONTRADICTED","HOLD":"INSUFFICIENT","CONFLICT":"INSUFFICIENT"}
+            decision["decision"]="ALLOW" if self.mode in {"CONFLICT","MISSING","UNCITED","FOREIGN","DUPLICATE"} else decision["decision"]
+            decision["findings"]=[dict(criterion=row["criterion"],
+                status=states.get(self.mode,"SUPPORTED"),evidence_sha256=[self.evidence[0]["sha256"]],
+                locator="field physical",reason="controlled finding") for row in scientific_rubric(self.kind)]
+            if self.mode=="MISSING":decision["findings"].pop()
+            if self.mode=="UNCITED":decision["findings"][0]["locator"]=""
+            if self.mode=="FOREIGN":decision["findings"][0]["evidence_sha256"]=["f"*64]
+        output=json.dumps(decision)
+        if self.mode=="DUPLICATE":output=output[:-1]+',"decision":"ALLOW"}'
         return dict(thread_id=thread,turn_id=turn,status="completed",
-            outputs=[dict(text=json.dumps(decision))],input_sha256=hashlib.sha256(self.prompt.encode()).hexdigest())
+            outputs=[dict(text=output)],input_sha256=hashlib.sha256(self.prompt.encode()).hexdigest())
     def bind(self):
         return bind_gateway_scientific_evaluator(self.base,self.gateway,service_sid=SERVICE,
             writer_sids={WRITER},administrator_sid=ADMIN,native_roots=[self.out],
@@ -120,4 +133,35 @@ class ScientificGatewayTests(TestCase):
         self.assertEqual(self.calls,[])
     def test_provenance_veto_holds(self):
         self.gateway.authority=ReviewAuthority(H,I,lambda k,p:k!="round12_worker_receipt")
+        self.assertIsNone(self.bind().verify(self.kind,self.payload))
+
+
+class ScientificRubricTests(ScientificGatewayTests):
+    prompt_version=2
+    def test_exact_versioned_rubric(self):
+        doc=parse_scientific_prompt(self.prompt)
+        self.assertEqual(doc["version"],2)
+        self.assertEqual(doc["criteria"],scientific_rubric(self.kind))
+        with self.assertRaises(PermissionError):
+            parse_scientific_prompt(self.prompt.replace("Candidate preserves","Candidate ignores"))
+        old=scientific_prompt(self.kind,self.payload,self.evidence,version=1)
+        self.assertNotIn("version",parse_scientific_prompt(old))
+    def test_insufficient_evidence_is_hold(self):
+        self.mode="HOLD"
+        self.assertIsNone(self.bind().verify(self.kind,self.payload))
+        self.assertEqual(self.calls,["start","turn","read"])
+    def test_conflicting_allow_holds(self):
+        self.mode="CONFLICT"
+        self.assertIsNone(self.bind().verify(self.kind,self.payload))
+    def test_missing_criterion_holds(self):
+        self.mode="MISSING"
+        self.assertIsNone(self.bind().verify(self.kind,self.payload))
+    def test_unlocated_finding_holds(self):
+        self.mode="UNCITED"
+        self.assertIsNone(self.bind().verify(self.kind,self.payload))
+    def test_foreign_evidence_holds(self):
+        self.mode="FOREIGN"
+        self.assertIsNone(self.bind().verify(self.kind,self.payload))
+    def test_duplicate_json_field_holds(self):
+        self.mode="DUPLICATE"
         self.assertIsNone(self.bind().verify(self.kind,self.payload))

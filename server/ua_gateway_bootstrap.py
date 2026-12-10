@@ -25,7 +25,7 @@ from .review_authority import ReviewAuthority,content_digest,require_permission 
 from .ua_case_cycle import project_sha256
 from .ua_node_delegation import _coordinator_roots,_private_ref,read_node_delegation
 from .ua_role_service import FIELDS,SCHEMA,PIN_FIELDS,SCIENTIFIC_CALLER,RoleAppServer
-from .ua_scientific_gateway import PREFIX,ALL_REVIEW_KINDS,scientific_prompt
+from .ua_scientific_gateway import parse_scientific_prompt
 
 PURPOSE="UA_SCIENTIFIC_GATEWAY_ISOLATION"
 FIELDS_PROOF={"purpose","node_delegation","project_sha256","plan_sha256","source_sha256",
@@ -137,11 +137,9 @@ def open_scientific_gateway(config_ref,bootstrap_ref,administrator_sid,roots,*,
                 and b["host_id"]==e["host_id"] and b["host_enrollment_sha256"]==content_digest(e)
                 and b["idempotency_key"]==key==content_digest({k:b[k] for k in
                     ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
-                and isinstance(prompt,str) and prompt.startswith(PREFIX),"original scientific task scope required")
-        doc=json.loads(prompt[len(PREFIX):]);request=doc["request"]
-        require(request["kind"] in ALL_REVIEW_KINDS and doc["request_sha256"]==content_digest(request)
-                and prompt==scientific_prompt(request["kind"],request["payload"],doc["evidence"]),
-                "original scientific prompt differs")
+                and isinstance(prompt,str),"original scientific task scope required")
+        doc=parse_scientific_prompt(prompt)
+        require(doc is not None,"original scientific prompt differs")
         if "project_evidence_index" in s:
             hashes={row["sha256"] for row in project_index.values()}
             require(isinstance(doc["evidence"],list) and doc["evidence"]

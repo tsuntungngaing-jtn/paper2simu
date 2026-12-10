@@ -116,6 +116,13 @@ STRICT_ENTRY_MUTANTS = {
         'require(True,'),
 }
 SCIENCE_MUTANTS = {
+    'scientific_ignore_conflicting_findings': ('ua_scientific_gateway.py',
+        'require(decision["decision"]==expected,"scientific decision contradicts its own findings")',
+        'require(True,"scientific decision contradicts its own findings")'),
+    'scientific_ignore_finding_locator': ('ua_scientific_gateway.py',
+        'require(bool(row["evidence_sha256"]) and bool(row["locator"].strip()),',
+        'require(True,'),
+
     'scientific_ignore_output_scope': ('ua_scientific_gateway.py',
         'and decision["scope_sha256"]==key',
         ''),

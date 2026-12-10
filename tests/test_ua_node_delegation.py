@@ -337,7 +337,7 @@ class NodeDelegationTests(TestCase):
         from server.ua_gateway_bootstrap import (PURPOSE,open_scientific_gateway,run_project_review,
             REVIEW_REQUEST_SCHEMA,read_project_review_artifact)
         from server.ua_scientific_gateway import (scientific_prompt,bind_gateway_scientific_evaluator,
-            PROJECT_REVIEW_KINDS,build_project_review_roster)
+            PROJECT_REVIEW_KINDS,build_project_review_roster,scientific_rubric)
         from server.ua_node_delegation import run_delegate_request,SERVICE_SCHEMA,REQUEST_SCHEMA
         from cryptography.hazmat.primitives.serialization import PrivateFormat,NoEncryption
         from server.isolation_evidence import PROBES
@@ -426,8 +426,12 @@ class NodeDelegationTests(TestCase):
             project_evidence_index=pir)
         proof=self.write("isolation-proof.json",dict(statement=statement,review=self.sign("independent_reviewer",statement)))
         calls=[]
+        def findings(kind):
+            return [dict(criterion=row["criterion"],status="SUPPORTED",
+                         evidence_sha256=[source["sha256"]],locator="controlled field original",
+                         reason="controlled fixture finding") for row in scientific_rubric(kind)]
         decision=dict(decision="ALLOW",scope_sha256=content_digest(dict(kind=kind,payload=payload)),
-            reason="controlled scientific decision",evidence_sha256=[source["sha256"]])
+            reason="controlled scientific decision",evidence_sha256=[source["sha256"]],findings=findings(kind))
         def start(cwd):calls.append("start");return "thread"
         def turn(th,p):calls.append("turn");return "turn"
         def read(th,tr):calls.append("read");return dict(thread_id=th,turn_id=tr,status="completed",
@@ -558,7 +562,8 @@ class NodeDelegationTests(TestCase):
             review=self.sign("independent_reviewer",statement2)))
         decision2=dict(decision="ALLOW",scope_sha256=content_digest(dict(
             kind=PROJECT_REVIEW_KINDS["UA_PROJECT_COMMISSIONING"],payload=second["statement"])),
-            reason="controlled commissioning scientific decision",evidence_sha256=[source["sha256"]])
+            reason="controlled commissioning scientific decision",evidence_sha256=[source["sha256"]],
+            findings=findings(PROJECT_REVIEW_KINDS["UA_PROJECT_COMMISSIONING"]))
         def start2(cwd):calls.append("start2");return "thread2"
         def turn2(th,p):calls.append("turn2");return "turn2"
         def read2(th,tr):
