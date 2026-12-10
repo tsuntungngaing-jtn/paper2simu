@@ -55,13 +55,13 @@ class CaseSnapshot(dict):
 
 
 class WorkflowStore:
-    def __init__(self, root: str | Path):
+    def __init__(self, root: str | Path, *, case_ids=None):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self._cases: dict[str, dict[str, Any]] = {}
         self._snapshots: dict[str, bytes] = {}
         self._cache_lock = RLock()
-        self._load_all()
+        self._load_all(case_ids)
 
     def _path(self, case_id: str) -> Path:
         if (not isinstance(case_id, str) or not case_id or case_id in ('.', '..')
@@ -69,8 +69,11 @@ class WorkflowStore:
             raise INVALID('Invalid case identity')
         return self.root / f'{case_id}.json'
 
-    def _load_all(self):
-        for path in self.root.glob('*.json'):
+    def _load_all(self, case_ids=None):
+        paths = self.root.glob('*.json') if case_ids is None else (self._path(cid) for cid in case_ids)
+        for path in paths:
+            if case_ids is not None and not path.exists():
+                continue
             raw = path.read_bytes()
             data = json.loads(raw)
             case_id = data['case_id']

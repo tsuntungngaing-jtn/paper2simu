@@ -423,7 +423,8 @@ class ProductionComposition(TestCase):
                         coordination_db=str(self.c.path),output_root=str(self.out),
                         roles={} if without_launchers else entries))
                     argv=["paper2simu-ua-host","--manifest",str(manifest),
-                          "--manifest-sha256",sha_file(manifest),"--administrator-sid",self.admin]
+                          "--manifest-sha256",sha_file(manifest),"--administrator-sid",self.admin,
+                          "--case","case"]
                     stack.enter_context(patch.object(entry,"_windows_host",return_value=True))
                     stack.enter_context(patch.object(entry,"protected",lambda p,sid:Path(p)))
                     stack.enter_context(patch.object(entry,"local_process_identity",return_value=self.identity))

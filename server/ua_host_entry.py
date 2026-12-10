@@ -173,7 +173,7 @@ def discover_installed_host(manifest_path,manifest_sha256,administrator_sid,*,ca
         return dict(result,status="UNKNOWN",reason=str(exc))
 
 
-def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_execution_host=None):
+def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_execution_host=None,*,case_id=None):
     """Execute through the existing enrolled production composition.
 
     The immutable launch manifest is pinned by the actual site's fixed OS
@@ -208,7 +208,7 @@ def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_
                 "original installed-host input changed")
         return run_enrolled_ua_project(config_path,runtime=runtime,authority=authority,
             administrator_sid=administrator_sid,role_launches=launches,
-            commissioning_ref=m["commissioning"])
+            commissioning_ref=m["commissioning"],**({"case_id":case_id} if case_id is not None else {}))
     finally:
         runtime.executor.shutdown(wait=False,cancel_futures=True)
 
@@ -219,6 +219,7 @@ def main():
     parser.add_argument("--manifest-sha256",required=True)
     parser.add_argument("--administrator-sid",required=True)
     parser.add_argument("--expected-execution-host",help="optional legacy local host assertion")
+    parser.add_argument("--case",help="execute only this originally approved case on the local host")
     parser.add_argument("--discover-case")
     parser.add_argument("--discover-operation")
     args=parser.parse_args()
@@ -230,7 +231,7 @@ def main():
                 case_id=args.discover_case,operation_id=args.discover_operation)
         else:
             result=run_installed_host(args.manifest,args.manifest_sha256,args.administrator_sid,
-                                      args.expected_execution_host)
+                                      args.expected_execution_host,case_id=args.case)
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))
     except (ValueError,PermissionError,OSError,RuntimeError,KeyError,TypeError) as exc:
         parser.exit(1,json.dumps(dict(status="BLOCKED",error_type=type(exc).__name__,

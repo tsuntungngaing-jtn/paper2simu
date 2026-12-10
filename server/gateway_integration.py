@@ -91,7 +91,7 @@ def gateway_authority(independent,gateway):
 
 
 def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,role_launches,
-                            commissioning_ref=None,current_index_sha256=None):
+                            commissioning_ref=None,current_index_sha256=None,case_id=None):
     """Trusted integration entry: open the actual isolated role gateways and run
     the existing UA production composition.
 
@@ -106,7 +106,7 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     from .ua_production_host import (run_ua_project, validate_host_configuration, signed_project_authority,
         _peer, _pending_trials, read_local_resource_receipt, verify_local_resource_receipt,
         verify_local_worker_deployment, verify_local_recovery_trust)
-    from .ua_case_cycle import _validate, project_authorized, project_sha256, APPEND_SCHEMA
+    from .ua_case_cycle import _validate, project_authorized, project_sha256, APPEND_SCHEMA, selected_cases
     from .review_authority import require_permission as require
     from .autonomous_a04_review import KINDS
     from . import shared_guard
@@ -145,22 +145,22 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
     # The native composition rechecks these same helpers after gateway startup.
     _,registry=verify_local_worker_deployment(config,administrator_sid,c.roots())
     verify_local_recovery_trust(config,runtime,project_authority,administrator_sid,c)
-    cases=config["project"].get("cases")
+    cases=selected_cases(config["project"],case_id)
     require(isinstance(cases,list) and cases and isinstance(cases[0],dict)
             and isinstance(cases[0].get("trials"),list) and cases[0]["trials"]
             and isinstance(cases[0]["trials"][0],dict)
             and isinstance(cases[0]["trials"][0].get("scope"),dict),
             "original project trial inventory required")
     peer=_peer(cases[0]["trials"][0]["scope"],registry,administrator_sid)
-    _validate(config["project"],project_authority,c,time.time_ns(),protected,peer["os_identity"])
-    pending=_pending_trials(config["project"],c)
+    _validate(config["project"],project_authority,c,time.time_ns(),protected,peer["os_identity"],case_id=case_id)
+    pending=_pending_trials(config["project"],c,case_id=case_id)
     if not pending:
         # Existing claims are consumed or held by the native composition.
         # Never reopen a provider or dispatch a review merely to read them.
         require(protected(path,administrator_sid).read_bytes()==raw,
                 "approved host configuration changed during original claim lookup")
         return run_ua_project(path,runtime=runtime,authority=authority,
-                              administrator_sid=administrator_sid,gateways={})
+                              administrator_sid=administrator_sid,gateways={},case_id=case_id)
     pending_peer=_peer(pending[0][1]["scope"],registry,administrator_sid)
     require(pending_peer["os_identity"]==peer["os_identity"],
             "original controller owner differs from active writer")
@@ -215,4 +215,4 @@ def run_enrolled_ua_project(config_path,*,runtime,authority,administrator_sid,ro
         require(protected(path,administrator_sid).read_bytes()==raw,
                 "approved host configuration changed during gateway launch")
         return run_ua_project(path,runtime=runtime,authority=authority,
-                              administrator_sid=administrator_sid,gateways=gateways)
+                              administrator_sid=administrator_sid,gateways=gateways,case_id=case_id)

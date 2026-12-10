@@ -275,7 +275,7 @@ def verify_local_recovery_trust(config,runtime,authority,administrator_sid,coord
     return trust
 
 
-def _pending_trials(project,coordinator):
+def _pending_trials(project,coordinator,*,case_id=None):
     """Only claim-free original operations may need fresh launch admission.
 
     An existing claim is never retried, even if its old lease or reviewer
@@ -283,7 +283,8 @@ def _pending_trials(project,coordinator):
     exact original binding and recovered or completed result.
     """
     pending=[]
-    for case in project["cases"]:
+    from .ua_case_cycle import selected_cases
+    for case in selected_cases(project,case_id):
         for trial in case["trials"]:
             scope=trial["scope"]
             row=coordinator.get(operation_id=scope["operation_id"])
@@ -623,7 +624,7 @@ class _OwnedWorkerAdapter:
             self.worker.close()
 
 
-def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways,commissioning_ref=None):
+def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways,commissioning_ref=None,case_id=None):
     """Production host API: existing live resource/approval/gateway objects.
 
     Intended for an already commissioned trusted A04 service, not a model tool
@@ -696,10 +697,12 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways,co
         return observation
     # Current launch admission applies to claim-free operations only.
     # A prior operation's reviewer/peer expiry must not block readback.
-    pending=_pending_trials(project,c)
-    initial_peer=_peer((pending or trials)[0][1]["scope"],registry,administrator_sid)
+    from .ua_case_cycle import selected_cases
+    chosen=[(case,trial) for case in selected_cases(project,case_id) for trial in case['trials']]
+    pending=_pending_trials(project,c,case_id=case_id)
+    initial_peer=_peer((pending or chosen)[0][1]["scope"],registry,administrator_sid)
     state_sid=initial_peer["os_identity"]
-    _validate(project,authority,c,_now_ns(),protected,state_sid)
+    _validate(project,authority,c,_now_ns(),protected,state_sid,case_id=case_id)
     pending_ids={t["scope"]["operation_id"] for _,t in pending}
     if pending:
         # Reuse the dispatch's existing role admission before binding a new
@@ -798,4 +801,4 @@ def run_ua_project(config_path,*,runtime,authority,administrator_sid,gateways,co
         adapter.bridge=bridge
         return bridge,adapter
     return execute_case_cycle(project,runtime=runtime,authority=base,administrator_sid=administrator_sid,
-                              state_sid=state_sid,bridge_factory=factory,now_ns=_now_ns,protect=protected)
+                              state_sid=state_sid,bridge_factory=factory,now_ns=_now_ns,protect=protected,case_id=case_id)

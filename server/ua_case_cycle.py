@@ -108,7 +108,17 @@ def _verify_inventory(authority,project,case,state):
     return current
 
 
-def _validate(project, authority, coordinator, now, protect, sid, *, history_only=False):
+def selected_cases(project, case_id=None):
+    """Selection narrows execution only; never changes the signed project."""
+    cases=project["cases"]
+    if case_id is None:
+        return cases
+    matches=[case for case in cases if case["case_id"]==case_id]
+    require(len(matches)==1,"exact approved case selection required")
+    return matches
+
+
+def _validate(project, authority, coordinator, now, protect, sid, *, history_only=False, case_id=None):
     require(isinstance(project,dict) and set(project)=={
         "schema","project_id","plan_sha256","resource_id","controller_root","expires_ns","cases"}
         and project["schema"] in {SCHEMA,APPEND_SCHEMA} and isinstance(authority,ReviewAuthority)
@@ -130,6 +140,7 @@ def _validate(project, authority, coordinator, now, protect, sid, *, history_onl
     require(root.is_dir() and not any(root.is_relative_to(p) for p in roots),
             "original private controller root required")
     require(isinstance(project["cases"],list) and project["cases"],"approved cases required")
+    selected={case['case_id'] for case in selected_cases(project,case_id)}
     seen_cases,seen_ops,seen_runs,seen_summaries,seen_clocks=set(),set(),set(),set(),set()
     for case in project["cases"]:
         require(isinstance(case,dict) and set(case)==(CASE_FIELDS|{"candidate_scope","sealed"} if _appendable(project) else CASE_FIELDS)
@@ -151,8 +162,11 @@ def _validate(project, authority, coordinator, now, protect, sid, *, history_onl
                 "exact approved AI_ONLY case and scientific contract required")
         seen_cases.add(case["case_id"].casefold())
         validate_acceptance(case["spec"]["acceptance_spec"])
-        path=protect(case["clock_path"],sid)
-        require(path.is_file() and path not in seen_clocks
+        # All signed path identities and global collisions remain checked.
+        # Only the selected case requires its clock to be available/readable.
+        active=case["case_id"] in selected
+        path=protect(case["clock_path"],sid) if active else canonical(case["clock_path"],False)
+        require((not active or path.is_file()) and path not in seen_clocks
                 and not any(path.is_relative_to(p) for p in roots),
                 "distinct existing private native clock required")
         seen_clocks.add(path)
@@ -193,7 +207,7 @@ def _validate(project, authority, coordinator, now, protect, sid, *, history_onl
             summary=canonical(trial["summary_path"],False)
             require(summary not in seen_summaries and summary.parent!=root,
                     "unique original summary outside controller snapshot namespace required")
-            parent=protect(summary.parent,sid)
+            parent=protect(summary.parent,sid) if active else canonical(summary.parent,False)
             require(not any(parent.is_relative_to(p) for p in roots),
                     "summary must be outside native writable roots")
             seen_ops.add(s["operation_id"]); seen_runs.add(trial["native_run_id"]); seen_summaries.add(summary)
@@ -384,9 +398,9 @@ def _live_project_authority(base, authority, project, case, trial, now_ns):
     return ReviewAuthority(base.plan_sha256,base.index_sha256,verify)
 
 
-def _original_clocks(project,c,authority,now_ns,*,read_only=False):
+def _original_clocks(project,c,authority,now_ns,*,read_only=False,case_id=None):
     clocks={}
-    for case in project["cases"]:
+    for case in selected_cases(project,case_id):
         cid=case["case_id"]
         clock=PersistentNativeClock(case["clock_path"],authority,now_ns=now_ns,read_only=read_only)
         contract,_=clock.attempt(case["trials"][0]["scope"]["operation_id"])
@@ -482,7 +496,7 @@ def inspect_original_case_cycle(project,*,runtime,authority,administrator_sid,
 
 
 def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_factory,
-                       now_ns=time.time_ns,protect=protected,state_sid=None):
+                       now_ns=time.time_ns,protect=protected,state_sid=None,case_id=None):
     """Run finite approved AI_ONLY cases, reuse originals on restart, never retry
     an unresolved operation. Trusted host creates actual enrolled adapters.
     Return conditional numeric comparison and explicit independently accepted
@@ -491,23 +505,27 @@ def execute_case_cycle(project,*,runtime,authority,administrator_sid,bridge_fact
     require(callable(bridge_factory) and callable(now_ns),"trusted strict adapter factory required")
     c=shared_guard.coordinator(runtime,required=True)
     state_sid=administrator_sid if state_sid is None else state_sid
-    root=_validate(project,authority,c,now_ns(),protect,state_sid)
-    for snapshot in root.glob("*.json"):
-        protect(snapshot,state_sid)
-    clocks=_original_clocks(project,c,authority,now_ns)
-    ctrl=ClosedLoopController(root)
+    root=_validate(project,authority,c,now_ns(),protect,state_sid,case_id=case_id)
+    cases=selected_cases(project,case_id)
+    ids=None if case_id is None else [case_id]
+    snapshots=root.glob("*.json") if ids is None else (root/(cid+".json") for cid in ids)
+    for snapshot in snapshots:
+        if ids is None or snapshot.exists():
+            protect(snapshot,state_sid)
+    clocks=_original_clocks(project,c,authority,now_ns,case_id=case_id)
+    ctrl=ClosedLoopController(root,case_ids=ids)
     completed=[]
     failed_cases=[]
     # Validate already retained prefixes before *any* new work. Persist only
     # on the selected case below, using existing snapshot compare-and-swap.
     if _appendable(project):
-        for case in project["cases"]:
+        for case in cases:
             try:
                 state=ctrl.resume(case["case_id"],case["spec"])
             except KeyError:
                 state={}
             _verify_inventory(authority,project,case,state)
-    for case in project["cases"]:
+    for case in cases:
         cid=case["case_id"]; spec=case["spec"]
         clock,contract=clocks[cid]
         try:

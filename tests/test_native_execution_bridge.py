@@ -366,7 +366,10 @@ class NativeBridgeTests(unittest.TestCase):
     def test_ua_appendable_grant_keeps_original_trial_identity(self):
         self._exercise_case_cycle(append=True)
 
-    def _exercise_case_cycle(self,*,append):
+    def test_selected_case_isolates_unrelated_missing_clock_and_bad_snapshot(self):
+        self._exercise_case_cycle(append=False, isolate=True)
+
+    def _exercise_case_cycle(self,*,append,isolate=False):
         """Real SQLite claims, case snapshots, file readback; synthetic provider."""
         import base64
         import json
@@ -508,14 +511,44 @@ class NativeBridgeTests(unittest.TestCase):
                 evidence_sha256=sha_file(summary) if phase=="terminal" else H)
             return bridge,SimpleNamespace(route=scope["route"],prepare_held=prepare,
                 solve_once=solve,save_and_close=save)
-        def execute(auth=authority):
+        def execute(auth=authority,case_id=None):
             return execute_case_cycle(project,runtime=self.runtime,authority=auth,
                 administrator_sid="controlled-admin",bridge_factory=factory,
-                now_ns=lambda:self.now,protect=lambda p,sid:Path(p))
+                now_ns=lambda:self.now,protect=lambda p,sid:Path(p),case_id=case_id)
         deny=ReviewAuthority(H,H,lambda kind,payload:kind!=("ua_project_grant" if append else "ua_project_cycle"))
         with self.assertRaisesRegex(ValueError,"verification rejected"):
             execute(deny)
         self.assertEqual(self.c.inspect(),[])
+        if isolate:
+            missing=Path(cases[0]["clock_path"])
+            missing.unlink()
+            broken=controller_root/"paper-a.json"
+            broken.write_bytes(b"unreadable original snapshot")
+            with self.assertRaisesRegex(PermissionError,"distinct existing private native clock"):
+                execute()
+            with self.assertRaisesRegex(PermissionError,"exact approved case selection"):
+                execute(case_id="unapproved")
+            # The original signed project still includes every case, so even
+            # an unselected clock alias must prevent the selected dispatch.
+            original=cases[0]["clock_path"]
+            cases[0]["clock_path"]=cases[2]["clock_path"]
+            with self.assertRaisesRegex(PermissionError,"distinct existing private native clock"):
+                execute(case_id="paper-b")
+            cases[0]["clock_path"]=original
+            result=execute(case_id="paper-b")
+            self.assertEqual(result["completed"],["paper-b"])
+            self.assertEqual(actual_calls,["paper-b-0"])
+            self.assertEqual(handoffs,["paper-b"])
+            self.assertEqual(len(self.c.inspect()),1)
+            self.assertTrue(self.c.get(operation_id="paper-b-0")["released"])
+            self.assertEqual(PersistentNativeClock(cases[2]["clock_path"],authority,
+                now_ns=lambda:self.now).status()["remaining_settled_ns"],14360*NS)
+            self.assertEqual(execute(case_id="paper-b"),result)
+            self.assertEqual(actual_calls,["paper-b-0"])
+            self.assertFalse(missing.exists())
+            self.assertEqual(broken.read_bytes(),b"unreadable original snapshot")
+            self.assertFalse((controller_root/"paper-exhausted.json").exists())
+            return
         if append:
             self.assertEqual(execute()["status"],"AWAITING_APPROVED_CANDIDATES")
             prior=ClosedLoopController(controller_root).state("paper-a")

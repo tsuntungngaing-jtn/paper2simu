@@ -17,9 +17,9 @@ from .review_authority import ReviewAuthority, content_digest, require_verified
 
 class ClosedLoopController:
     def __init__(self, root, budgets: dict | None = None, *, decision_gate: DecisionGate | None = None,
-                 user_decision_authority=None):
+                 user_decision_authority=None, case_ids=None):
         self._user_decision_authority = user_decision_authority
-        self.store = WorkflowStore(root)
+        self.store = WorkflowStore(root, case_ids=case_ids)
         self._gate = DecisionGate() if decision_gate is None else decision_gate
         self._default_budgets = dict(budgets or {})
 
