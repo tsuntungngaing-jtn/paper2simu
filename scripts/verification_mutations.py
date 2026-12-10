@@ -124,6 +124,9 @@ SCIENCE_MUTANTS = {
         ','),
 }
 NODE_MUTANTS = {
+    'scientific_bootstrap_ignore_signature': ('ua_gateway_bootstrap.py',
+        '_signer(packet["review"],"independent_reviewer",trust,s)',
+        'pass'),
     'project_review_ignore_scientific_deny': ('ua_scientific_gateway.py',
         'require(evaluator.verify(kind,statement) is True,"actual independent scientific project review not ALLOW")',
         'require(True,"actual independent scientific project review not ALLOW")'),

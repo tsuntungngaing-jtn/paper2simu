@@ -27,6 +27,7 @@ from .review_authority import content_digest,require_permission as require
 SCHEMA="ua-role-host/1"
 FIELDS={"schema","administrator_sid","role","role_sid","writer_sid","endpoint_id","pipe",
         "source_sha256","gateway_config","enrollment","roster","registry"}
+SCIENTIFIC_CALLER="INDEPENDENT_REVIEW_SERVICE"
 PIN_FIELDS={"pipe","server_identity","provider_identity","role_config_sha256"}
 ROLE_CONFIG_FIELDS={"executable","profile","workspace","gateway_db","schema_file",
                     "executable_sha256","schema_file_sha256","mode","permission_mode",
@@ -217,10 +218,13 @@ def serve(config_path,config_sha256,administrator_sid):
     require(digest(config_sha256) and sha_file(path)==config_sha256,
             "original pinned role configuration required")
     cfg=json.loads(path.read_bytes())
-    require(isinstance(cfg,dict) and set(cfg)==FIELDS and cfg["schema"]==SCHEMA
+    require(isinstance(cfg,dict) and (set(cfg)==FIELDS or
+                (set(cfg)==FIELDS|{"caller_role"} and cfg["caller_role"]==SCIENTIFIC_CALLER))
+            and cfg["schema"]==SCHEMA
             and cfg["administrator_sid"]==administrator_sid and cfg["role"] in {"A05","A07"}
             and len({cfg["role_sid"],cfg["writer_sid"],administrator_sid})==3
             and cfg["source_sha256"]==source_digest(),"original independent role deployment required")
+    caller_role=cfg.get("caller_role","A04")
     me=local_process_identity(os.getpid())
     require(me["sid"]==cfg["role_sid"],"actual enrolled independent role SID required")
     g=cfg["gateway_config"];e=cfg["enrollment"]
@@ -269,11 +273,12 @@ def serve(config_path,config_sha256,administrator_sid):
                         and time.time()<e["expires_at"],"original role enrollment changed or expired")
                 registry=read_ref(cfg["registry"],administrator_sid,protect=protected)
                 require(isinstance(registry,list) and all(isinstance(row,dict)
-                        and row.get("role")=="A04" and row.get("sid")==cfg["writer_sid"] for row in registry),
-                        "original actual writer registry required")
+                        and row.get("role")==caller_role and row.get("sid")==cfg["writer_sid"] for row in registry),
+                        "original actual role caller registry required")
                 with observe_connected_peer(pipe,registry,cfg["endpoint_id"]) as observe:
                     peer=observe()
-                    require(peer["role"]=="A04" and peer["sid"]==cfg["writer_sid"],"actual A04 caller required")
+                    require(peer["role"]==caller_role and peer["sid"]==cfg["writer_sid"],
+                            "actual enrolled role caller required")
                     result=relay.dispatch(request)
                     require(observe()==peer,"original caller changed during role dispatch")
                 response=dict(ok=True,result=result)

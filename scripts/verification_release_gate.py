@@ -43,7 +43,7 @@ def run(output,require_hypothesis=False,tlc_jar=None,require_tlc=False):
         required.update({'server/local_execution_entry.py','tests/test_pc10_delegated_run.py'})
         from server.local_execution_entry import STRICT_COMPONENTS
         required.update('server/'+name+'.py' for name in STRICT_COMPONENTS)
-        required.update({'server/gateway_integration.py','server/native_execution_bridge.py','server/ua_node_delegation.py','tests/test_ua_node_delegation.py','server/ua_scientific_gateway.py','tests/test_ua_scientific_gateway.py','tests/test_ua_host_entry.py','tests/test_ua_production_host.py'})
+        required.update({'server/gateway_integration.py','server/native_execution_bridge.py','server/ua_node_delegation.py','tests/test_ua_node_delegation.py','server/ua_scientific_gateway.py','tests/test_ua_scientific_gateway.py','server/ua_gateway_bootstrap.py','tests/test_ua_host_entry.py','tests/test_ua_production_host.py'})
         required.update(p.relative_to(ROOT).as_posix() for p in (ROOT/'agent-knowledge/packs').rglob('*') if p.is_file())
         if required-names: raise ValueError('Missing release artifacts: '+str(required-names))
         for r in m['files']:

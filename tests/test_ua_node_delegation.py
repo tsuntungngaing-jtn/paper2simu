@@ -329,3 +329,116 @@ class NodeDelegationTests(TestCase):
                 dict(reference=self.config["resource_receipt"],receipt=self.resource)))
         self.assertEqual(calls.count(("UA_PROJECT_GRANT","turn")),2) # denied and separate approved test roster
         self.assertEqual(calls.count(("UA_PROJECT_COMMISSIONING","turn")),1)
+
+
+    def test_scientific_gateway_bootstrap_without_commissioning_or_live_authority(self):
+        from test_round13_protocol import fixture_schema
+        from server.ua_role_service import SCHEMA as ROLE_SCHEMA,SCIENTIFIC_CALLER,RoleLifecycle
+        from server.ua_gateway_bootstrap import PURPOSE,open_scientific_gateway
+        from server.ua_scientific_gateway import scientific_prompt,bind_gateway_scientific_evaluator
+        from server.isolation_evidence import PROBES
+        from server.ua_case_cycle import project_sha256
+        from server.pc10_host_primitives import source_digest
+        from server.review_authority import content_digest
+        from types import SimpleNamespace
+        import hashlib,os
+        self.config["source_sha256"]=source_digest()
+        cr=self.write("bootstrap-project.json",self.config)
+        provider_sid="S-1-5-21-100-200-300-1011"
+        me=dict(sid=REVIEWER,pid=os.getpid(),birth_ns=1)
+        server=dict(sid=provider_sid,pid=me["pid"]+1000,birth_ns=2)
+        provider=dict(sid=provider_sid,pid=me["pid"]+1001,birth_ns=3)
+        workspace=self.root/"science-work";workspace.mkdir()
+        profile=self.root/"science-profile";profile.mkdir()
+        private=self.root/"science-private";private.mkdir()
+        evidence_root=self.root/"isolation";evidence_root.mkdir()
+        keydir=self.root/"science-key";keydir.mkdir()
+        key=keydir/"receipt.key";key.write_bytes(b"k"*32)
+        source=self.write("science-work/evidence.json",{"controlled":True})
+        exe=self.root/"provider.exe";exe.write_bytes(b"controlled executable")
+        schema=self.write("protocol.json",fixture_schema(False))
+        enrollment=dict(host_id="science-host",provider_id="codex-app-server",provider_instance="science-instance",
+            roles=["A05"],native_writes=False,provider_acl="READ_ONLY_ENFORCED",expires_at=time.time()+300)
+        kind="ua_case_trial";payload=dict(original="case")
+        prompt=scientific_prompt(kind,payload,[source])
+        b=dict(task_id="task",plan_sha256=H,dispatch_id="science",operation_id="op",host_id=enrollment["host_id"],
+            host_enrollment_sha256=content_digest(enrollment),role="A05",scope="independent_review")
+        b["idempotency_key"]=content_digest({k:b[k] for k in ("task_id","plan_sha256","dispatch_id","operation_id","host_id")})
+        roster={b["idempotency_key"]:dict(binding=b,prompt=prompt)}
+        g=dict(executable=str(exe),profile=str(profile),workspace=str(workspace),gateway_db=str(private/"db.sqlite"),
+            schema_file=schema["path"],executable_sha256=sha_file(exe),schema_file_sha256=schema["sha256"],
+            mode="ISOLATED_READ_ONLY",permission_mode="EXTERNAL_RESTRICTED_READS",production_access=False,
+            enrollment_sha256=content_digest(enrollment))
+        pipe=r"\\.\pipe\Paper2Simu-A04-science-bootstrap"
+        registry=self.write("science-registry.json",[dict(me,role=SCIENTIFIC_CALLER,worker_id="review",
+            session_id="session",endpoint_id="endpoint",expires_ns=self.project["expires_ns"])])
+        rc=self.write("science-role.json",dict(schema=ROLE_SCHEMA,administrator_sid=ADMIN,role="A05",
+            role_sid=provider_sid,writer_sid=REVIEWER,caller_role=SCIENTIFIC_CALLER,endpoint_id="endpoint",
+            pipe=pipe,source_sha256=self.config["source_sha256"],gateway_config=g,enrollment=enrollment,
+            roster=roster,registry=registry))
+        pin=dict(pipe=pipe,server_identity=server,provider_identity=provider,role_config_sha256=rc["sha256"])
+        full_g=dict(g,role_transport=pin)
+        initialize=dict(version="controlled")
+        observation=dict(pid=provider["pid"],process_birth_id=str(provider["birth_ns"]),os_identity=provider_sid,
+            provider_instance=enrollment["provider_instance"],configuration_sha256=content_digest(full_g),
+            service_identity=server,provider_identity=provider,initialize=initialize)
+        binding=dict(configuration_sha256=content_digest(full_g),enrollment_sha256=content_digest(enrollment),process=observation)
+        index={}
+        def receipt(name,value):
+            ref=self.write("isolation/"+name+".json",dict(receipt_id=name,**value))
+            index[name]=dict(path=name+".json",sha256=ref["sha256"])
+        for probe,result in PROBES.items():
+            receipt(probe,dict(binding=binding,probe=probe,actual=result,evidence_class="actual_host",
+                producer_worker="controlled-observer",observation=dict(controlled=True),observed_at=time.time()))
+        receipt("approval",dict(binding=binding,decision="APPROVE_ACTUAL_ISOLATION",probes={p:p for p in PROBES},
+            reviewer_worker="controlled-independent",reviewer_role="A07"))
+        ir=self.write("isolation-index.json",index)
+        statement=dict(purpose=PURPOSE,node_delegation=self.config["node_delegation"],
+            project_sha256=project_sha256(self.project),plan_sha256=H,source_sha256=self.config["source_sha256"],
+            role_config=rc,transport=pin,evidence_index=ir,evidence_root=str(evidence_root),
+            isolation_approval_id="approval",receipt_key=dict(path=str(key),sha256=sha_file(key)),
+            service_sid=REVIEWER,expires_ns=self.project["expires_ns"])
+        proof=self.write("isolation-proof.json",dict(statement=statement,review=self.sign("independent_reviewer",statement)))
+        calls=[]
+        decision=dict(decision="ALLOW",scope_sha256=content_digest(dict(kind=kind,payload=payload)),
+            reason="controlled scientific decision",evidence_sha256=[source["sha256"]])
+        def start(cwd):calls.append("start");return "thread"
+        def turn(th,p):calls.append("turn");return "turn"
+        def read(th,tr):calls.append("read");return dict(thread_id=th,turn_id=tr,status="completed",
+            outputs=[dict(text=json.dumps(decision))],input_sha256=hashlib.sha256(prompt.encode()).hexdigest())
+        client=SimpleNamespace(start_thread=start,start_turn=turn,read_turn=read,start_observation=lambda t,v:None)
+        info=dict(role="A05",role_config_sha256=rc["sha256"],gateway_configuration_sha256=content_digest(g),
+            enrollment_sha256=content_digest(enrollment),roster_sha256=content_digest(roster),
+            service_identity=server,provider_identity=provider,initialize=initialize)
+        relay=RoleLifecycle(client,str(workspace),{b["idempotency_key"]:prompt},info)
+        def exchange(name,expected,request):
+            self.assertEqual(expected,server)
+            return dict(ok=True,result=relay.dispatch(request))
+        processes={x["pid"]:x for x in (me,server,provider)}
+        def opened(ref=proof):
+            return open_scientific_gateway(cr,ref,ADMIN,[self.output],protect=self.protect,
+                now_ns=lambda:self.now,observe=lambda pid:processes[pid],exchange=exchange)
+        gateway=opened()
+        self.assertFalse(gateway.authority.verify("ua_project_grant_live",{}))
+        self.assertFalse(gateway.authority.verify("native_a04_write_grant",{}))
+        self.assertFalse(gateway.authority.verify("round12_gateway_dispatch",dict(binding=b,prompt="changed")))
+        base=ReviewAuthority(H,content_digest(index),lambda k,p:False)
+        evaluator=bind_gateway_scientific_evaluator(base,gateway,service_sid=REVIEWER,
+            writer_sids={WRITER,DELEGATE},administrator_sid=ADMIN,native_roots=[self.output],
+            observe_process=lambda c:c.observation(),protect=self.protect)
+        self.assertIs(evaluator.verify(kind,payload),True)
+        self.assertIs(evaluator.verify(kind,payload),True)
+        self.assertEqual(calls.count("start"),1)
+        self.assertEqual(calls.count("turn"),1)
+        bad=self.write("forged-isolation-proof.json",dict(statement=statement,
+            review=dict(self.sign("independent_reviewer",statement),
+                        signature=self.sign("resource_admin",statement)["signature"])))
+        with self.assertRaises(PermissionError):opened(bad)
+        processes[provider["pid"]]=dict(provider,birth_ns=4)
+        self.assertIsNone(evaluator.verify(kind,payload))
+        processes[provider["pid"]]=provider
+        (evidence_root/"os_write.json").write_bytes(b"changed")
+        self.assertFalse(gateway.authority.verify("round13_actual_isolation_probe",dict(receipt_id="os_write")))
+        self.assertIsNone(evaluator.verify(kind,payload))
+        self.assertEqual(calls.count("turn"),1)
+        gateway.client.close()
