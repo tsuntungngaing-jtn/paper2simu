@@ -184,3 +184,21 @@ class LocalEntryDiscovery(unittest.TestCase):
             entry.main()
         self.assertEqual(json.loads(out.getvalue())["status"], "FOUND_UNVERIFIED")
         client.Dispatch.return_value.GetFolder.return_value.GetTask.return_value.Run.assert_not_called()
+
+
+    def test_strict_package_component_loss_is_visible(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from server import local_execution_entry as local
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            for name in local.STRICT_COMPONENTS:
+                (root / (name + ".py")).touch()
+            with patch.object(local, "__file__", str(root / "local_execution_entry.py")):
+                complete = local.package_entry_inventory()
+                self.assertEqual(complete["profiles"]["STRICT_MULTI_AGENT"]["status"], "PRESENT_UNVERIFIED")
+                (root / "ua_host_entry.py").unlink()
+                missing = local.package_entry_inventory()
+                self.assertEqual(missing["profiles"]["STRICT_MULTI_AGENT"]["status"], "MISSING_COMPONENTS")
+                self.assertEqual(missing["profiles"]["STRICT_MULTI_AGENT"]["missing_modules"], ["ua_host_entry"])
+                self.assertFalse(missing["native_execution_authorized"])

@@ -21,28 +21,52 @@ MUTANTS={
     'allow_duplicate_writer':('verification_state.py',"and s.writer=='NONE' and s.job=='IDLE' and s.time>0:","and s.job=='IDLE' and s.time>0:")
 }
 
+# Actual source mutations in the local entry resolver. Reuse its existing
+# controlled boundary regression tests; do not mutate production files.
+ENTRY_MUTANTS = {
+    'ignore_inner_scheduler_code': ('local_execution_entry.py',
+        'effective = inner if outer == 0x80020009 and inner is not None else outer',
+        'effective = outer'),
+    'conflate_connect_with_missing_registration': ('local_execution_entry.py',
+        'elif stage in {"folder", "task"} and effective in {0x80070002, 0x80070003}:',
+        'elif effective in {0x80070002, 0x80070003}:'),
+    'misclassify_lost_instance_response': ('local_execution_entry.py',
+        'if stage in {"run", "instance"}:', 'if stage == "run":'),
+    'run_during_read_only_discovery': ('local_execution_entry.py',
+        'report, _, _, _ = _lookup(policy_sha256)\n    return report',
+        'report, task, _, _ = _lookup(policy_sha256)\n    if task is not None:\n        task.Run(None)\n    return report'),
+    'hide_missing_strict_component': ('local_execution_entry.py',
+        '"MISSING_COMPONENTS" if missing else "PRESENT_UNVERIFIED"',
+        '"PRESENT_UNVERIFIED"'),
+}
+
+
 def run(root=ROOT):
     root=Path(root).resolve(); results=[]
     with tempfile.TemporaryDirectory(prefix='p2s-mutation-') as tmp:
         copy=Path(tmp)/'repo'
         shutil.copytree(root,copy,ignore=shutil.ignore_patterns('.git','.venv','runtime','runs','__pycache__','.pytest_cache','.hypothesis','dist','build'))
-        test=['tests/test_verification_gate.py']
-        cmd=[sys.executable,'-m','pytest','-q',*test]
-        base=subprocess.run(cmd,cwd=copy,capture_output=True,text=True,timeout=120)
-        if base.returncode: raise RuntimeError('Baseline failed: '+base.stdout[-3000:]+' '+base.stderr[-1000:])
-        for name,(file,before,after) in MUTANTS.items():
-            p=copy/'scripts'/file;original=p.read_text(encoding='utf-8')
-            if original.count(before)!=1: raise RuntimeError('Mutation anchor missing or ambiguous: '+name)
-            try:
-                changed=original.replace(before,after,1)
-                compile(changed,str(p),'exec')
-                p.write_text(changed,encoding='utf-8')
-                shutil.rmtree(p.parent/'__pycache__',ignore_errors=True)
-                r=subprocess.run(cmd,cwd=copy,capture_output=True,text=True,timeout=120)
-                status='KILLED' if r.returncode==1 and 'failed' in r.stdout else 'SURVIVED' if r.returncode==0 else 'ERROR'
-                results.append({'id':name,'status':status,'summary':r.stdout.splitlines()[-1] if r.stdout else r.stderr[-250:]})
-            finally:
-                p.write_text(original,encoding='utf-8'); shutil.rmtree(p.parent/'__pycache__',ignore_errors=True)
+        campaigns = (
+            ("scripts", ["tests/test_verification_gate.py"], MUTANTS),
+            ("server", ["tests/test_pc10_delegated_run.py"], ENTRY_MUTANTS),
+        )
+        for directory, test, mutants in campaigns:
+            cmd=[sys.executable,'-m','pytest','-q',*test]
+            base=subprocess.run(cmd,cwd=copy,capture_output=True,text=True,timeout=120)
+            if base.returncode: raise RuntimeError('Baseline failed: '+base.stdout[-3000:]+' '+base.stderr[-1000:])
+            for name,(file,before,after) in mutants.items():
+                p=copy/directory/file;original=p.read_text(encoding='utf-8')
+                if original.count(before)!=1: raise RuntimeError('Mutation anchor missing or ambiguous: '+name)
+                try:
+                    changed=original.replace(before,after,1)
+                    compile(changed,str(p),'exec')
+                    p.write_text(changed,encoding='utf-8')
+                    shutil.rmtree(p.parent/'__pycache__',ignore_errors=True)
+                    result=subprocess.run(cmd,cwd=copy,capture_output=True,text=True,timeout=120)
+                    status='KILLED' if result.returncode==1 and 'failed' in result.stdout else 'SURVIVED' if result.returncode==0 else 'ERROR'
+                    results.append({'id':name,'status':status,'summary':result.stdout.splitlines()[-1] if result.stdout else result.stderr[-250:]})
+                finally:
+                    p.write_text(original,encoding='utf-8'); shutil.rmtree(p.parent/'__pycache__',ignore_errors=True)
     return {'status':'TARGETED_MUTATIONS_PASS' if all(r['status']=='KILLED' for r in results) else 'FAIL','mutants':results,'count':len(results),'killed':sum(r['status']=='KILLED' for r in results),'full_mutmut_campaign':'NOT_RUN'}
 
 if __name__=='__main__':
