@@ -781,28 +781,9 @@ def run_queue(path):
 
 
 def request_registered_run(policy_sha256):
-    """Request an existing fixed action. Task Scheduler enforces the caller ACL."""
-    import re
-    require(isinstance(policy_sha256, str) and re.fullmatch("[0-9a-f]{64}", policy_sha256),
-            "exact registered policy SHA-256 required")
-    import win32com.client
-    import pywintypes
-    try:
-        scheduler = win32com.client.Dispatch("Schedule.Service")
-        scheduler.Connect()
-        task = scheduler.GetFolder(r"\Paper2Simu").GetTask("run-" + policy_sha256)
-        # The caller supplies no action arguments or principal.
-        instance = task.Run(None)
-    except pywintypes.com_error as exc:
-        code = exc.hresult & 0xffffffff
-        if code == 0x80070005:
-            raise PermissionError("fixed action access denied by Task Scheduler") from exc
-        if code in {0x80070002, 0x80070003}:
-            raise FileNotFoundError("original fixed action is not enrolled or visible") from exc
-        raise RuntimeError(f"fixed action request unconfirmed (HRESULT 0x{code:08X}); "
-                           "inspect the original task and operation before retrying") from exc
-    return {"status": "REGISTERED_ACTION_REQUESTED", "instance": str(instance.InstanceGuid),
-            "policy_sha256": policy_sha256, "native_execution": "UNVERIFIED"}
+    """Request the existing local fixed action; Task Scheduler enforces ACL."""
+    from .local_execution_entry import request_fixed_action
+    return request_fixed_action(policy_sha256)
 
 
 def recover_native_operation(request_path, trust_path, trust_sha256):
@@ -933,7 +914,7 @@ def recover_native_operation(request_path, trust_path, trust_sha256):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue", "request-run", "run-registered", "recover-native"])
+    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue", "discover-run", "request-run", "run-registered", "recover-native"])
     parser.add_argument("--policy-sha256", help="digest bound to the registered fixed action")
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--request", type=Path)
@@ -952,6 +933,8 @@ def main():
         if args.command == "identity":
             from .pc10_native_policy import deployment_identity, windows_identity
             result = dict(host=windows_identity(), **deployment_identity(), native_execution_authorized=False)
+            from .local_execution_entry import package_entry_inventory
+            result["local_entry_components"] = package_entry_inventory()
             if args.skill is not None:
                 path=canonical(args.skill)
                 require(path.is_file(),"exact installed Skill file required")
@@ -970,6 +953,9 @@ def main():
             if not (args.request and args.recovery_trust and args.recovery_trust_sha256 and args.approve):
                 parser.error("recover-native requires --request --recovery-trust --recovery-trust-sha256 --approve")
             result=recover_native_operation(args.request,args.recovery_trust,args.recovery_trust_sha256)
+        elif args.command == "discover-run":
+            from .local_execution_entry import discover_fixed_action
+            result = discover_fixed_action(args.policy_sha256)
         elif args.command == "request-run":
             result = request_registered_run(args.policy_sha256)
         elif args.command == "run-registered":
@@ -1044,7 +1030,10 @@ def main():
         if args.command=="prepare-registration" and result["status"]=="REGISTRATION_DRAFT_BLOCKED":
             parser.exit(2)
     except (ValueError, PermissionError, OSError, RuntimeError) as exc:
-        parser.exit(1, json.dumps({"status": "BLOCKED", "error": str(exc)}, ensure_ascii=False) + "\n")
+        result = {"status": "BLOCKED", "error": str(exc)}
+        if getattr(exc, "entry_discovery", None) is not None:
+            result["entry_discovery"] = exc.entry_discovery
+        parser.exit(1, json.dumps(result, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":

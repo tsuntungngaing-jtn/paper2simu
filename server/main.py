@@ -238,7 +238,9 @@ def create_server(runtime: Runtime | None = None, host="127.0.0.1", port=8765, p
     async def comsol_execution_capabilities() -> dict[str, Any]:
         """Read the running COMSOL connector fingerprint and scope of job control without using Java."""
         from .round10_native import isolated_capabilities
+        from .local_execution_entry import package_entry_inventory
         return {**runtime.runtime_info(), 'capabilities': runtime.execution_capabilities(),
+                'local_entry_components': package_entry_inventory(),
                 'execution_routes': {'mphserver': runtime.execution_capabilities(),
                                      'isolated_batch': isolated_capabilities(runtime)}}
 
