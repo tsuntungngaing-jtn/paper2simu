@@ -27,3 +27,103 @@ For a site with an approved unattended host identity, the resource administrator
 Daily request: request-run --policy-sha256 <registered digest>. The OS checks the caller's token on the existing task; the caller supplies no action arguments. The trusted service action reloads LocalPolicy, checks the pinned grant and invokes the same production run, preserving vetoes, original operation identity, budget and resource checks. The returned scheduler instance identifies a request only. Use original progress and terminal evidence for execution results. No request can enroll a task or grant its caller elevation.
 
 Field acceptance requires two real ordinary identities, a permitted fixed-action request, an unauthorized request denied by the scheduler, failed attempts to alter the action and authority stores, and original budget readback. Administrator task enrollment and two-principal validation have not been performed on PC10. Never point a privileged task at a developer checkout, a caller-writable venv, or a user-writable module search path.
+
+
+## 2026-12-11 — minimum Java/MPh field-candidate gate (WP01–WP06)
+
+**Disposition: PRE_FIELD_DEV_OPEN / FIELD_CANDIDATE_NOT_FROZEN.** This is a scoped
+development evidence record, not a site approval. No PC9/PC10 execution,
+commercial license use, production result or merge to main in this work.
+
+### Classification
+
+| Class | Required disposition |
+| --- | --- |
+| PRE_FIELD_DEV | Close the staged intake, independent bootstrap producer, autonomous enrolled service adoption/rebinding, original history/target-version recovery, dynamic independent native review, Java/MPh launch/settlement and complete controlled-entry acceptance. |
+| FIELD_VERIFY | On the eventual approved candidate, observe actual Windows identities, ACL/role isolation and provider receipts; verify the actual installed vendor methods, original resource and license, native clock, stop/recovery and six original QoI criteria. |
+| POST_FIELD_REPAIR | Repair only defects supported by actual field evidence; repeat the affected acceptance gates without resetting identity, history, clock or budget. |
+| FUTURE_EXTENSION | Additional Batch/MCP/Fluent native adapters, route optimization and other nonessential provider expansion. No additional route is a prerequisite for the first Java/MPh field run. |
+
+### Retained evidence
+
+- Starting head 4eefa24475b1c2fc4fa95607955650b4716f95cf: four workflows
+  passed; verification failed due to an ambiguous mutation anchor.
+- 5a1db9762dc2f386f1df512d3f6dbff8be2196bd: repair exact case-level UNKNOWN
+  mutation anchor. All five workflows passed; verification run 48669999293:
+  1055 passed, 23 skipped, 176 subtests passed, 70 mutants killed.
+- 210c770319be60b547fd8072eddc45d5046a5fe3: staged intake /2 produces resource
+  request, grant role config, actual signed grant and commissioning through
+  existing entries. The controlled test uses an empty project publication
+  directory, pre-existing legitimate node delegation, controlled OS isolation
+  and AI responses. It does not seed the project grant/commissioning. It does
+  not reach native execution from that same empty input. Verification
+  48670736508: 1055 passed, 23 skipped, 176 subtests passed, 70 mutants killed.
+- c87c578ac77a337b613427c27b08a0f63eceb340: enrolled scheduler service
+  lifecycle. Verification 48671298118: 1056 passed, 23 skipped, 176 subtests
+  passed, 71 mutants killed.
+- a506ba44a0bbb0fb5d8f2dd5981b3afff926f9b4: original signed role isolation
+  consumer with separate role evidence index; all five workflows passed.
+  Verification 48672093099: 1056 passed, 23 skipped, 176 subtests passed,
+  72 mutants killed.
+- cc422c34749c52cfd4514bd19cd0ecf1afebd16d: exact operation scheduler locator
+  and existing-claim-only entry avoids fresh role bootstrap. Real SQLite
+  controlled regression checks unchanged claim and rejects altered run ID.
+  Exact-head CI pending at the observation time.
+
+These are GitHub Actions observations on the identified commits, not local
+commercial or field results. A green predecessor must not be attributed to a
+new head. Code Clinic v0.3.0 FULL_AUDIT/REPAIR and ARE/AR references guide this
+targeted review; a comprehensive repository-wide audit is not certified.
+
+### Blocking software gaps (not field observations)
+
+1. Produce independently signed isolation evidence from actual enrolled
+   observers; consume dynamic stage role configuration and start/rebind the
+   enrolled services without hand-assembled project-specific approval,
+   trusted fake evidence or repeated administrator approval. The /2 intake
+   correctly stops at AWAITING_INDEPENDENT_ISOLATION until this exists.
+   Original node scope/plan bounds remain mandatory.
+2. Complete the actual installed scientific live service's independent
+   provider receipt/signature provenance, current review, veto, operation
+   admission, terminal/reconciliation and handoff decision kinds. The
+   current base evaluator returns HOLD for unimplemented kinds. Static
+   role isolation and project grant cannot satisfy these.
+3. Close actual input-to-prepared-project production and target historical
+   deployment/schema compatibility. Manifest rebind and retained receipt
+   tests establish limited compatibility, not a migration of arbitrary
+   historical databases or actual Windows service state.
+4. One continuous controlled test must use the actual registered/service
+   entry from an empty new task directory and original node delegation
+   through generated grant, commissioning, live decisions, native held
+   call, six QoI outputs, terminal accounting and idempotent readback. Only
+   OS/vendor/AI external boundaries may be controlled; never preset the
+   project approvals. Existing split fixtures are not that acceptance.
+   Exercise independent veto, unknown response, interrupted native claim,
+   process identity drift and multiple cases. Shared resource fencing
+   remains mandatory. Verify unchanged original IDs/history and 14400 s
+   per-case cumulative native budget, with no duplicate native launch.
+
+### Field verification plan (not authorized for execution now)
+
+After all PRE_FIELD_DEV blockers close and all five exact-head workflows
+pass, record immutable candidate SHA, deployment fingerprints, original
+node delegation scope, and the complete controlled test evidence. Keep PR
+68 draft until review. The field operator must use the already authorized
+local resource host; no remote submission or fresh replacement resource.
+
+| Step | Evidence and stop condition |
+| --- | --- |
+| 1. Read-only inventory | Record actual package/interpreter/vendor build and retained task/manifest/Coordinator/clock identity and historical receipts. Verify exact originals and remaining budget; incompatible/unknown means stop without reinitialization. |
+| 2. Existing authorization | Check original node delegation, resource and actual license status, service definitions and stable account identity. Start only authorized existing service actions; confirm actual live identity independently. |
+| 3. Isolation and science | Independently observe effective rights and all required isolation probes; publish actual signed proof and read back original provider decisions. Verify writer cannot produce independent approval. Negative veto/unknown checks must prevent native launch. |
+| 4. Fresh task intake | Submit the original approved new task through actual intake/service entry. Observe generated resource, grant, commissioning, live roster and manifest without prepared project-level approvals. Stop on any missing producer, changed identity, or unresolved original state. |
+| 5. Java/MPh native execution | Only under existing approval and proven resource admission, record actual worker/native-call boundaries, cumulative clock, original operation ID and terminal evidence; compare the six frozen QoIs with independent review. No substitution of offline or conditional result for scientific acceptance. |
+| 6. Recovery/batch | Verify original claim readback, duplicate request, controlled interruption, veto and independent-case progress while respecting shared resource exclusivity. Preserve raw historical evidence and ensure no clock reset, duplicate call or budget overrun. |
+| 7. Handoff | Preserve exact logs, evidence digests, clock and QoI comparisons, decision outcomes and unresolved items. Report FIELD_PASS only if the actual full acceptance is established. Otherwise record the earliest causal blocker and POST_FIELD_REPAIR evidence. |
+
+The historical method reference is COMSOL 6.4 build 293 / MPh 1.4.0;
+it is not a release whitelist. No field version compatibility is established
+without actual matching provider/method evidence. Retain STRICT_MULTI_AGENT,
+INDEPENDENT_REQUIRED, AI_ONLY, independent veto, the six original QoIs and
+14400 s cumulative native-solve budget. Do not request repeated human
+approval for routine recovery. Do not bypass unknown history.
