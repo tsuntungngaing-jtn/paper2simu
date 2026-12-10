@@ -215,9 +215,9 @@ def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest",required=True)
-    parser.add_argument("--manifest-sha256",required=True)
-    parser.add_argument("--administrator-sid",required=True)
+    parser.add_argument("--manifest")
+    parser.add_argument("--manifest-sha256")
+    parser.add_argument("--administrator-sid")
     parser.add_argument("--expected-execution-host",help="optional legacy local host assertion")
     parser.add_argument("--case",help="execute only this originally approved case on the local host")
     parser.add_argument("--discover-case")
@@ -227,9 +227,18 @@ def main():
         if args.discover_case is not None or args.discover_operation is not None:
             if not (args.discover_case and args.discover_operation):
                 parser.error("both --discover-case and --discover-operation required")
-            result=discover_installed_host(args.manifest,args.manifest_sha256,args.administrator_sid,
-                case_id=args.discover_case,operation_id=args.discover_operation)
+            supplied=[args.manifest,args.manifest_sha256,args.administrator_sid]
+            if all(supplied):
+                result=discover_installed_host(*supplied,
+                    case_id=args.discover_case,operation_id=args.discover_operation)
+            elif not any(supplied):
+                from .local_execution_entry import discover_local_strict_task
+                result=discover_local_strict_task(args.discover_case,args.discover_operation)
+            else:
+                parser.error("manifest, manifest-sha256 and administrator-sid must be supplied together")
         else:
+            if not (args.manifest and args.manifest_sha256 and args.administrator_sid):
+                parser.error("execution requires the exact original manifest, digest and administrator SID")
             result=run_installed_host(args.manifest,args.manifest_sha256,args.administrator_sid,
                                       args.expected_execution_host,case_id=args.case)
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))

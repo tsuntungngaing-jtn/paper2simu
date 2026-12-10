@@ -202,3 +202,96 @@ class LocalEntryDiscovery(unittest.TestCase):
                 self.assertEqual(missing["profiles"]["STRICT_MULTI_AGENT"]["status"], "MISSING_COMPONENTS")
                 self.assertEqual(missing["profiles"]["STRICT_MULTI_AGENT"]["missing_modules"], ["ua_host_entry"])
                 self.assertFalse(missing["native_execution_authorized"])
+
+
+class StrictLocalDiscovery(unittest.TestCase):
+    def test_reads_visible_action_without_requesting_or_creating_any_task(self):
+        from server import local_execution_entry as local
+        from server import ua_host_entry as host
+        import json
+        client=Mock()
+        folder=client.Dispatch.return_value.GetFolder.return_value
+        task=Mock()
+        action=SimpleNamespace(Type=0,Path=r"C:\Agent\venv\Scripts\python.exe",Arguments="literal")
+        task.Definition.Actions=SimpleNamespace(Count=1,Item=lambda i:action)
+        folder.GetTasks.return_value=[task]
+        modules={"pywintypes":SimpleNamespace(com_error=OSError),
+                 "win32com":SimpleNamespace(client=client),"win32com.client":client}
+        argv=["-I","-m","server.ua_host_entry","--manifest",r"C:\Private\host manifest.json",
+              "--manifest-sha256","a"*64,"--administrator-sid","S-1-5-21-500"]
+        with patch.dict(sys.modules,modules), patch.object(local,"_windows_argv",return_value=argv), \
+             patch.object(host,"discover_installed_host",return_value={"status":"FOUND_UNVERIFIED"}) as read:
+            result=local.discover_local_strict_task("case","op")
+            self.assertEqual(result["status"],"FOUND_UNVERIFIED")
+            self.assertEqual(result["task_origin"],"UNKNOWN")
+            self.assertFalse(result["native_execution_authorized"])
+            read.assert_called_once_with(r"C:\Private\host manifest.json","a"*64,"S-1-5-21-500",
+                                        case_id="case",operation_id="op")
+            folder.GetTasks.assert_called_once_with(1)
+            task.Run.assert_not_called()
+            folder.RegisterTaskDefinition.assert_not_called()
+            out=io.StringIO()
+            with patch.object(sys,"argv",["ua","--discover-case","case","--discover-operation","op"]), \
+                 contextlib.redirect_stdout(out):
+                host.main()
+            self.assertEqual(json.loads(out.getvalue())["status"],"FOUND_UNVERIFIED")
+            task.Run.assert_not_called()
+
+    def test_missing_folder_never_infers_first(self):
+        from server import local_execution_entry as local
+        client=Mock()
+        class Missing(OSError):
+            hresult=0x80020009
+            excepinfo=(0,None,None,None,0,0x80070002)
+        client.Dispatch.return_value.GetFolder.side_effect=Missing()
+        modules={"pywintypes":SimpleNamespace(com_error=Missing),
+                 "win32com":SimpleNamespace(client=client),"win32com.client":client}
+        with patch.dict(sys.modules,modules):
+            result=local.discover_local_strict_task("case","op")
+        self.assertEqual(result["status"],"NOT_FOUND_IN_QUERIED_SCOPE")
+        self.assertEqual(result["task_origin"],"UNKNOWN")
+        self.assertFalse(result["native_execution_authorized"])
+
+    def test_rejects_shell_action_and_other_case_and_duplicate_arguments(self):
+        from server.local_execution_entry import _strict_action_locator
+        exe=r"C:\Agent\python.exe"
+        argv=["-I","-m","server.ua_host_entry","--manifest",r"C:\Private\original.json",
+              "--manifest-sha256","a"*64,"--administrator-sid","S-1-5-21-500"]
+        self.assertIsNotNone(_strict_action_locator(exe,argv,"case"))
+        for path,args in [(r"C:\Windows\cmd.exe",argv),(exe,argv+["--case","other"]),
+                          (exe,argv+["--manifest",r"C:\Other.json"]),
+                          (exe,["-m","server.ua_host_entry"]+argv[3:]),
+                          (exe,argv+["--discover-case","case"])]:
+            self.assertIsNone(_strict_action_locator(path,args,"case"))
+
+    def test_conflicting_visible_manifests_never_choose_one(self):
+        from server import local_execution_entry as local
+        from server import ua_host_entry as host
+        client=Mock()
+        folder=client.Dispatch.return_value.GetFolder.return_value
+        tasks=[]
+        for i in range(2):
+            task=Mock()
+            action=SimpleNamespace(Type=0,Path=r"C:\Agent\python.exe",Arguments=str(i))
+            task.Definition.Actions=SimpleNamespace(Count=1,Item=lambda j,a=action:a)
+            tasks.append(task)
+        folder.GetTasks.return_value=tasks
+        def argv(i):
+            return ["-I","-m","server.ua_host_entry","--manifest",r"C:\Private\host"+i+".json",
+                    "--manifest-sha256","a"*64,"--administrator-sid","S-1-5-21-500"]
+        modules={"pywintypes":SimpleNamespace(com_error=OSError),
+                 "win32com":SimpleNamespace(client=client),"win32com.client":client}
+        with patch.dict(sys.modules,modules),patch.object(local,"_windows_argv",side_effect=argv), \
+             patch.object(host,"discover_installed_host",return_value={"status":"FOUND_UNVERIFIED"}):
+            result=local.discover_local_strict_task("case","op")
+        self.assertEqual(result["status"],"UNKNOWN")
+        self.assertEqual(result["candidate_count"],2)
+        self.assertNotIn("match",result)
+        for task in tasks:
+            task.Run.assert_not_called()
+
+    @unittest.skipUnless(sys.platform=="win32","actual Windows argument parser")
+    def test_actual_windows_argument_parser_preserves_quoted_path(self):
+        from server.local_execution_entry import _windows_argv
+        self.assertEqual(_windows_argv(r'-I -m server.ua_host_entry --manifest "C:\Private\host manifest.json"'),
+                         ["-I","-m","server.ua_host_entry","--manifest",r"C:\Private\host manifest.json"])

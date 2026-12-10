@@ -123,3 +123,124 @@ def request_fixed_action(policy_sha256):
         _raise_report(dict(report, **_failure(exc, stage)), exc)
     return {"status": "REGISTERED_ACTION_REQUESTED", "instance": instance_id,
             "policy_sha256": policy_sha256, "native_execution": "UNVERIFIED"}
+
+
+def _windows_argv(arguments):
+    """Use the actual Windows parser; do not interpret shell syntax."""
+    import ctypes
+    from ctypes import wintypes
+    shell=ctypes.windll.shell32
+    kernel=ctypes.windll.kernel32
+    parser=shell.CommandLineToArgvW
+    parser.argtypes=[wintypes.LPCWSTR,ctypes.POINTER(ctypes.c_int)]
+    parser.restype=ctypes.POINTER(wintypes.LPWSTR)
+    kernel.LocalFree.argtypes=[ctypes.c_void_p]
+    kernel.LocalFree.restype=ctypes.c_void_p
+    count=ctypes.c_int()
+    raw=parser("paper2simu "+arguments,ctypes.byref(count))
+    if not raw:
+        raise OSError("Windows argument parsing failed")
+    try:
+        return [raw[i] for i in range(1,count.value)]
+    finally:
+        kernel.LocalFree(raw)
+
+
+def _strict_action_locator(path, argv, case_id):
+    """Recognize only literal installed strict entry arguments, never execute."""
+    from pathlib import PureWindowsPath
+    if not isinstance(path,str) or not PureWindowsPath(path).is_absolute():
+        return None
+    name=PureWindowsPath(path).name.casefold()
+    if name in {"python.exe","pythonw.exe"}:
+        if argv[:3]!=["-I","-m","server.ua_host_entry"]:
+            return None
+        argv=argv[3:]
+    elif name!="paper2simu-ua-host.exe":
+        return None
+    allowed={"--manifest","--manifest-sha256","--administrator-sid","--expected-execution-host","--case"}
+    if len(argv)%2:
+        return None
+    fields={}
+    for flag,value in zip(argv[::2],argv[1::2]):
+        if flag not in allowed or flag in fields or not value or value.startswith("--"):
+            return None
+        fields[flag]=value
+    if not {"--manifest","--manifest-sha256","--administrator-sid"}<=fields.keys():
+        return None
+    if not PureWindowsPath(fields["--manifest"]).is_absolute():
+        return None
+    if not re.fullmatch("[0-9a-f]{64}",fields["--manifest-sha256"]):
+        return None
+    if not re.fullmatch(r"S-1-[0-9]+(?:-[0-9]+)+",fields["--administrator-sid"]):
+        return None
+    if fields.get("--expected-execution-host",socket.gethostname()).casefold()!=socket.gethostname().casefold():
+        return None
+    if fields.get("--case",case_id)!=case_id:
+        return None
+    return (fields["--manifest"],fields["--manifest-sha256"],fields["--administrator-sid"])
+
+
+def discover_local_strict_task(case_id,operation_id):
+    """Read visible local fixed actions and resolve their original manifest refs.
+
+    The existing scheduler folder is just one discovery source, not a required
+    transport or proof of complete enrollment. No action is requested, no
+    permission is inferred, no search of user files, no registration.
+    """
+    result=dict(execution_host=socket.gethostname(),execution_profile="STRICT_MULTI_AGENT",
+                case_id=case_id,operation_id=operation_id,task_origin="UNKNOWN",
+                native_execution="NOT_RUN",native_execution_authorized=False,
+                scope="VISIBLE_LOCAL_PAPER2SIMU_SCHEDULED_ACTIONS",folder=r"\Paper2Simu")
+    if not all(isinstance(v,str) and v.strip() for v in (case_id,operation_id)):
+        return dict(result,status="UNKNOWN",reason="exact original case and operation required")
+    try:
+        import win32com.client
+        import pywintypes
+    except ImportError:
+        return dict(result,status="BACKEND_UNAVAILABLE",stage="import")
+    stage="dispatch"
+    try:
+        scheduler=win32com.client.Dispatch("Schedule.Service")
+        stage="connect"
+        scheduler.Connect()
+        stage="folder"
+        folder=scheduler.GetFolder(result["folder"])
+        stage="inventory"
+        tasks=folder.GetTasks(1)  # include hidden tasks visible to this caller
+        from .ua_host_entry import discover_installed_host
+        matches=[]
+        uncertain=[]
+        seen=set()
+        for task in tasks:
+            actions=task.Definition.Actions
+            if actions.Count!=1:
+                continue
+            action=actions.Item(1)
+            if action.Type!=0:  # TASK_ACTION_EXEC
+                continue
+            argv=_windows_argv(action.Arguments or "")
+            locator=_strict_action_locator(action.Path,argv,case_id)
+            if locator is None:
+                continue
+            if locator in seen:
+                continue
+            seen.add(locator)
+            report=discover_installed_host(*locator,case_id=case_id,operation_id=operation_id)
+            status=report["status"]
+            if status in {"FOUND_UNVERIFIED","DEPLOYMENT_INCOMPATIBLE"}:
+                matches.append(dict(report,locator_source="SCHEDULED_ACTION_METADATA"))
+            elif status!="NOT_FOUND_IN_QUERIED_SCOPE":
+                uncertain.append(status)
+        if len(matches)==1 and not uncertain:
+            return dict(result,status=matches[0]["status"],match=matches[0],candidate_count=1)
+        if len(matches)>1:
+            return dict(result,status="UNKNOWN",reason="multiple original entry candidates",candidate_count=len(matches))
+        if uncertain:
+            return dict(result,status="ACCESS_DENIED" if not matches and set(uncertain)=={"ACCESS_DENIED"}
+                        else "UNKNOWN",candidate_count=len(matches),unresolved=uncertain)
+        return dict(result,status="NOT_FOUND_IN_QUERIED_SCOPE",candidate_count=0)
+    except pywintypes.com_error as exc:
+        return dict(result,**_failure(exc,stage))
+    except (OSError,ValueError,RuntimeError,TypeError,AttributeError) as exc:
+        return dict(result,status="UNKNOWN",stage=stage,reason=type(exc).__name__)
