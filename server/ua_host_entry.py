@@ -465,6 +465,20 @@ def discover_installed_host(manifest_path,manifest_sha256,administrator_sid,*,ca
         return dict(result,status="UNKNOWN",reason=str(exc))
 
 
+def _installed_role_launches(m,config,resource,administrator_sid,writer_sid,roots,authority,*,case_id=None):
+    """Do not reopen fresh role admission for an already claimed operation."""
+    if any("isolation_bootstrap" in entry for entry in m["roles"].values()):
+        from .coordination import Coordinator
+        from .ua_production_host import _pending_trials
+        c=Coordinator(m["coordination_db"],config["project"]["resource_id"],read_only=True)
+        if not _pending_trials(config["project"],c,case_id=case_id):
+            # The actual integration entry independently rechecks original
+            # claims. A missing or changed claim cannot authorize a launch.
+            return None
+    return _role_launches(m["roles"],config,resource,administrator_sid,writer_sid,
+                          m["commissioning"],roots,config_ref=m["host_config"],project_authority=authority)
+
+
 def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_execution_host=None,*,case_id=None,operation_id=None):
     """Execute through the existing enrolled production composition.
 
@@ -498,8 +512,8 @@ def run_installed_host(manifest_path,manifest_sha256,administrator_sid,expected_
                 "private host configuration outside native outputs required")
         authority=open_live_authority(config,resource,administrator_sid,m["commissioning"],
                                       index_sha256=m["index_sha256"],protect=protected)
-        launches=_role_launches(m["roles"],config,resource,administrator_sid,me["sid"],
-                               m["commissioning"],roots,config_ref=m["host_config"],project_authority=authority)
+        launches=_installed_role_launches(m,config,resource,administrator_sid,me["sid"],
+                                         roots,authority,case_id=case_id)
         require(sha_file(protected(path,administrator_sid))==manifest_sha256
                 and sha_file(config_path)==m["host_config"]["sha256"],
                 "original installed-host input changed")

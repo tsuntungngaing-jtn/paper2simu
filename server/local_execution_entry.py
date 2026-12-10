@@ -286,7 +286,7 @@ def _windows_argv(arguments):
         kernel.LocalFree(raw)
 
 
-def _strict_action_locator(path, argv, case_id):
+def _strict_action_locator(path, argv, case_id, operation_id=None):
     """Recognize only literal installed strict entry arguments, never execute."""
     from pathlib import PureWindowsPath
     if not isinstance(path,str) or not PureWindowsPath(path).is_absolute():
@@ -298,7 +298,7 @@ def _strict_action_locator(path, argv, case_id):
         argv=argv[3:]
     elif name!="paper2simu-ua-host.exe":
         return None
-    allowed={"--manifest","--manifest-sha256","--administrator-sid","--expected-execution-host","--case"}
+    allowed={"--manifest","--manifest-sha256","--administrator-sid","--expected-execution-host","--case","--operation"}
     if len(argv)%2:
         return None
     fields={}
@@ -317,6 +317,8 @@ def _strict_action_locator(path, argv, case_id):
     if fields.get("--expected-execution-host",socket.gethostname()).casefold()!=socket.gethostname().casefold():
         return None
     if fields.get("--case",case_id)!=case_id:
+        return None
+    if "--operation" in fields and fields["--operation"]!=operation_id:
         return None
     return (fields["--manifest"],fields["--manifest-sha256"],fields["--administrator-sid"])
 
@@ -360,7 +362,7 @@ def discover_local_strict_task(case_id,operation_id):
             if action.Type!=0:  # TASK_ACTION_EXEC
                 continue
             argv=_windows_argv(action.Arguments or "")
-            locator=_strict_action_locator(action.Path,argv,case_id)
+            locator=_strict_action_locator(action.Path,argv,case_id,operation_id)
             if locator is None:
                 continue
             if locator in seen:

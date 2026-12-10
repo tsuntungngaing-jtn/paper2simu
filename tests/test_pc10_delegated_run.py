@@ -258,6 +258,10 @@ class StrictLocalDiscovery(unittest.TestCase):
         argv=["-I","-m","server.ua_host_entry","--manifest",r"C:\Private\original.json",
               "--manifest-sha256","a"*64,"--administrator-sid","S-1-5-21-500"]
         self.assertIsNotNone(_strict_action_locator(exe,argv,"case"))
+        self.assertIsNotNone(_strict_action_locator(exe,argv+["--operation","op"],"case","op"))
+        self.assertIsNone(_strict_action_locator(exe,argv+["--operation","other"],"case","op"))
+        self.assertIsNone(_strict_action_locator(exe,argv+["--operation","op"],"case"))
+        self.assertIsNone(_strict_action_locator(exe,argv+["--operation","op","--operation","op"],"case","op"))
         for path,args in [(r"C:\Windows\cmd.exe",argv),(exe,argv+["--case","other"]),
                           (exe,argv+["--manifest",r"C:\Other.json"]),
                           (exe,["-m","server.ua_host_entry"]+argv[3:]),

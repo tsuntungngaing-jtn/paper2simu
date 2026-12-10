@@ -12,6 +12,34 @@ from server.pc10_host_primitives import sha_file
 
 
 class InstalledHost(TestCase):
+    def test_retained_claim_does_not_reopen_fresh_isolation(self):
+        from server.coordination import Coordinator,initialize
+        with TemporaryDirectory() as d:
+            db=Path(d)/"original.db"
+            initialize(db,"r")
+            c=Coordinator(db,"r")
+            scope={"operation_id":"op"}
+            trial=dict(scope=scope,native_run_id="run")
+            case=dict(case_id="case",clock_path="clock",trials=[trial])
+            config=dict(project=dict(resource_id="r",cases=[case]))
+            m=dict(roles={"A05":{"isolation_bootstrap":{}}},coordination_db=str(db),
+                   commissioning={},host_config={})
+            args=(m,config,{},"admin","writer",[],object())
+            with patch.object(entry,"_role_launches",return_value={"fresh":True}) as launch:
+                self.assertEqual(entry._installed_role_launches(*args,case_id="case"),{"fresh":True})
+                launch.assert_called_once()
+                launch.reset_mock()
+                c.reserve("op",dict(scope=scope,native_run_id="run",clock_path="clock",
+                    ua_contract="UA-20261208"),"original-owner","native_solve")
+                retained=c.get(operation_id="op")
+                self.assertIsNone(entry._installed_role_launches(*args,case_id="case"))
+                launch.assert_not_called()
+                self.assertEqual(c.get(operation_id="op"),retained)
+                trial["native_run_id"]="replacement"
+                with self.assertRaisesRegex(PermissionError,"claim binding differs"):
+                    entry._installed_role_launches(*args,case_id="case")
+                launch.assert_not_called()
+
     def test_exact_resource_binding_and_existing_composition(self):
         with TemporaryDirectory() as d:
             root=Path(d).resolve();out=root/"out";out.mkdir()
