@@ -302,3 +302,79 @@ class InstalledHost(TestCase):
                 unknown=next(r for r in report["projects"] if r["status"]=="ORIGINAL_PROJECT_UNRESOLVED")
                 self.assertEqual(unknown["native_execution"],"UNKNOWN")
                 self.assertFalse(report["native_execution_authorized"])
+
+
+    def test_installed_scan_selects_only_unique_append_continuation(self):
+        # A13: manifest publication is immutable, so a normal append leaves
+        # its predecessor in the same inbox. Selection is not authorization.
+        import copy
+        from server.ua_case_cycle import project_sha256
+        with TemporaryDirectory() as td:
+            root=Path(td)
+            inbox=root/"manifests";inbox.mkdir()
+            out=root/"out";out.mkdir()
+            project=dict(schema=entry.APPEND_SCHEMA,project_id="original",
+                         plan_sha256="a"*64,resource_id="r",controller_root="original",
+                         expires_ns=123,cases=[dict(case_id="case",spec={"contract":"original"},
+                            trials=[{"scope":{"operation_id":"one"}}],sealed=False)])
+            old=dict(project=project,operations={"one":{"preparation":"original"}},
+                     schema="host",source_sha256="a"*64)
+            new=copy.deepcopy(old)
+            new["project"]["cases"][0]["trials"].append({"scope":{"operation_id":"two"}})
+            new["operations"]["two"]={"preparation":"new"}
+            pid=project_sha256(project)
+            self.assertEqual(project_sha256(new["project"]),pid)
+            base=dict(schema=entry.SCHEMA,administrator_sid="admin",host_id="local",
+                      source_sha256="a"*64,commissioning={"path":"original"},
+                      index_sha256="b"*64,coordination_db="original.sqlite",output_root=str(out),
+                      roles={})
+            records={}
+            def add(letter,cfg):
+                path=inbox/(letter*64+".json");path.touch()
+                m=dict(base,host_config={"path":letter,"sha256":letter*64})
+                records[path]=(path,m,out,path,cfg)
+                return path
+            # Put the successor first lexicographically: names and mtimes
+            # are not an authority or a version order.
+            newer=add("a",new);older=add("f",old)
+            def load(path,sha,admin,host):
+                self.assertEqual(sha,path.stem)
+                return records[path]
+            def run(path,sha,admin,host):
+                self.assertEqual(path,newer)
+                raise EOFError("lost original successor response")
+            with patch.object(entry,"_windows_host",return_value=True), \
+                 patch.object(entry,"protected",side_effect=lambda p,s:Path(p)), \
+                 patch.object(entry,"source_digest",return_value="a"*64), \
+                 patch.object(entry,"_load_installed_binding",side_effect=load), \
+                 patch.object(entry,"run_installed_batch",side_effect=run) as execute:
+                report=entry.scan_installed_projects(inbox,"admin")
+                self.assertEqual({r["status"] for r in report["projects"]},
+                    {"RETAINED_ADDITIVE_PREDECESSOR","ORIGINAL_PROJECT_UNRESOLVED"})
+                self.assertEqual([call.args[0] for call in execute.call_args_list],[newer])
+                self.assertTrue(older.exists())
+                execute.reset_mock()
+                # A same-project fork must not be chosen by length or name.
+                fork=copy.deepcopy(old)
+                fork["project"]["cases"][0]["trials"].append({"scope":{"operation_id":"three"}})
+                fork["operations"]["three"]={"preparation":"other"}
+                fork_path=add("b",fork)
+                self.assertEqual(entry.scan_installed_projects(inbox,"admin")["projects"][0]["status"],
+                                 "AMBIGUOUS_CURRENT_MANIFEST")
+                execute.assert_not_called()
+                fork_path.unlink()
+                # Changing an old operation composition is not append-only.
+                altered=copy.deepcopy(new)
+                altered["operations"]["one"]["preparation"]="altered"
+                records[newer]=(newer,records[newer][1],out,newer,altered)
+                self.assertEqual(entry.scan_installed_projects(inbox,"admin")["projects"][0]["status"],
+                                 "AMBIGUOUS_CURRENT_MANIFEST")
+                execute.assert_not_called()
+                # An original sealed inventory cannot be reopened or extended.
+                sealed=copy.deepcopy(old)
+                sealed["project"]["cases"][0]["sealed"]=True
+                records[older]=(older,records[older][1],out,older,sealed)
+                records[newer]=(newer,records[newer][1],out,newer,new)
+                self.assertEqual(entry.scan_installed_projects(inbox,"admin")["projects"][0]["status"],
+                                 "AMBIGUOUS_CURRENT_MANIFEST")
+                execute.assert_not_called()
