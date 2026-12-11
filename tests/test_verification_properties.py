@@ -77,3 +77,117 @@ def test_local_entry_boundary_sequences(calls):
             assert report["status"] in {"ACCESS_DENIED", "REQUEST_UNCONFIRMED"}
         if phase in {"folder", "task"} and code in {0x80070002, 0x80070003}:
             assert report["status"] == "NOT_FOUND_IN_QUERIED_SCOPE"
+
+
+# DT-020 MB06: independently model the original native operation suffix.
+# This is deliberately NOT the complete A01 raw-input journey. Reuse the
+# existing enrolled production composition and real stores, with only its
+# documented controlled OS/provider/vendor boundaries. Do not mock the
+# coordinator except to inject the explicit release-write failure.
+from hypothesis.stateful import precondition
+
+
+class OriginalNativeSettlementMachine(RuleBasedStateMachine):
+    def __init__(self):
+        super().__init__()
+        from test_ua_production_host import ProductionComposition
+        self.fixture = ProductionComposition(
+            "test_production_composition_wait_sign_solve_reopen_resume")
+        self.added_fixture = True
+        try:
+            self.fixture.setUp()
+        except BaseException:
+            self.fixture.doCleanups()
+            raise
+        self.phase = "READY"
+        self.original_job = None
+        self.original_summary = None
+
+    def teardown(self):
+        self.fixture.doCleanups()
+
+    def remember(self):
+        from pathlib import Path
+        f = self.fixture
+        self.original_job = f.c.get(operation_id="op")["job_id"]
+        self.original_summary = Path(
+            f.project["cases"][0]["trials"][0]["summary_path"]).read_bytes()
+
+    @precondition(lambda self: self.phase == "READY")
+    @rule()
+    def normal_completion(self):
+        assert self.fixture.execute(launch=True)["status"] == "APPROVED_CASES_COMPLETED"
+        self.remember()
+        self.phase = "SETTLED"
+
+    @precondition(lambda self: self.phase == "READY")
+    @rule()
+    def lose_release_write(self):
+        from unittest.mock import patch
+        from server.coordination import Coordinator
+        with patch.object(Coordinator, "release",
+                          side_effect=OSError("controlled lost release")):
+            with pytest.raises(OSError, match="controlled lost release"):
+                self.fixture.execute(launch=True)
+        self.remember()
+        self.phase = "TERMINAL_UNRELEASED"
+
+    @precondition(lambda self: self.phase == "TERMINAL_UNRELEASED")
+    @rule()
+    def reject_changed_original_summary(self):
+        from pathlib import Path
+        f = self.fixture
+        path = Path(f.project["cases"][0]["trials"][0]["summary_path"])
+        path.write_bytes(self.original_summary + b" ")
+        try:
+            with pytest.raises(PermissionError,
+                               match="terminal evidence does not bind protected summary"):
+                f.execute(launch=True, without_launchers=True)
+            assert not f.c.get(operation_id="op")["released"]
+        finally:
+            path.write_bytes(self.original_summary)
+
+    @precondition(lambda self: self.phase == "TERMINAL_UNRELEASED")
+    @rule()
+    def recover_in_new_runtime(self):
+        from server.runtime import Runtime
+        f = self.fixture
+        f.runtime.executor.shutdown()
+        f.runtime = Runtime(output_root=f.out)
+        f.addCleanup(f.runtime.executor.shutdown)
+        result = f.execute(launch=True, without_launchers=True)
+        assert result["status"] == "APPROVED_CASES_COMPLETED"
+        self.phase = "SETTLED"
+
+    @precondition(lambda self: self.phase == "SETTLED")
+    @rule()
+    def read_original_again(self):
+        result = self.fixture.execute(launch=True, without_launchers=True)
+        assert result["status"] == "APPROVED_CASES_COMPLETED"
+        assert result["scientific_acceptance"] == "NOT_ESTABLISHED"
+
+    @check_invariant()
+    def original_effects(self):
+        from pathlib import Path
+        from server.native_solve_accounting import NS
+        f = self.fixture
+        row = f.c.get(operation_id="op")
+        clock = f.clock.status()
+        if self.phase == "READY":
+            assert row is None
+            assert not f.workers
+            assert clock["verified_elapsed_ns"] == 0
+            return
+        assert row["job_id"] == self.original_job
+        assert bool(row["released"]) == (self.phase == "SETTLED")
+        assert clock["verified_elapsed_ns"] == 40 * NS
+        assert clock["remaining_settled_ns"] == 14360 * NS
+        assert not clock["pending_operations"]
+        assert len(f.workers) == 1
+        assert sorted(f.started_calls) == ["A05", "A07"]
+        assert Path(f.project["cases"][0]["trials"][0]["summary_path"]).read_bytes() == self.original_summary
+
+
+TestOriginalNativeSettlement = OriginalNativeSettlementMachine.TestCase
+TestOriginalNativeSettlement.settings = settings(
+    max_examples=8, stateful_step_count=8, deadline=None)
