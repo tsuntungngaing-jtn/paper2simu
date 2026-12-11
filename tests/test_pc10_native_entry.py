@@ -579,6 +579,10 @@ class EntryIntegration(unittest.TestCase):
             production = self.entry.run(self.policy)["production"]
         self.assertEqual(production["status"], "BLOCKED_OR_FAILED")
         self.assertFalse(production["resource_released"])
+        self.assertEqual(production["error"]["type"],"EOFError")
+        self.assertEqual(production["error"]["frames"][-1]["function"],"disappear")
+        self.assertTrue(production["error"]["frames"][-1]["file"].endswith("test_pc10_native_entry.py"))
+        self.assertGreater(production["error"]["frames"][-1]["line"],0)
         self.assertIn(production["operation_id"], production["case_clock"]["pending_operations"])
         created = list(ControlledWorker.created)
         with self.assertRaises((PermissionError, ValueError)):
@@ -742,6 +746,33 @@ class EntryIntegration(unittest.TestCase):
                 return res
         return Worker
 
+    def test_research_hold_preserves_original_runner_exception_and_claim(self):
+        from unittest.mock import patch
+        from server import pc10_research
+        import time
+        p=self.configure_research()
+        base=self.research_worker()
+        class Interrupted(base):
+            def solve_once(self, *, arm, started, returned, record):
+                arm({"phase":"ready"})
+                started({"at_ns":time.time_ns(),"phase":"call_started"})
+                self.job.code=7
+                self.job.exited.set()
+                raise EOFError("controlled original research return lost")
+        def run(*args,**kwargs):
+            return self.real_runner(*args,**kwargs,worker_factory=Interrupted)
+        with patch.object(pc10_research,"protected",side_effect=lambda p,sid:Path(p)), \
+             patch.object(self.entry,"run_one",side_effect=run):
+            final=self.entry.run(p)["production"]
+        self.assertEqual(final["status"],"HOLD_ORIGINAL_NATIVE_OPERATION")
+        diagnostic=final["native_diagnostic"]
+        self.assertEqual(diagnostic["error"]["type"],"EOFError")
+        self.assertEqual(diagnostic["error"]["frames"][-1]["function"],"solve_once")
+        self.assertFalse(diagnostic["resource_released"])
+        self.assertIn(final["operation_id"],final["clock"]["pending_operations"])
+        self.assertEqual(ControlledWorker.created.count(final["operation_id"]),1)
+        self.assertFalse(final["handoff"])
+
     def test_two_candidates_same_clock_lost_ack_and_restart(self):
         from unittest.mock import patch
         from server.orchestrator import ClosedLoopController
@@ -763,7 +794,7 @@ class EntryIntegration(unittest.TestCase):
             self.assertEqual(partial["budgets"]["solve_count"],0)
             result=self.entry.run(p)
             final=result["production"]
-            self.assertEqual(final["status"],"CANDIDATES_COMPLETED")
+            self.assertEqual(final["status"],"CANDIDATES_COMPLETED",final)
             self.assertEqual(final["clock"]["budget_ns"],14400*10**9)
             self.assertEqual(final["clock"]["unique_intervals"],2)
             self.assertGreater(final["clock"]["verified_elapsed_ns"],0)
