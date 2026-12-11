@@ -565,24 +565,69 @@ def run_installed_batch(manifest_path,manifest_sha256,administrator_sid,expected
                 native_execution_authorized=False)
 
 
+def _strict_manifest_successor(previous,current):
+    """Select a strictly additive locator, never grant permission.
+
+    Both inputs are already loaded from their protected content-addressed
+    manifest files. A strict prefix comparison is deliberately narrower
+    than deployment/index migration. The chosen entry still authenticates
+    the grant, roles, inventory, live decisions and original ledger.
+    Equal or divergent versions are ambiguous; do not fall back to an
+    older locator when the newest candidate is denied or unresolved.
+    """
+    _,old_manifest,_,_,old=previous
+    _,new_manifest,_,_,new=current
+    from .ua_case_cycle import project_grant
+    a=old["project"];b=new["project"]
+    if (a.get("schema")!=APPEND_SCHEMA or b.get("schema")!=APPEND_SCHEMA
+            or set(old_manifest)!=FIELDS or set(new_manifest)!=FIELDS
+            or project_grant(a)!=project_grant(b)):
+        return False
+    if ({k:v for k,v in old_manifest.items() if k not in {"host_config","roles"}}
+            !={k:v for k,v in new_manifest.items() if k not in {"host_config","roles"}}
+            or set(old_manifest["roles"])!=set(new_manifest["roles"])
+            or {k:v for k,v in old.items() if k not in {"project","operations"}}
+            !={k:v for k,v in new.items() if k not in {"project","operations"}}):
+        return False
+    if not a["cases"] or len(a["cases"])!=len(b["cases"]):
+        return False
+    advanced=False
+    for before,after in zip(a["cases"],b["cases"]):
+        x=before["trials"];y=after["trials"]
+        if (not isinstance(x,list) or not isinstance(y,list)
+                or type(before["sealed"]) is not bool or type(after["sealed"]) is not bool
+                or y[:len(x)]!=x or (before["sealed"] and after!=before)):
+            return False
+        advanced=advanced or len(y)>len(x) or (after["sealed"] and not before["sealed"])
+    if not advanced:
+        return False
+    def inventory(project):
+        return [t["scope"]["operation_id"] for case in project["cases"] for t in case["trials"]]
+    old_ids=inventory(a);new_ids=inventory(b)
+    return (len(set(old_ids))==len(old_ids) and len(set(new_ids))==len(new_ids)
+            and set(old["operations"])==set(old_ids) and set(new["operations"])==set(new_ids)
+            and all(new["operations"].get(k)==v for k,v in old["operations"].items()))
+
+
 def scan_installed_projects(root,administrator_sid,expected_execution_host=None):
     """Advance already-published manifests using the original writer entry.
 
     The publisher's protected content-addressed directory is the intake.
     No new queue or authorization is inferred from a file. Old deployment
-    manifests are retained, and multiple current manifests of one original
-    project are ambiguous rather than competing execution requests.
+    manifests are retained. Only a unique strict additive successor may be
+    selected among current manifests; equal or divergent versions hold.
     """
     from .ua_case_cycle import project_sha256
     require(_windows_host(),"actual local installed execution host required")
     root=protected(root,administrator_sid);protected(root.parent,administrator_sid)
     require(root.is_dir(),"original private installed manifest directory required")
     observed_source=source_digest()
-    reports=[];groups={}
+    reports=[];groups={};loaded={}
     for path in sorted(root.glob("*.json")):
         try:
             require(digest(path.stem),"exact content-addressed installed manifest required")
-            _,m,output,_,cfg=_load_installed_binding(path,path.stem,administrator_sid,expected_execution_host)
+            binding=_load_installed_binding(path,path.stem,administrator_sid,expected_execution_host)
+            _,m,output,_,cfg=binding
             require(not root.is_relative_to(output) and not output.is_relative_to(root),
                     "manifest intake overlaps native outputs")
             project=cfg["project"];pid=project_sha256(project)
@@ -591,15 +636,28 @@ def scan_installed_projects(root,administrator_sid,expected_execution_host=None)
                                     status="DEPLOYMENT_INCOMPATIBLE",native_execution="NOT_RUN"))
                 continue
             groups.setdefault(pid,[]).append(path)
+            loaded[path]=binding
         except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError) as exc:
             reports.append(dict(manifest=path.name,status="MANIFEST_BLOCKED",
                                 error_type=type(exc).__name__,native_execution="NOT_RUN"))
     for pid,paths in groups.items():
         if len(paths)!=1:
-            reports.append(dict(project_sha256=pid,manifests=[p.name for p in paths],
-                                status="AMBIGUOUS_CURRENT_MANIFEST",native_execution="NOT_RUN"))
-            continue
-        path=paths[0]
+            try:
+                successors=[p for p in paths if all(
+                    q==p or _strict_manifest_successor(loaded[q],loaded[p]) for q in paths)]
+            except (ValueError,TypeError,KeyError,AttributeError):
+                successors=[]
+            if len(successors)!=1:
+                reports.append(dict(project_sha256=pid,manifests=[p.name for p in paths],
+                                    status="AMBIGUOUS_CURRENT_MANIFEST",native_execution="NOT_RUN"))
+                continue
+            path=successors[0]
+            for predecessor in paths:
+                if predecessor!=path:
+                    reports.append(dict(manifest=predecessor.name,project_sha256=pid,
+                        status="RETAINED_ADDITIVE_PREDECESSOR",native_execution="NOT_RUN"))
+        else:
+            path=paths[0]
         try:
             require(source_digest()==observed_source,"deployment changed during batch scan")
             result=run_installed_batch(path,path.stem,administrator_sid,expected_execution_host)
