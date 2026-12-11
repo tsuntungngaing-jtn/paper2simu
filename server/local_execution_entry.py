@@ -215,6 +215,8 @@ def _service_action(task,entry,administrator_sid,*,dynamic_role=False):
 def ensure_enrolled_services(layout_ref,administrator_sid,*,protect=None,role_ref=None):
     """Start existing pinned services, never register, elevate or infer isolation.
 
+    A generated role may select an existing site-pinned parameterized task;
+    the ordinary fixed-action sweep must never start it without arguments.
     A Run request is unverified. Unknown requests are not repeated within
     a pass; a later pass observes actual scheduler state with ignore-new.
     """
@@ -255,7 +257,7 @@ def ensure_enrolled_services(layout_ref,administrator_sid,*,protect=None,role_re
                 and role["role"] in {"A05","A07"}
                 and len({role["role_sid"],role["writer_sid"],administrator_sid})==3
                 and path.name==role_ref["sha256"]+".json"
-                and not any(c in str(path) for c in ('"', "\\r", "\\n", "$(")),
+                and not any(c in str(path) for c in ('"', "\r", "\n", "$(")),
                 "exact protected generated scientific role configuration required")
         entries=[e for e in entries if e["kind"]=="role" and e["service_sid"]==role["role_sid"]]
         require(len(entries)==1,"exact one existing enrolled dynamic role task required")
