@@ -103,6 +103,13 @@ ROUTE_MUTANTS = {
         'if installed is not None and route not in installed:', 'if False:'),
 }
 STRICT_ENTRY_MUTANTS = {
+    'manifest_successor_ignore_original_operation': ('ua_host_entry.py',
+        'and all(new["operations"].get(k)==v for k,v in old["operations"].items()))',
+        'and True)'),
+    'manifest_successor_ignore_sealed_original': ('ua_host_entry.py',
+        'or y[:len(x)]!=x or (before["sealed"] and after!=before)):',
+        'or y[:len(x)]!=x):'),
+
     'installed_scan_accept_ambiguous_manifest': ('ua_host_entry.py',
         '        if len(paths)!=1:\n            reports.append', '        if False:\n            reports.append'),
     'strict_batch_stop_after_first_case': ('ua_host_entry.py',
