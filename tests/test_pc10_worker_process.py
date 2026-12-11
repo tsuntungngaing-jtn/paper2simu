@@ -4,12 +4,13 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
 from types import SimpleNamespace
 
-from server.pc10_comsol_host import OwnedComsolWorker
+from server.pc10_comsol_host import OwnedComsolWorker, ReturnedSolverError
 from server.pc10_comsol_worker import serve
 
 
@@ -34,7 +35,9 @@ def child(pipe, scenario, result_path, hello=None):
 
     adapter = SimpleNamespace(
         client=SimpleNamespace(version="6.4", java=SimpleNamespace(getComsolVersion=lambda: "test-build")),
-        sequence=SimpleNamespace(tag=lambda: "sol1"), solve_once=solve)
+        sequence=SimpleNamespace(tag=lambda: "sol1", runAll=solve), state="held")
+    from server.comsol_held_solve import HeldComsolSolve
+    adapter.solve_once = HeldComsolSolve.solve_once.__get__(adapter)
 
     def save(_):
         if scenario == "save_error":
@@ -103,7 +106,7 @@ class LedgerTestWorker(OwnedComsolWorker):
 class WorkerProcess(unittest.TestCase):
     def test_actual_pipe_distinguishes_return_failure_and_missing_ack(self):
         ctx = multiprocessing.get_context("spawn")
-        for scenario in ("normal", "solve_error", "save_error", "crash"):
+        for scenario in ("normal", "solve_error", "save_error", "crash", "denied"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "controlled-result"
                 host_pipe, child_pipe = ctx.Pipe()
@@ -111,12 +114,14 @@ class WorkerProcess(unittest.TestCase):
                 worker.start()
                 child_pipe.close()
                 try:
-                    host = OwnedComsolWorker.__new__(OwnedComsolWorker)
+                    host = OwnedComsolWorker(python=sys.executable,
+                        scope={"operation_id": "fixture-op", "model_sha256": "a"*64,
+                               "output_root": directory},
+                        row={"operation_id": "fixture-op"}, run_id="fixture-run",
+                        preparation={"mph_sha256": "a"*64, "output_root": directory},
+                        recheck=lambda: None)
                     host.connection = host_pipe
-                    host.job = SimpleNamespace(pid=worker.pid, active=worker.is_alive)
-                    host.recheck = lambda: None
-                    host.events = []
-                    host.call_return = None
+                    host.job = ProcessHandle(worker)
                     host._send({"action": "prepare"})
                     record = lambda kind, payload: None
                     self.assertTrue(host._ok(host._receive("prepare", record))["held"])
@@ -125,14 +130,32 @@ class WorkerProcess(unittest.TestCase):
                         host.solve_once(arm=lambda _: phases.append("arm"),
                                         started=lambda _: phases.append("start"),
                                         returned=lambda _: phases.append("return"), record=record)
-                    if scenario == "crash":
+                    if scenario == "denied":
+                        checks = []
+                        def recheck():
+                            checks.append(True)
+                            if len(checks) == 2:
+                                raise PermissionError("final observation denied")
+                        host.recheck = recheck
+                        with self.assertRaisesRegex(PermissionError, "final observation denied"):
+                            host.solve_once(arm=lambda _: phases.append("arm"),
+                                            before_release=lambda: phases.append("commit"),
+                                            started=lambda _: phases.append("start"),
+                                            returned=lambda _: phases.append("return"),record=record)
+                        self.assertEqual(checks, [True, True])
+                        self.assertEqual(phases, ["arm"])
+                        host_pipe.close()  # the real held peer sees EOF before release
+                    elif scenario == "crash":
                         with self.assertRaises((EOFError, OSError)):
                             dispatch()
                         self.assertEqual(phases, ["arm", "start"])
+                        self.assertIsNone(host.call_return)
                     elif scenario == "solve_error":
-                        with self.assertRaisesRegex(RuntimeError, "controlled numerical error"):
+                        with self.assertRaisesRegex(ReturnedSolverError, "controlled numerical error"):
                             dispatch()
                         self.assertEqual(phases, ["arm", "start", "return"])
+                        self.assertEqual(host.call_return["phase"], "call_return")
+                        self.assertIs(host.call_return["ok"], False)
                     else:
                         dispatch()
                         self.assertEqual(phases, ["arm", "start", "return"])

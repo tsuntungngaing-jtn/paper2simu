@@ -90,7 +90,7 @@ class RunAudit:
         with self.lock:
             self.seq += 1
             event = dict(kind=kind, payload=payload, host=self.host, policy_sha256=self.policy_sha,
-                         observed_ns=time.time_ns(), observed_mono_ns=time.monotonic_ns())
+                         observed_ns=time.time_ns(), observed_mono_ns=time.perf_counter_ns())
             path = self.folder / ("%06d.json" % self.seq)
             durable(path, event)
             return dict(path=str(path), sha256=sha_file(path))
@@ -434,11 +434,11 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
     armed = {}
     started_event = {}
     returned_event = {}
-    outer_deadline = time.monotonic_ns() + max(0, scope["expires_ns"] - time.time_ns())
+    outer_deadline = time.perf_counter_ns() + max(0, scope["expires_ns"] - time.time_ns())
     def terminate(reason):
         with stop_lock:
             if not stop_state:
-                stop_state.update(reason=reason, requested_ns=time.time_ns(), requested_mono_ns=time.monotonic_ns())
+                stop_state.update(reason=reason, requested_ns=time.time_ns(), requested_mono_ns=time.perf_counter_ns())
             try:
                 if worker.controller is not None and worker.job.active():
                     worker.controller.owned_stop(row["job_id"], op["run_id"])
@@ -463,7 +463,7 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
             finished.wait(.2)
     def verify_launch():
         policy.recheck()
-        require(not stop_state and time.monotonic_ns() < outer_deadline, "owned operation stopped/expired")
+        require(not stop_state and time.perf_counter_ns() < outer_deadline, "owned operation stopped/expired")
         actual = c.get(job_id=row["job_id"])
         require(actual and not actual["released"] and actual["owner"] == row["owner"],
                 "original claim lost")
@@ -486,7 +486,7 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
                      case_id=op["case_id"], grant_sha256=grant)
         clock_event("reserve", event, row)
     watch = Thread(target=watchdog, daemon=True, name="owned-native-policy-observer")
-    outer_timer = Timer(max(0, outer_deadline - time.monotonic_ns()) / NS,
+    outer_timer = Timer(max(0, outer_deadline - time.perf_counter_ns()) / NS,
                         lambda: terminate("OUTER_CAP_OR_AUTHORIZATION"))
     outer_timer.daemon = True
     outer_timer.start()
@@ -518,18 +518,18 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
         def arm(ready):
             nonlocal solve_timer
             require(not armed and not stop_state, "duplicate/expired barrier")
-            now = time.monotonic_ns()
+            now = time.perf_counter_ns()
             # Before the release message, arm an independent conservative
             # stop boundary. Never extend it using a later worker timestamp.
             data = dict(ready=ready, armed_ns=time.time_ns(), armed_mono_ns=now,
                         deadline_mono_ns=min(outer_deadline, now + remaining))
             record("watchdog_armed_before_release", data)
             armed.update(data)
-            solve_timer = Timer(max(0, armed["deadline_mono_ns"] - time.monotonic_ns()) / NS,
+            solve_timer = Timer(max(0, armed["deadline_mono_ns"] - time.perf_counter_ns()) / NS,
                                 solve_deadline)
             solve_timer.daemon = True
             solve_timer.start()
-            require(time.monotonic_ns() < armed["deadline_mono_ns"] and not stop_state,
+            require(time.perf_counter_ns() < armed["deadline_mono_ns"] and not stop_state,
                     "budget expired before solver release")
         def started(obs):
             require(armed and not started_event, "unexpected start without barrier")
@@ -537,11 +537,17 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
             clock_event("start", native_event(obs["at_ns"], obs), obs)
         def returned(obs):
             require(started_event and not returned_event, "unbound return")
-            returned_event.update(obs)
             if solve_timer is not None:
                 solve_timer.cancel()
             if production:
-                clock_event("end", native_event(obs["call_end_ns"], obs), obs)
+                require(type(obs.get("call_start_ns")) is int
+                        and started_event["at_ns"] <= obs["call_start_ns"] <= obs["call_end_ns"],
+                        "native call interval outside observed boundaries")
+                event = dict(native_event(obs["call_end_ns"], obs), call_start_ns=obs["call_start_ns"])
+                from .persistent_native_clock import observed_duration
+                event["elapsed_mono_ns"] = observed_duration(obs)
+                clock_event("end", event, obs)
+            returned_event.update(obs)
         worker.solve_once(arm=arm, started=started, returned=returned, record=record)
         if op["mode"] == "stop":
             raise RuntimeError("fixture returned before forced stop; deadline NOT_VERIFIED")
@@ -554,7 +560,14 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
                 and saved.get("result_sha256") == sha_file(target),
                 "saved solution reopen or original output digest unverified")
     except BaseException as exc:
-        error = {"type": type(exc).__name__, "message": str(exc)[:8192]}
+        # Preserve the causal source frames before cleanup changes the active
+        # exception. No locals, credentials, source-file contents or new
+        # permission are collected. The original summary retains this error.
+        from traceback import extract_tb
+        frames = extract_tb(exc.__traceback__)
+        error = {"type": type(exc).__name__, "message": str(exc)[:8192],
+                 "frames": [{"file": frame.filename, "line": frame.lineno,
+                             "function": frame.name} for frame in frames[-64:]]}
         record("error", error)
         terminate("EXECUTION_ERROR")
     finally:
@@ -569,7 +582,7 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
                     terminate("EXIT_UNCONFIRMED")
                     raise RuntimeError("owned process exit not confirmed")
                 proof = worker.controller.verify_terminal(scope, row, op["run_id"])
-                exit_mono = time.monotonic_ns()
+                exit_mono = time.perf_counter_ns()
                 record("owned_terminal", dict(proof, exit_observed_mono_ns=exit_mono))
         finally:
             finished.set()
@@ -781,28 +794,9 @@ def run_queue(path):
 
 
 def request_registered_run(policy_sha256):
-    """Request an existing fixed action. Task Scheduler enforces the caller ACL."""
-    import re
-    require(isinstance(policy_sha256, str) and re.fullmatch("[0-9a-f]{64}", policy_sha256),
-            "exact registered policy SHA-256 required")
-    import win32com.client
-    import pywintypes
-    try:
-        scheduler = win32com.client.Dispatch("Schedule.Service")
-        scheduler.Connect()
-        task = scheduler.GetFolder(r"\Paper2Simu").GetTask("run-" + policy_sha256)
-        # The caller supplies no action arguments or principal.
-        instance = task.Run(None)
-    except pywintypes.com_error as exc:
-        code = exc.hresult & 0xffffffff
-        if code == 0x80070005:
-            raise PermissionError("fixed action access denied by Task Scheduler") from exc
-        if code in {0x80070002, 0x80070003}:
-            raise FileNotFoundError("original fixed action is not enrolled or visible") from exc
-        raise RuntimeError(f"fixed action request unconfirmed (HRESULT 0x{code:08X}); "
-                           "inspect the original task and operation before retrying") from exc
-    return {"status": "REGISTERED_ACTION_REQUESTED", "instance": str(instance.InstanceGuid),
-            "policy_sha256": policy_sha256, "native_execution": "UNVERIFIED"}
+    """Request the existing local fixed action; Task Scheduler enforces ACL."""
+    from .local_execution_entry import request_fixed_action
+    return request_fixed_action(policy_sha256)
 
 
 def recover_native_operation(request_path, trust_path, trust_sha256):
@@ -933,7 +927,7 @@ def recover_native_operation(request_path, trust_path, trust_sha256):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue", "request-run", "run-registered", "recover-native"])
+    parser.add_argument("command", choices=["identity", "prepare-registration", "register", "attach-phase-review", "attach-window", "check", "progress", "run", "run-fixtures", "run-queue", "discover-run", "request-run", "run-registered", "recover-native"])
     parser.add_argument("--policy-sha256", help="digest bound to the registered fixed action")
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--request", type=Path)
@@ -952,6 +946,8 @@ def main():
         if args.command == "identity":
             from .pc10_native_policy import deployment_identity, windows_identity
             result = dict(host=windows_identity(), **deployment_identity(), native_execution_authorized=False)
+            from .local_execution_entry import package_entry_inventory
+            result["local_entry_components"] = package_entry_inventory()
             if args.skill is not None:
                 path=canonical(args.skill)
                 require(path.is_file(),"exact installed Skill file required")
@@ -970,6 +966,9 @@ def main():
             if not (args.request and args.recovery_trust and args.recovery_trust_sha256 and args.approve):
                 parser.error("recover-native requires --request --recovery-trust --recovery-trust-sha256 --approve")
             result=recover_native_operation(args.request,args.recovery_trust,args.recovery_trust_sha256)
+        elif args.command == "discover-run":
+            from .local_execution_entry import discover_fixed_action
+            result = discover_fixed_action(args.policy_sha256)
         elif args.command == "request-run":
             result = request_registered_run(args.policy_sha256)
         elif args.command == "run-registered":
@@ -1044,7 +1043,10 @@ def main():
         if args.command=="prepare-registration" and result["status"]=="REGISTRATION_DRAFT_BLOCKED":
             parser.exit(2)
     except (ValueError, PermissionError, OSError, RuntimeError) as exc:
-        parser.exit(1, json.dumps({"status": "BLOCKED", "error": str(exc)}, ensure_ascii=False) + "\n")
+        result = {"status": "BLOCKED", "error": str(exc)}
+        if getattr(exc, "entry_discovery", None) is not None:
+            result["entry_discovery"] = exc.entry_discovery
+        parser.exit(1, json.dumps(result, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":

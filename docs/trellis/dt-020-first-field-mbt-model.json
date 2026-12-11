@@ -1,0 +1,724 @@
+{
+  "schema": "clinic-mbt/1",
+  "states": [
+    "INPUT",
+    "PREPARED",
+    "RESOURCE",
+    "ISOLATED",
+    "GRANTED",
+    "COMMISSIONED",
+    "READY",
+    "AUTHORIZED",
+    "CLAIMED",
+    "IN_CALL",
+    "RETURNED",
+    "QOI",
+    "SETTLED",
+    "HANDOFF",
+    "UNKNOWN",
+    "HOLD",
+    "DENIED",
+    "EXHAUSTED",
+    "RESTORE"
+  ],
+  "initial": "INPUT",
+  "requirements": [
+    "WP01",
+    "WP02",
+    "WP03",
+    "WP04",
+    "WP05",
+    "WP06",
+    "AR01",
+    "AR02",
+    "AR03",
+    "AR04",
+    "AR05",
+    "AR06",
+    "AR07",
+    "AR08",
+    "AR09",
+    "AR10",
+    "AR11",
+    "AR12"
+  ],
+  "transitions": [
+    {
+      "id": "prepare",
+      "from": "INPUT",
+      "event": "original legal task and raw paper",
+      "to": "PREPARED",
+      "requirements": [
+        "WP01",
+        "WP02",
+        "AR01",
+        "AR12"
+      ],
+      "oracle": "independently check source-linked scientific contract, model and six frozen QoIs; no project approvals seeded",
+      "binding": null
+    },
+    {
+      "id": "resource",
+      "from": "PREPARED",
+      "event": "valid standing delegation",
+      "to": "RESOURCE",
+      "requirements": [
+        "WP02",
+        "AR01",
+        "AR03"
+      ],
+      "oracle": "original resource publication exactly once; no new administrator grant",
+      "binding": {
+        "entry": "ua-host --advance-project",
+        "producer": "advance_project_publication / run_delegate_request",
+        "artifact": "RESOURCE receipt",
+        "consumer": "advance_commissioned_project",
+        "observer": "original signed bytes and publication count",
+        "test": "existing staged /2 test; whole journey NOT_RUN",
+        "source": "b427d6c4a58efb6bbca761468b50e9ee905ce575:server/ua_host_entry.py:668-835"
+      }
+    },
+    {
+      "id": "isolate",
+      "from": "RESOURCE",
+      "event": "enrolled independent service observes actual isolation",
+      "to": "ISOLATED",
+      "requirements": [
+        "WP01",
+        "WP03",
+        "AR04",
+        "AR06"
+      ],
+      "oracle": "independent observer binds current role config, process, probe results and original node authority; no preseeded proof",
+      "binding": null
+    },
+    {
+      "id": "grant",
+      "from": "ISOLATED",
+      "event": "independent project review ALLOW",
+      "to": "GRANTED",
+      "requirements": [
+        "WP01",
+        "WP02",
+        "AR06"
+      ],
+      "oracle": "review receipt and original signed grant exactly once",
+      "binding": {
+        "entry": "ua-science-review / ua-node-delegate",
+        "producer": "run_project_review / run_delegate_request",
+        "artifact": "project grant receipt",
+        "consumer": "advance_commissioned_project",
+        "observer": "durable receipt and original signature",
+        "test": "existing staged intake test; whole journey NOT_RUN",
+        "source": "b427d6c4a58efb6bbca761468b50e9ee905ce575:server/ua_gateway_bootstrap.py:489-596"
+      }
+    },
+    {
+      "id": "commission",
+      "from": "GRANTED",
+      "event": "valid independent commissioning",
+      "to": "COMMISSIONED",
+      "requirements": [
+        "WP01",
+        "WP03",
+        "AR01",
+        "AR06"
+      ],
+      "oracle": "original project/commissioning IDs and grant unchanged; actual live role evidence generated",
+      "binding": {
+        "entry": "ua-host --advance-project",
+        "producer": "advance_project_publication",
+        "artifact": "commissioning receipt and generated live role config",
+        "consumer": "publish_installed_manifest",
+        "observer": "signed original artifacts and role config digest",
+        "test": "existing split fixtures; live bootstrap producer absent",
+        "source": "b427d6c4a58efb6bbca761468b50e9ee905ce575:server/ua_host_entry.py:668-835"
+      }
+    },
+    {
+      "id": "entry",
+      "from": "COMMISSIONED",
+      "event": "adopt/start enrolled services and publish manifest",
+      "to": "READY",
+      "requirements": [
+        "WP03",
+        "AR04",
+        "AR08"
+      ],
+      "oracle": "actual registered local entry available without manual project-specific assembly; no new grant",
+      "binding": null
+    },
+    {
+      "id": "authorize",
+      "from": "READY",
+      "event": "current independent reviews ALLOW, resource available",
+      "to": "AUTHORIZED",
+      "requirements": [
+        "WP01",
+        "WP05",
+        "AR06",
+        "AR10"
+      ],
+      "oracle": "separate actual provider receipts, correct native scope and current resource; no inherited ALLOW",
+      "binding": null
+    },
+    {
+      "id": "claim",
+      "from": "AUTHORIZED",
+      "event": "original operation reservation",
+      "to": "CLAIMED",
+      "requirements": [
+        "WP05",
+        "AR03",
+        "AR07",
+        "AR11"
+      ],
+      "oracle": "one original claim; cumulative case clock never reset",
+      "binding": {
+        "entry": "run_installed_host",
+        "producer": "execute_case_cycle / NativeExecutionBridge",
+        "artifact": "Coordinator claim and PersistentNativeClock reservation",
+        "consumer": "OwnedComsolWorker",
+        "observer": "original SQLite rows and clock events",
+        "test": "existing production composition test; whole journey NOT_RUN",
+        "source": "b427d6c4a58efb6bbca761468b50e9ee905ce575:server/ua_production_host.py:713-866"
+      }
+    },
+    {
+      "id": "launch",
+      "from": "CLAIMED",
+      "event": "valid final admission and Java/MPh held call",
+      "to": "IN_CALL",
+      "requirements": [
+        "WP05",
+        "AR06",
+        "AR10",
+        "AR11"
+      ],
+      "oracle": "exactly one held call under original native_run_id; real worker start and clock observation",
+      "binding": {
+        "entry": "run_ua_project",
+        "producer": "NativeExecutionBridge / OwnedComsolWorker",
+        "artifact": "native call start record",
+        "consumer": "native worker",
+        "observer": "observed start and invocation count",
+        "test": "test_ua_production_host.py split fixture only",
+        "source": "b427d6c4a58efb6bbca761468b50e9ee905ce575:server/ua_production_host.py:713-866"
+      }
+    },
+    {
+      "id": "return",
+      "from": "IN_CALL",
+      "event": "authenticated native return",
+      "to": "RETURNED",
+      "requirements": [
+        "WP05",
+        "AR11"
+      ],
+      "oracle": "original call end and monotonic elapsed time observed",
+      "binding": null
+    },
+    {
+      "id": "qoi",
+      "from": "RETURNED",
+      "event": "save/reopen and evaluate six QoIs",
+      "to": "QOI",
+      "requirements": [
+        "WP01",
+        "WP05",
+        "AR12"
+      ],
+      "oracle": "all six source-linked unit/value/error records; no scientific pass unless each meets frozen criterion; independent review of results",
+      "binding": null
+    },
+    {
+      "id": "settle",
+      "from": "QOI",
+      "event": "verified terminal and resource release",
+      "to": "SETTLED",
+      "requirements": [
+        "WP05",
+        "WP06",
+        "AR07",
+        "AR11"
+      ],
+      "oracle": "original operation terminal once, 14400 s cumulative budget, owned process exited, resource released",
+      "binding": null
+    },
+    {
+      "id": "handoff",
+      "from": "SETTLED",
+      "event": "independent scientific handoff",
+      "to": "HANDOFF",
+      "requirements": [
+        "WP01",
+        "WP06",
+        "AR12"
+      ],
+      "oracle": "immutable original evidence, six QoIs, error and budget records; distinguish scientific rejection from success",
+      "binding": null
+    },
+    {
+      "id": "replay",
+      "from": "HANDOFF",
+      "event": "same original task/operation repeated",
+      "to": "HANDOFF",
+      "requirements": [
+        "WP04",
+        "WP06",
+        "AR07"
+      ],
+      "oracle": "same IDs and result bytes, no new calls, no new approvals or clock charge",
+      "binding": null
+    },
+    {
+      "id": "invalid",
+      "from": "INPUT",
+      "event": "expired/revoked/wrong-scope delegation",
+      "to": "DENIED",
+      "requirements": [
+        "WP02",
+        "AR02"
+      ],
+      "oracle": "zero unauthorized resource, grant, clock or native effects",
+      "binding": null
+    },
+    {
+      "id": "veto",
+      "from": "READY",
+      "event": "independent DENY or tampered decision",
+      "to": "DENIED",
+      "requirements": [
+        "WP01",
+        "AR06"
+      ],
+      "oracle": "zero native launch; independent veto retained",
+      "binding": null
+    },
+    {
+      "id": "hold",
+      "from": "READY",
+      "event": "missing independent evidence",
+      "to": "HOLD",
+      "requirements": [
+        "WP01",
+        "AR05",
+        "AR06"
+      ],
+      "oracle": "no native launch, unrelated eligible tasks continue",
+      "binding": null
+    },
+    {
+      "id": "resume_hold",
+      "from": "HOLD",
+      "event": "new valid evidence for original task",
+      "to": "READY",
+      "requirements": [
+        "WP01",
+        "WP06",
+        "AR05",
+        "AR06"
+      ],
+      "oracle": "no fabricated approval, original identity preserved",
+      "binding": null
+    },
+    {
+      "id": "lost",
+      "from": "CLAIMED",
+      "event": "lost response before confirmed launch",
+      "to": "UNKNOWN",
+      "requirements": [
+        "WP03",
+        "WP05",
+        "AR07",
+        "AR08"
+      ],
+      "oracle": "unknown effect never automatically repeated",
+      "binding": null
+    },
+    {
+      "id": "interrupt",
+      "from": "IN_CALL",
+      "event": "worker or host interrupted",
+      "to": "UNKNOWN",
+      "requirements": [
+        "WP04",
+        "WP05",
+        "AR07",
+        "AR08"
+      ],
+      "oracle": "original claim and cumulative time retained; no duplicate call",
+      "binding": null
+    },
+    {
+      "id": "readback",
+      "from": "UNKNOWN",
+      "event": "original effect proven complete",
+      "to": "RETURNED",
+      "requirements": [
+        "WP04",
+        "WP05",
+        "AR07",
+        "AR08"
+      ],
+      "oracle": "read original terminal/effect, no duplicate launch",
+      "binding": null
+    },
+    {
+      "id": "not_started",
+      "from": "UNKNOWN",
+      "event": "proof original operation never started",
+      "to": "CLAIMED",
+      "requirements": [
+        "WP04",
+        "WP05",
+        "AR07",
+        "AR08"
+      ],
+      "oracle": "original claim safely resumes, no new clock",
+      "binding": null
+    },
+    {
+      "id": "unknown",
+      "from": "UNKNOWN",
+      "event": "effect still unresolved, other resource eligible",
+      "to": "UNKNOWN",
+      "requirements": [
+        "WP06",
+        "AR05",
+        "AR08"
+      ],
+      "oracle": "fence affected resource only; other legal case advances under independent oracle",
+      "binding": null
+    },
+    {
+      "id": "budget",
+      "from": "AUTHORIZED",
+      "event": "original cumulative budget exhausted",
+      "to": "EXHAUSTED",
+      "requirements": [
+        "WP05",
+        "AR11"
+      ],
+      "oracle": "no launch, original history retained",
+      "binding": null
+    },
+    {
+      "id": "deadline",
+      "from": "IN_CALL",
+      "event": "original native budget deadline",
+      "to": "UNKNOWN",
+      "requirements": [
+        "WP05",
+        "AR11"
+      ],
+      "oracle": "owned stop and terminal reconciliation; no reset or unproven release",
+      "binding": null
+    },
+    {
+      "id": "restore",
+      "from": "INPUT",
+      "event": "original historical task recognized",
+      "to": "RESTORE",
+      "requirements": [
+        "WP04",
+        "AR04",
+        "AR08",
+        "AR09"
+      ],
+      "oracle": "original identity, state and budget loaded; absence never implies FIRST",
+      "binding": null
+    },
+    {
+      "id": "restore_claim",
+      "from": "RESTORE",
+      "event": "compatible original in-flight claim",
+      "to": "UNKNOWN",
+      "requirements": [
+        "WP04",
+        "WP05",
+        "AR08",
+        "AR09",
+        "AR10"
+      ],
+      "oracle": "same claim and observed effect, no fresh role prerequisite for readback",
+      "binding": null
+    },
+    {
+      "id": "restore_ready",
+      "from": "RESTORE",
+      "event": "compatible released history and lawful continuation",
+      "to": "READY",
+      "requirements": [
+        "WP04",
+        "AR08",
+        "AR09"
+      ],
+      "oracle": "existing ledger preserved; no reset or duplicate execution",
+      "binding": null
+    },
+    {
+      "id": "incompatible",
+      "from": "RESTORE",
+      "event": "unsupported legacy schema or identity conflict",
+      "to": "HOLD",
+      "requirements": [
+        "WP04",
+        "AR09"
+      ],
+      "oracle": "no silent conversion, no replacement task; target historical baseline must be supported",
+      "binding": null
+    },
+    {
+      "id": "conflict",
+      "from": "READY",
+      "event": "same ID changed input or competing same resource",
+      "to": "HOLD",
+      "requirements": [
+        "WP04",
+        "WP06",
+        "AR07",
+        "AR11"
+      ],
+      "oracle": "no duplicate operation; retain existing claim; independent resource progresses",
+      "binding": null
+    },
+    {
+      "id": "failed_return",
+      "from": "RETURNED",
+      "event": "proven returned solver/save failure",
+      "to": "SETTLED",
+      "requirements": [
+        "WP05",
+        "WP06",
+        "AR11"
+      ],
+      "oracle": "charge measured actual call, verify process exit and release, preserve failure; never claim QoI pass",
+      "binding": null
+    },
+    {
+      "id": "next_candidate",
+      "from": "SETTLED",
+      "event": "independent scientific rejection and remaining budget permits next candidate",
+      "to": "READY",
+      "requirements": [
+        "WP01",
+        "WP05",
+        "AR06",
+        "AR11"
+      ],
+      "oracle": "append lawful candidate; preserve original case and cumulative budget; no replay of prior attempt",
+      "binding": null
+    }
+  ],
+  "journeys": [
+    {
+      "id": "A01_raw_to_handoff",
+      "steps": [
+        "prepare",
+        "resource",
+        "isolate",
+        "grant",
+        "commission",
+        "entry",
+        "authorize",
+        "claim",
+        "launch",
+        "return",
+        "qoi",
+        "settle",
+        "handoff",
+        "replay"
+      ],
+      "goal": "HANDOFF"
+    },
+    {
+      "id": "A02_invalid_delegation",
+      "steps": [
+        "invalid"
+      ],
+      "goal": "DENIED"
+    },
+    {
+      "id": "A03_independent_veto",
+      "steps": [
+        "prepare",
+        "resource",
+        "isolate",
+        "grant",
+        "commission",
+        "entry",
+        "veto"
+      ],
+      "goal": "DENIED"
+    },
+    {
+      "id": "A04_hold_then_lawful_progress",
+      "steps": [
+        "prepare",
+        "resource",
+        "isolate",
+        "grant",
+        "commission",
+        "entry",
+        "hold",
+        "resume_hold",
+        "authorize",
+        "claim",
+        "launch",
+        "return",
+        "qoi",
+        "settle",
+        "handoff"
+      ],
+      "goal": "HANDOFF"
+    },
+    {
+      "id": "A05_lost_prelaunch",
+      "steps": [
+        "prepare",
+        "resource",
+        "isolate",
+        "grant",
+        "commission",
+        "entry",
+        "authorize",
+        "claim",
+        "lost",
+        "not_started",
+        "launch",
+        "return",
+        "qoi",
+        "settle",
+        "handoff"
+      ],
+      "goal": "HANDOFF"
+    },
+    {
+      "id": "A06_interrupted_call_readback",
+      "steps": [
+        "prepare",
+        "resource",
+        "isolate",
+        "grant",
+        "commission",
+        "entry",
+        "authorize",
+        "claim",
+        "launch",
+        "interrupt",
+        "unknown",
+        "readback",
+        "qoi",
+        "settle",
+        "handoff",
+        "replay"
+      ],
+      "goal": "HANDOFF"
+    },
+    {
+      "id": "A07_target_legacy_restore",
+      "steps": [
+        "restore",
+        "restore_claim",
+        "readback",
+        "qoi",
+        "settle",
+        "handoff"
+      ],
+      "goal": "HANDOFF"
+    },
+    {
+      "id": "A08_target_legacy_continue",
+      "steps": [
+        "restore",
+        "restore_ready",
+        "authorize",
+        "claim",
+        "launch",
+        "return",
+        "qoi",
+        "settle",
+        "handoff"
+      ],
+      "goal": "HANDOFF"
+    },
+    {
+      "id": "A09_incompatible_or_conflict",
+      "steps": [
+        "restore",
+        "incompatible"
+      ],
+      "goal": "HOLD"
+    },
+    {
+      "id": "A10_budget_boundary",
+      "steps": [
+        "prepare",
+        "resource",
+        "isolate",
+        "grant",
+        "commission",
+        "entry",
+        "authorize",
+        "budget"
+      ],
+      "goal": "EXHAUSTED"
+    },
+    {
+      "id": "A11_deadline_reconcile",
+      "steps": [
+        "prepare",
+        "resource",
+        "isolate",
+        "grant",
+        "commission",
+        "entry",
+        "authorize",
+        "claim",
+        "launch",
+        "deadline",
+        "unknown"
+      ],
+      "goal": "UNKNOWN"
+    },
+    {
+      "id": "A12_competing_and_changed_id",
+      "steps": [
+        "prepare",
+        "resource",
+        "isolate",
+        "grant",
+        "commission",
+        "entry",
+        "conflict"
+      ],
+      "goal": "HOLD"
+    },
+    {
+      "id": "A13_scientific_failure_next_candidate",
+      "steps": [
+        "prepare",
+        "resource",
+        "isolate",
+        "grant",
+        "commission",
+        "entry",
+        "authorize",
+        "claim",
+        "launch",
+        "return",
+        "failed_return",
+        "next_candidate",
+        "authorize",
+        "claim",
+        "launch",
+        "return",
+        "qoi",
+        "settle",
+        "handoff"
+      ],
+      "goal": "HANDOFF"
+    }
+  ]
+}

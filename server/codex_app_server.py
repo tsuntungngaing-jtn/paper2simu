@@ -102,14 +102,16 @@ class AppServer:
             if len(self.events)>2048:
                 raise ValueError("lifecycle event bound exceeded")
 
-    def rpc(self,method,params):
+    def rpc(self,method,params,*,deadline=None):
         if method not in {"initialize","thread/start","turn/start","thread/read","thread/turns/list"}:
             raise PermissionError("RPC not allowed")
         with self.serial:
             self.seq+=1
             ident=self.seq
+            deadline=min(deadline,time.monotonic()+self.timeout) if deadline is not None else time.monotonic()+self.timeout
+            if time.monotonic()>=deadline:
+                raise TimeoutError("app-server outcome unknown")
             self._send({"id":ident,"method":method,"params":params})
-            deadline=time.monotonic()+self.timeout
             try:
                 while True:
                     msg=self._receive(deadline)
@@ -161,16 +163,16 @@ class AppServer:
         """Read-only discovery: require a complete unique page, never start a turn."""
         return self._read_unique_turn(thread,None)
 
-    def _read_unique_turn(self,thread,turn):
+    def _read_unique_turn(self,thread,turn,*,deadline=None):
         if self.protocol is None:
             raise PermissionError("approved generated protocol required")
-        r=self.rpc("thread/read",self.protocol.read(thread))
+        r=self.rpc("thread/read",self.protocol.read(thread),deadline=deadline)
         t=r.get("thread",{})
         if t.get("id")!=thread:
             raise ValueError("thread readback mismatch")
         turns=t.get("turns",[])
         if not turns or turn is None:
-            page=self.rpc("thread/turns/list",self.protocol.turns(thread))
+            page=self.rpc("thread/turns/list",self.protocol.turns(thread),deadline=deadline)
             if page.get("nextCursor") is not None:
                 raise ValueError("ambiguous multiple original turns")
             page_turns=page.get("data",[])
@@ -198,19 +200,25 @@ class AppServer:
                 "input_sha256":hashlib.sha256(inputs[0].encode()).hexdigest()}
 
     def wait_terminal(self,thread,turn):
-        """Wait boundedly for the original turn, then require persisted readback.
-        Timeout means UNKNOWN, not a failed or cancelled provider turn."""
+        """Read the persisted original turn; notifications are not durable.
+
+        A replacement App Server need not replay old completion events.
+        Never start a new thread or turn to recover an uncertain outcome.
+        """
         with self.serial:
             deadline=time.monotonic()+self.timeout
-            def finished():
-                return any(e["method"]=="turn/completed" and e["turn"]["id"]==turn
-                           and e["threadId"] in (None,thread) for e in self.events)
             try:
-                while not finished():
-                    msg=self._receive(deadline)
-                    if "id" in msg:
-                        raise ValueError("unmatched response during turn wait")
-                    self._event(msg)
+                while True:
+                    observed=self._read_unique_turn(thread,turn,deadline=deadline)
+                    status=observed["status"]
+                    if status in {"completed","failed","interrupted"}:
+                        return
+                    if status!="inProgress":
+                        raise ValueError("original provider turn state unknown")
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0:
+                        raise TimeoutError("app-server outcome unknown")
+                    time.sleep(min(0.1,remaining))
             except Exception:
                 self.broken=True
                 raise

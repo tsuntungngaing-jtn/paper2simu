@@ -5395,6 +5395,19 @@
       ],
       "depends_on": [],
       "source": "docs/edr-008-authorization-contract.md"
+    },
+    {
+      "id": "DEC-20261210-002",
+      "name": "EDR-010 local Agent execution and entry-discovery requirements Q01–Q08",
+      "refs": [
+        "DT-020",
+        "ST-003",
+        "SPEC-010",
+        "SPEC-011",
+        "DEC-20261210-001"
+      ],
+      "depends_on": [],
+      "source": "docs/edr-010-local-entry.md"
     }
   ]
 }

@@ -106,12 +106,16 @@ def local_process_identity(pid):
         finally: token.Close()
     finally: process.Close()
 
-def verify_pipe_server(pipe,expected):
+def observe_pipe_server(pipe):
     c,w,k=_api()
     k.GetNamedPipeServerProcessId.argtypes=[w.HANDLE,c.POINTER(w.ULONG)]
     k.GetNamedPipeServerProcessId.restype=w.BOOL
     pid=w.ULONG()
     if not k.GetNamedPipeServerProcessId(int(pipe),c.byref(pid)):
         raise c.WinError(c.get_last_error())
-    if local_process_identity(pid.value)!=expected:
+    return local_process_identity(pid.value)
+
+
+def verify_pipe_server(pipe,expected):
+    if observe_pipe_server(pipe)!=expected:
         raise PermissionError("unexpected pipe server identity")

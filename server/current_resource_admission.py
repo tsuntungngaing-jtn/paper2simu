@@ -119,10 +119,58 @@ def validate_current_scope(policy, operation_id=None):
     return scope
 
 
-def _controls(policy, operation_id, *, idle, observer):
-    scope = validate_current_scope(policy, operation_id)
-    if scope is None:
-        return None
+def observe_exclusive_scope(scope, *, resource_id, host, roots, operation_ids, operation_id,
+                            sid, idle, observer=observe_local, project_sha256=None):
+    """Common current physical-resource observation, not a grant or historical release.
+
+    The caller must already authenticate its original resource disposition.
+    Historical baseline-only local-record exceptions remain in current_records.
+    """
+    # /1 remains an exact operation inventory. /2 is an explicitly new
+    # administrator-approved project disposition, never an inferred upgrade
+    # from /1. The strict host verifies signed project and derived trial first.
+    project_bound=isinstance(scope,dict) and scope.get("schema")=="current-resource-admission/2"
+    selector="project_sha256" if project_bound else "operation_ids"
+    require(isinstance(scope, dict) and set(scope) == {
+        "schema", "epoch_id", "resource_id", "host", "roots", selector,
+        "license_type", "license_evidence", "coverage_evidence", "excluded_entries", "records"}
+        and scope["schema"] in {"current-resource-admission/1","current-resource-admission/2"}
+        and isinstance(scope["epoch_id"], str) and scope["epoch_id"]
+        and scope["resource_id"] == resource_id
+        and scope["host"].casefold() == host.casefold()
+        and set(scope["roots"]) == set(roots), "current scope differs from original resource")
+    if project_bound:
+        require(digest(project_sha256) and scope["project_sha256"]==project_sha256
+                and operation_id in operation_ids and scope["records"]==[],
+                "operation not covered by actual project resource disposition")
+    else:
+        ops = scope["operation_ids"]
+        require(isinstance(ops, list) and len(set(ops)) == len(ops) and set(ops) <= set(operation_ids)
+                and operation_id in ops, "operation not covered by actual administrator disposition")
+    require(scope["license_type"] in {"CPU_LOCKED", "NAMED_SINGLE_USER", "FLOATING_NETWORK", "OTHER"},
+            "actual license type required, not assumed network pool")
+    # The actual administrator must attest that the relevant physical
+    # execution allocation is exclusively controlled; license/coverage
+    # records are not inferred from the local OS probes below.
+    _refs(scope["license_evidence"], sid)
+    _refs(scope["coverage_evidence"], sid)
+    entries = scope["excluded_entries"]
+    require(isinstance(entries, list) and entries, "actual uncoordinated entry inventory required")
+    seen = set()
+    for e in entries:
+        require(isinstance(e, dict) and set(e) == {"entry_id", "kind", "name", "command_fragments", "evidence"}
+                and isinstance(e["entry_id"], str) and e["entry_id"] and e["entry_id"] not in seen
+                and e["kind"] in {"WINDOWS_SERVICE", "WINDOWS_TASK", "ADMIN_CONTROLLED_MANUAL"}
+                and isinstance(e["name"], str) and e["name"].strip()
+                and isinstance(e["command_fragments"], list) and e["command_fragments"]
+                and all(isinstance(x, str) and x.strip() for x in e["command_fragments"]),
+                "exact excluded producer identity required")
+        seen.add(e["entry_id"])
+        _refs(e["evidence"], sid)
+    return _observe_scope(scope, operation_id, idle=idle, observer=observer)
+
+
+def _observe_scope(scope, operation_id, *, idle, observer):
     observed = observer()
     require(isinstance(observed, dict) and set(observed) == {"boot", "processes", "services", "tasks"}
             and all(isinstance(observed[k], list) for k in ("processes", "services", "tasks"))
@@ -161,6 +209,13 @@ def _controls(policy, operation_id, *, idle, observer):
     return scope, boot.timestamp(), {"epoch_id": scope["epoch_id"], "operation_id": operation_id,
                                      "observed_ns": time.time_ns(), "boot": observed["boot"],
                                      "excluded_entries": sorted(seen), "idle_observed": bool(idle)}
+
+
+def _controls(policy, operation_id, *, idle, observer):
+    scope = validate_current_scope(policy, operation_id)
+    if scope is None:
+        return None
+    return _observe_scope(scope, operation_id, idle=idle, observer=observer)
 
 
 def current_records(policy, roots, operation_id, *, observer=observe_local, idle=True):

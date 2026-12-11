@@ -24,6 +24,38 @@ SUPPORTED = {
     "java_mph": {"readback", "replay", "solve", "build", "inspect"},
     "mcp": {"readback", "replay", "solve", "build", "inspect"},
 }
+UA_CONTRACT = "UA-20261208"
+
+
+def ua_contract_blocker(request):
+    """Check reported planning facts, never authenticate or grant authority."""
+    if "ua_contract" not in request:
+        return None
+    if request["ua_contract"] != UA_CONTRACT:
+        return "UA_CONTRACT_UNKNOWN"
+    if (request.get("execution_profile") != "STRICT_MULTI_AGENT"
+            or request.get("strict_required") is not True
+            or request.get("review_requirement") != "INDEPENDENT_REQUIRED"):
+        return "UA_STRICT_MULTI_AGENT_REQUIRED"
+    if request.get("interaction_mode") not in ("AI_ONLY", "HUMAN_PARTICIPATES"):
+        return "UA_INTERACTION_MODE_UNRESOLVED"
+    if (request.get("profile_authorization") != "VERIFIED"
+            or request.get("strict_runtime") is not True
+            or request.get("strict_admission") != "VERIFIED"
+            or request.get("writer") != "A04"
+            or request.get("task_open") is not True
+            or request.get("human_hold") is not False
+            or request.get("resource_admission") != "VERIFIED"):
+        return "UA_STRICT_SCOPE_UNVERIFIED"
+    reviewers = request.get("independent_ai_reviewers")
+    if (request.get("independent_review") != "VERIFIED"
+            or not isinstance(reviewers, list)
+            or not all(isinstance(x, str) and x.strip() for x in reviewers)
+            or len(set(reviewers)) != len(reviewers) or len(reviewers) < 2):
+        return "UA_MULTIPLE_AI_REVIEWS_UNVERIFIED"
+    return None
+
+
 HEX = re.compile(r"[0-9a-f]{64}")
 IDENTITY_FIELDS = ("input_sha256", "recipe_sha256", "solution_sha256", "extraction_sha256")
 
@@ -54,6 +86,9 @@ def plan_route(request):
               "execution_performed": False, "scientific_status": "NOT_RUN"}
     def blocked(reason):
         return dict(result, reason=reason)
+    ua_blocker = ua_contract_blocker(request)
+    if ua_blocker:
+        return blocked(ua_blocker)
     if request.get("original_job_state") not in {"VERIFIED_IDLE", "VERIFIED_NOT_SUBMITTED", "VERIFIED_TERMINAL_RELEASED"}:
         return blocked("ORIGINAL_JOB_UNRESOLVED")
     if request.get("independent_veto") is not False:
@@ -99,6 +134,13 @@ def plan_route(request):
     routes = request.get("routes")
     if not isinstance(routes, dict) or set(routes) - set(ROUTES[solver]):
         raise ValueError("route inventory must be scoped to selected solver")
+    # A verified vendor method is not an installed execution adapter.
+    # Optional host inventory constrains planning, not native permission.
+    installed=request.get("installed_routes")
+    if installed is not None:
+        if (not isinstance(installed,list) or any(not isinstance(x,str) or x not in ROUTES[solver] for x in installed)
+                or len(set(installed))!=len(installed)):
+            raise ValueError("installed adapter inventory must be scoped to selected solver")
     prior = request.get("previous_route")
     if prior is not None:
         if prior not in ROUTES[solver]:
@@ -110,6 +152,9 @@ def plan_route(request):
         if operation not in SUPPORTED[family]:
             continue
         if route == prior:
+            continue
+        if installed is not None and route not in installed:
+            result["rejections"].append({"route":route,"reason":"ADAPTER_NOT_INSTALLED"})
             continue
         cap = routes.get(route, {})
         if not isinstance(cap, dict):

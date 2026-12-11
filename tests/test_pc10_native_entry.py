@@ -33,6 +33,9 @@ class Pipe:
 class WorkerBarrier(unittest.TestCase):
     def setup_worker(self):
         adapter = Mock()
+        from server.comsol_held_solve import HeldComsolSolve
+        adapter.state = "held"
+        adapter.solve_once.side_effect = HeldComsolSolve.solve_once.__get__(adapter)
         adapter.client.version = "6.4"
         adapter.client.java.getComsolVersion.return_value = "6.4.0-test"
         adapter.sequence.tag.return_value = "sol1"
@@ -49,12 +52,23 @@ class WorkerBarrier(unittest.TestCase):
             if msg.get("phase") == "call_started":
                 adapter.solve_once.assert_not_called()
                 order.append("start")
-        adapter.solve_once.side_effect = lambda: order.append("solve")
+        adapter.sequence.runAll.side_effect = lambda: order.append("solve")
         pipe = Pipe([{"action": "prepare"}, {"action": "solve", "nonce": nonce},
                      {"action": "release", "nonce": nonce}, {"action": "save"}, {"action": "exit"}], sent)
         serve(pipe, prepare_model=lambda req: adapter, save_model=lambda a: {"reopened_nonempty": True})
         self.assertEqual(order, ["ready", "start", "solve"])
         self.assertEqual(sum(m.get("phase") == "call_return" for m in pipe.sent), 1)
+
+    def test_short_native_interval_survives_coarse_windows_clock_ticks(self):
+        from unittest.mock import patch
+        from server.pc10_comsol_worker import measured_call
+        from server.persistent_native_clock import observed_duration
+        evidence = {}
+        with patch("time.time_ns", return_value=1000), patch("time.monotonic_ns", return_value=20), \
+                patch("time.perf_counter_ns", side_effect=[100, 150]):
+            with measured_call(evidence):
+                pass
+        self.assertEqual(observed_duration(evidence), 50)
 
     def test_wrong_release_never_solves(self):
         adapter = self.setup_worker()
@@ -66,14 +80,28 @@ class WorkerBarrier(unittest.TestCase):
 
     def test_failed_solve_retains_observed_return_time(self):
         adapter = self.setup_worker()
-        adapter.solve_once.side_effect = RuntimeError("native error")
+        adapter.sequence.runAll.side_effect = RuntimeError("native error")
         nonce = "a"*32
         pipe = Pipe([{"action": "prepare"}, {"action": "solve", "nonce": nonce},
                      {"action": "release", "nonce": nonce}])
         with self.assertRaises(RuntimeError):
             serve(pipe, prepare_model=lambda req: adapter)
         self.assertFalse(pipe.sent[-1]["ok"])
+        self.assertEqual(pipe.sent[-1]["phase"], "call_return")
+        self.assertEqual(pipe.sent[-1]["nonce"], nonce)
         self.assertGreaterEqual(pipe.sent[-1]["call_end_ns"], pipe.sent[-1]["call_start_ns"])
+
+    def test_refusal_before_vendor_call_has_no_return_interval(self):
+        adapter = self.setup_worker()
+        adapter.state = "failed"
+        nonce = "a"*32
+        pipe = Pipe([{"action": "prepare"}, {"action": "solve", "nonce": nonce},
+                     {"action": "release", "nonce": nonce}])
+        with self.assertRaisesRegex(RuntimeError, "one held model required"):
+            serve(pipe, prepare_model=lambda req: adapter)
+        adapter.sequence.runAll.assert_not_called()
+        self.assertIs(pipe.sent[-1]["ok"], False)
+        self.assertNotIn("call_end_ns", pipe.sent[-1])
 
 
 class PolicyTests(unittest.TestCase):
@@ -181,14 +209,28 @@ class ControlledWorker:
     def solve_once(self, *, arm, started, returned, record):
         import time
         arm({"phase": "ready"})
-        started({"at_ns": time.time_ns(), "phase": "call_started"})
+        start_wall, start_mono = time.time_ns(), time.perf_counter_ns()
+        started({"at_ns": start_wall, "phase": "call_started"})
         if self.scope["case_id"] == "fixture:stop":
             if not self.job.exited.wait(3):
                 raise AssertionError("actual host deadline timer did not fire")
             raise EOFError("controlled stop")
-        if self.scope["case_id"] == "P044":
-            time.sleep(.01)
-        returned({"call_end_ns": time.time_ns(), "call_end_mono_ns": time.monotonic_ns()})
+        # Windows Python 3.12 monotonic/time clocks can return identical ticks
+        # for an immediate synthetic result. Observe a real positive interval
+        # instead of fabricating nanoseconds or relaxing production admission.
+        limit = time.perf_counter() + 1
+        while True:
+            end_wall, end_mono = time.time_ns(), time.perf_counter_ns()
+            if end_wall > start_wall and end_mono > start_mono:
+                break
+            if time.perf_counter() >= limit:
+                raise AssertionError("controlled clocks did not advance")
+            # Resource-wait tests patch time.sleep at the module boundary;
+            # use an independent Event wait for the controlled Worker clock.
+            from threading import Event
+            Event().wait(.002)
+        returned({"phase": "call_return", "call_start_ns": start_wall, "call_start_mono_ns": start_mono,
+                  "call_end_ns": end_wall, "call_end_mono_ns": end_mono})
 
     def save_and_close(self, record):
         from server.pc10_native_policy import sha_file
@@ -289,6 +331,20 @@ class EntryIntegration(unittest.TestCase):
         self.assertEqual(sha_file(path),before)
         self.assertEqual(sha_file(pin),pin_before)
         self.assertEqual(ControlledWorker.created,[])
+
+    def test_retained_clock_duration_must_match_original_return_observation(self):
+        from server.review_authority import content_digest
+        contract = self.policy.data["clock_contract"]
+        observation = dict(phase="call_return", call_start_ns=40, call_end_ns=50,
+                           call_start_mono_ns=8, call_end_mono_ns=26)
+        verifier = self.policy.authority(contract)
+        for reported in (18, 10):
+            event = dict(operation_id="op", native_run_id="run", at_ns=50, call_start_ns=40,
+                         elapsed_mono_ns=reported, evidence_sha256=content_digest(observation))
+            self.policy.clock_receipt(contract, "end", event, observation)
+            payload = dict(contract_sha256=contract["contract_sha256"], phase="end", event=event)
+            self.assertEqual(verifier.verify("native_clock_event", payload), reported == 18)
+
 
     def test_first_fixture_entry_runs_and_does_not_spend_production_budget(self):
         result = self.entry.run(self.policy)
@@ -523,6 +579,10 @@ class EntryIntegration(unittest.TestCase):
             production = self.entry.run(self.policy)["production"]
         self.assertEqual(production["status"], "BLOCKED_OR_FAILED")
         self.assertFalse(production["resource_released"])
+        self.assertEqual(production["error"]["type"],"EOFError")
+        self.assertEqual(production["error"]["frames"][-1]["function"],"disappear")
+        self.assertTrue(production["error"]["frames"][-1]["file"].endswith("test_pc10_native_entry.py"))
+        self.assertGreater(production["error"]["frames"][-1]["line"],0)
         self.assertIn(production["operation_id"], production["case_clock"]["pending_operations"])
         created = list(ControlledWorker.created)
         with self.assertRaises((PermissionError, ValueError)):
@@ -614,7 +674,7 @@ class EntryIntegration(unittest.TestCase):
             import time
             arm({"phase":"ready"})
             started({"at_ns": time.time_ns()})
-            returned({"call_end_ns":time.time_ns(), "call_end_mono_ns":time.monotonic_ns()})
+            returned({"call_end_ns":time.time_ns(), "call_end_mono_ns":time.perf_counter_ns()})
         with patch.object(ControlledWorker, "solve_once", early):
             result = self.entry.run(self.policy)
         self.assertEqual(result["status"], "FIXTURE_NOT_COMPLETE")
@@ -686,6 +746,33 @@ class EntryIntegration(unittest.TestCase):
                 return res
         return Worker
 
+    def test_research_hold_preserves_original_runner_exception_and_claim(self):
+        from unittest.mock import patch
+        from server import pc10_research
+        import time
+        p=self.configure_research()
+        base=self.research_worker()
+        class Interrupted(base):
+            def solve_once(self, *, arm, started, returned, record):
+                arm({"phase":"ready"})
+                started({"at_ns":time.time_ns(),"phase":"call_started"})
+                self.job.code=7
+                self.job.exited.set()
+                raise EOFError("controlled original research return lost")
+        def run(*args,**kwargs):
+            return self.real_runner(*args,**kwargs,worker_factory=Interrupted)
+        with patch.object(pc10_research,"protected",side_effect=lambda p,sid:Path(p)), \
+             patch.object(self.entry,"run_one",side_effect=run):
+            final=self.entry.run(p)["production"]
+        self.assertEqual(final["status"],"HOLD_ORIGINAL_NATIVE_OPERATION")
+        diagnostic=final["native_diagnostic"]
+        self.assertEqual(diagnostic["error"]["type"],"EOFError")
+        self.assertEqual(diagnostic["error"]["frames"][-1]["function"],"solve_once")
+        self.assertFalse(diagnostic["resource_released"])
+        self.assertIn(final["operation_id"],final["clock"]["pending_operations"])
+        self.assertEqual(ControlledWorker.created.count(final["operation_id"]),1)
+        self.assertFalse(final["handoff"])
+
     def test_two_candidates_same_clock_lost_ack_and_restart(self):
         from unittest.mock import patch
         from server.orchestrator import ClosedLoopController
@@ -707,7 +794,7 @@ class EntryIntegration(unittest.TestCase):
             self.assertEqual(partial["budgets"]["solve_count"],0)
             result=self.entry.run(p)
             final=result["production"]
-            self.assertEqual(final["status"],"CANDIDATES_COMPLETED")
+            self.assertEqual(final["status"],"CANDIDATES_COMPLETED",final)
             self.assertEqual(final["clock"]["budget_ns"],14400*10**9)
             self.assertEqual(final["clock"]["unique_intervals"],2)
             self.assertGreater(final["clock"]["verified_elapsed_ns"],0)

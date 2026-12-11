@@ -17,6 +17,11 @@ figure-analysis = ["pillow>=10", "numpy>=1.24", "pymupdf>=1.24", "pytesseract>=0
 
 [project.scripts]
 paper2simu-agent-progress = "scripts.agent_progress:main"
+paper2simu-ua-host = "server.ua_host_entry:main"
+paper2simu-ua-role = "server.ua_role_service:main"
+paper2simu-ua-node-delegate = "server.ua_node_delegation:main"
+paper2simu-ua-science-review = "server.ua_gateway_bootstrap:main"
+paper2simu-ua-science-live = "server.ua_gateway_bootstrap:live_main"
 paper2simu = "server.main:main"
 paper2simu-comsol-mcp = "server.main:main"
 comsol-automatic = "server.main:main"
