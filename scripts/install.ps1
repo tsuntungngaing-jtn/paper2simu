@@ -1,8 +1,8 @@
-param([string]$Python = "python", [string]$PC10CandidateDir = "", [string]$StrictManifestRoot = "")
+param([string]$Python = "python", [string]$PC10CandidateDir = "", [string]$StrictManifestRoot = "", [string]$StrictSiteRequest = "", [string]$StrictSiteRequestSha256 = "")
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 if ($PC10CandidateDir) {
-    if ($StrictManifestRoot) { throw "Isolated candidate installation cannot register production site state." }
+    if ($StrictManifestRoot -or $StrictSiteRequest -or $StrictSiteRequestSha256) { throw "Isolated candidate installation cannot register production site state." }
     if (-not [System.IO.Path]::IsPathRooted($PC10CandidateDir)) {
         throw "Specify a new absolute candidate directory."
     }
@@ -21,17 +21,23 @@ if ($PC10CandidateDir) {
     Write-Host "Candidate installed; no production cutover, elevation, license checkout or native solve."
     return
 }
+if ([bool]$StrictSiteRequest -ne [bool]$StrictSiteRequestSha256) { throw "Strict site request and SHA-256 must be supplied together." }
+if ($StrictManifestRoot -and $StrictSiteRequest) { throw "Choose one strict site registration mode." }
 Push-Location -LiteralPath $RepoRoot
 try {
     & $Python -m venv .venv
     if ($LASTEXITCODE -ne 0) { throw "Python venv creation failed. Install Python 3.10+ first." }
     $VenvPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
-    & $VenvPython -m pip install -e ".[test]"
+    $Extras = if ($StrictSiteRequest -or $StrictManifestRoot) { ".[test,isolated]" } else { ".[test]" }
+    & $VenvPython -m pip install -e $Extras
     if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
     & $VenvPython -m server.main doctor
     if ($LASTEXITCODE -ne 0) { throw "Doctor failed." }
-    if ($StrictManifestRoot) {
-        & $VenvPython -m server.ua_host_entry --register-site-locator $StrictManifestRoot
+    if ($StrictSiteRequest) {
+        & $VenvPython -I -m server.ua_site_provision --request $StrictSiteRequest --sha256 $StrictSiteRequestSha256
+        if ($LASTEXITCODE -ne 0) { throw "Strict site services registration failed." }
+    } elseif ($StrictManifestRoot) {
+        & $VenvPython -I -m server.ua_host_entry --register-site-locator $StrictManifestRoot
         if ($LASTEXITCODE -ne 0) { throw "Strict site locator registration failed." }
     }
     Write-Host "MCP runtime installed. This does not verify skill-list visibility. Follow docs/connectors.md to install the skill into a client-discoverable directory and configure its connector."
