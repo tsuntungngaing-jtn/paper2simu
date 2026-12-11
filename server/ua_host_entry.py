@@ -802,7 +802,7 @@ def advance_commissioned_project(request_ref,administrator_sid,*,protect=protect
     staged_fields=(fields-{"grant_bootstrap","commissioning_bootstrap"})|{
         "project_index","evidence_root","evidence_ids","role_template","role_config_root","bootstrap_root"}
     staged=isinstance(request,dict) and request.get("schema")=="ua-project-intake/2"
-    require(isinstance(request,dict) and ((staged and set(request)==staged_fields) or
+    require(isinstance(request,dict) and ((staged and set(request) in (staged_fields,staged_fields|{"role_service_layout"})) or
                 (request.get("schema")=="ua-project-intake/1" and set(request)==fields)),
             "exact original planned-project intake required")
     startup,roots=_delegate_startup(request["service"],administrator_sid,protect)
@@ -864,9 +864,18 @@ def advance_commissioned_project(request_ref,administrator_sid,*,protect=protect
             role_ref=publish_immutable_request(role_root,dict(template,roster=roster),administrator_sid,protect=protect)
             slot=boot_root/(role_ref["sha256"]+"-bootstrap.json")
             if not os.path.lexists(slot):
-                return None,roster,dict(status="AWAITING_INDEPENDENT_ISOLATION",purpose=purpose,
+                waiting=dict(status="AWAITING_INDEPENDENT_ISOLATION",purpose=purpose,
                     project_sha256=pid,host_config=cr,role_config=role_ref,bootstrap_slot=str(slot),
                     native_execution="NOT_RUN",native_execution_authorized=False)
+                if "role_service_layout" in request:
+                    from .local_execution_entry import ensure_enrolled_services
+                    layout_ref=request["role_service_layout"]
+                    _private_ref(layout_ref,administrator_sid,roots,protect)
+                    require(_private_ref(request_ref,administrator_sid,roots,protect)==request,
+                            "original role startup intake changed")
+                    waiting["role_service"]=ensure_enrolled_services(layout_ref,administrator_sid,
+                        protect=protect,role_ref=role_ref)
+                return None,roster,waiting
             br=dict(path=str(slot),sha256=sha_file(protect(slot,administrator_sid)))
             _,_,_,packet=read_scientific_bootstrap(cr,br,administrator_sid,roots,protect=protect,now_ns=now_ns)
             s=packet["statement"]
