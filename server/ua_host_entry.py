@@ -728,14 +728,16 @@ def resolve_local_strict_entry(case_id,operation_id):
     """Use an existing local deployment locator if scheduler metadata is absent.
 
     The durable machine site registry is preferred to transient process hints
-    after scoped scheduler absence. Each locator is only a locator, not a
-    trust anchor. Discovery never provisions anything, asserts FIRST, or
-    authorizes native execution.
+    after scoped scheduler absence or pre-inventory backend unavailability.
+    Only the durable registry may substitute for an unavailable backend.
+    Each locator is only a locator, not a trust anchor. Discovery never
+    provisions anything, asserts FIRST, or authorizes native execution.
     Do not resolve around an ambiguous, inaccessible or incompatible entry.
     """
     from .local_execution_entry import discover_local_strict_task
     report=discover_local_strict_task(case_id,operation_id)
-    if report.get("status")!="NOT_FOUND_IN_QUERIED_SCOPE":
+    scheduler_status=report.get("status")
+    if scheduler_status not in {"NOT_FOUND_IN_QUERIED_SCOPE","BACKEND_UNAVAILABLE"}:
         return report
     from .ua_site_locator import read_site_locator
     try:
@@ -748,6 +750,12 @@ def resolve_local_strict_entry(case_id,operation_id):
         found=discover_published_strict_entry(site["manifest_root"],site["administrator_sid"],case_id,operation_id)
         return dict(found,locator_source="MACHINE_SITE_REGISTRY",scheduler_status=report["status"],
                     scheduler_discovery=report)
+    if scheduler_status=="BACKEND_UNAVAILABLE":
+        # No scheduler inventory was observed. Only an existing durable site
+        # locator can replace this unavailable discovery transport.
+        return dict(report,locator_stage="machine_site_registry",
+                    locator_configuration="MISSING_MACHINE_SITE_LOCATOR",
+                    scheduler_discovery=report)
     supplied=[os.environ.get(key) for key in LOCAL_LOCATOR_ENV]
     # Reuse the protected publication directory instead of requiring a
     # separately supplied manifest locator for every project.
@@ -758,7 +766,9 @@ def resolve_local_strict_entry(case_id,operation_id):
         found=discover_published_strict_entry(root,supplied[2],case_id,operation_id)
         return dict(found,scheduler_status=report["status"],scheduler_discovery=report)
     if not any(supplied):
-        return report
+        return dict(report,locator_stage="local_deployment_locator",
+                    locator_configuration="MISSING_MACHINE_AND_PROCESS_LOCATORS",
+                    scheduler_discovery=report)
     result=dict(report,scope="EXACT_LOCAL_DEPLOYMENT_LOCATOR",
                 scheduler_status=report["status"],scheduler_discovery=report,task_origin="UNKNOWN",
                 native_execution_authorized=False,native_execution="NOT_RUN")

@@ -52,9 +52,15 @@ manifest publication root, the minimal registration is:
 `HKLM\SOFTWARE\Paper2Simu\StrictHost` stores only discovery metadata. On
 scoped Scheduler absence the ordinary strict entry reads this durable locator
 before legacy process hints, and still authenticates original manifest and
-project bindings. Registration is idempotent for identical input; conflicts,
-access denial and malformed state are not bypassed. CLI failure retains the
-original Scheduler query stage and HRESULTs.
+project bindings. A pre-inventory Scheduler backend failure also permits use
+of this durable locator, but never a process-only hint; access denial,
+ambiguity and incompatible bindings remain blocking. Registration is
+idempotent for identical input; conflicts and malformed state are not bypassed.
+CLI failure retains the original Scheduler query stage and HRESULTs, and
+distinguishes missing durable/process locator configuration from the absence
+of a case in a known publication directory. A missing locator is not proof
+that the original manifest was never published. No automatic re-enrollment,
+new grant or clock creation follows from these diagnostics.
 
 ## Evidence and remaining scope
 
