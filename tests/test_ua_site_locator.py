@@ -44,14 +44,19 @@ def controlled_registry(stack,admin=ADMIN):
     return registry
 
 
-def test_site_registered_once_and_discovered_without_environment(tmp_path):
+UNAVAILABLE = dict(status='BACKEND_UNAVAILABLE',stage='import',
+                   task_origin='UNKNOWN',native_execution='NOT_RUN')
+
+
+@pytest.mark.parametrize("scheduler_report", [MISSING, UNAVAILABLE])
+def test_site_registered_once_and_discovered_without_environment(tmp_path, scheduler_report):
     from contextlib import ExitStack
     root=tmp_path/'manifests'; root.mkdir()
     other=tmp_path/'other'; other.mkdir()
     with ExitStack() as stack:
         reg=controlled_registry(stack)
         stack.enter_context(patch.dict(os.environ,{},clear=True))
-        stack.enter_context(patch('server.local_execution_entry.discover_local_strict_task',return_value=MISSING))
+        stack.enter_context(patch('server.local_execution_entry.discover_local_strict_task',return_value=scheduler_report))
         stack.enter_context(patch.object(entry,'_windows_host',return_value=True))
         stack.enter_context(patch.object(entry,'protected',side_effect=lambda p,s:Path(p)))
         assert site.read_site_locator() is None
@@ -67,7 +72,7 @@ def test_site_registered_once_and_discovered_without_environment(tmp_path):
         report=entry.resolve_local_strict_entry('case','op')
         assert report['status']=='NOT_FOUND_IN_QUERIED_SCOPE'
         assert report['locator_source']=='MACHINE_SITE_REGISTRY'
-        assert report['scheduler_discovery']['inner_hresult']=='0x80070002'
+        assert report['scheduler_discovery']==scheduler_report
         assert report['task_origin']=='UNKNOWN'
         assert not report['native_execution_authorized']
         match=dict(status='FOUND_UNVERIFIED',case_id='case',operation_id='op',
@@ -100,7 +105,41 @@ def test_cli_retains_original_scheduler_error(tmp_path):
         with pytest.raises(SystemExit) as exc: entry.main()
     assert exc.value.code==1
     report=json.loads(stderr.getvalue())
-    assert report['entry_discovery']==MISSING
+    discovery=report['entry_discovery']
+    assert discovery['status']==MISSING['status']
+    assert discovery['scheduler_discovery']==MISSING
+    assert discovery['locator_configuration']=='MISSING_MACHINE_AND_PROCESS_LOCATORS'
+    assert discovery['task_origin']=='UNKNOWN'
+
+
+def test_unavailable_scheduler_requires_durable_locator_and_never_uses_env():
+    with patch.dict(os.environ,dict(zip(entry.LOCAL_LOCATOR_ENV,('old','b'*64,ADMIN))),clear=True), \
+         patch.object(site,'read_site_locator',return_value=None), \
+         patch('server.local_execution_entry.discover_local_strict_task',return_value=UNAVAILABLE), \
+         patch.object(entry,'discover_installed_host') as locate, \
+         patch.object(entry,'run_installed_host') as run:
+        with pytest.raises(PermissionError) as exc:
+            entry.run_discovered_host('case','op')
+        report=exc.value.entry_discovery
+        assert report['status']=='BACKEND_UNAVAILABLE'
+        assert report['locator_configuration']=='MISSING_MACHINE_SITE_LOCATOR'
+        assert report['scheduler_discovery']==UNAVAILABLE
+        assert report['task_origin']=='UNKNOWN'
+        locate.assert_not_called()
+        run.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["ACCESS_DENIED", "UNKNOWN", "DEPLOYMENT_INCOMPATIBLE", "UNREACHABLE"])
+def test_uncertain_scheduler_never_reads_durable_locator(status):
+    report=dict(MISSING,status=status)
+    with patch('server.local_execution_entry.discover_local_strict_task',return_value=report), \
+         patch.object(site,'read_site_locator') as read, \
+         patch.object(entry,'run_installed_host') as run:
+        with pytest.raises(PermissionError) as exc:
+            entry.run_discovered_host('case','op')
+        assert exc.value.entry_discovery==report
+        read.assert_not_called()
+        run.assert_not_called()
 
 
 def test_nonadministrator_cannot_register(tmp_path):
