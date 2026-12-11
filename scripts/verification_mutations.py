@@ -254,6 +254,15 @@ NODE_MUTANTS = {
         'and all(row["sid"]!=statement["delegate_sid"] for row in rows),',
         ','),
 }
+PROVIDER_RECOVERY_MUTANTS = {
+    'provider_wait_ignore_persisted_terminal': ('codex_app_server.py',
+        'if status in {"completed","failed","interrupted"}:',
+        'if status in {"completed","failed","interrupted"} and self.events:'),
+    'provider_wait_accept_pending_as_terminal': ('codex_app_server.py',
+        'if status in {"completed","failed","interrupted"}:',
+        'if status in {"completed","failed","interrupted","inProgress"}:'),
+}
+
 CLOCK_MUTANTS = {
     'clock_publish_before_commit': ('persistent_native_clock.py',
         '        staged=Path(name)\n        try:',
@@ -282,6 +291,7 @@ def run(root=ROOT):
             ("server", ["tests/test_ua_host_entry.py"], STRICT_ENTRY_MUTANTS),
             ("server", ["tests/test_native_first.py"], ROUTE_MUTANTS),
             ("server", ["tests/test_native_clock_terminal_settlement.py"], CLOCK_MUTANTS),
+            ("server", ["tests/test_round12_app_protocol.py"], PROVIDER_RECOVERY_MUTANTS),
         )
         for directory, test, mutants in campaigns:
             cmd=[sys.executable,'-m','pytest','-q',*test]
