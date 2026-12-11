@@ -111,7 +111,8 @@ STRICT_ENTRY_MUTANTS = {
         'or y[:len(x)]!=x):'),
 
     'installed_scan_accept_ambiguous_manifest': ('ua_host_entry.py',
-        '        if len(paths)!=1:\n            reports.append', '        if False:\n            reports.append'),
+        '            if len(successors)!=1:\n                reports.append',
+        '            if not successors:\n                successors=paths[:1]\n            if len(successors)!=1:\n                reports.append'),
     'strict_batch_stop_after_first_case': ('ua_host_entry.py',
         '    for cid in ids:\n        try:', '    for cid in ids[:1]:\n        try:'),
     'strict_batch_confuse_exception_with_not_run': ('ua_host_entry.py',
