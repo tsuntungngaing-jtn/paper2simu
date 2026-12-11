@@ -191,3 +191,94 @@ class OriginalNativeSettlementMachine(RuleBasedStateMachine):
 TestOriginalNativeSettlement = OriginalNativeSettlementMachine.TestCase
 TestOriginalNativeSettlement.settings = settings(
     max_examples=8, stateful_step_count=8, deadline=None)
+
+
+class OriginalPublicationProgressMachine(RuleBasedStateMachine):
+    """Generated failures at the actual original-authorization entry.
+
+    The oracle tracks physical copy loss independently of returned statuses.
+    With a surviving original and the enrolled delegate available, progress
+    must occur within lookup / delegate reconciliation / lookup, not HOLD.
+    """
+    def __init__(self):
+        super().__init__()
+        from test_ua_publication_progress import PublicationProgressHarness
+        self.h = PublicationProgressHarness()
+        try:
+            self.h.issue()
+        except BaseException:
+            self.h.close()
+            raise
+        self.public = self.backup = True
+
+    def reconcile(self):
+        from unittest.mock import patch
+        h = self.h
+        with patch('server.ua_node_delegation.issue_delegated_packet', side_effect=AssertionError('no new grant')), \
+             patch('server.ua_gateway_bootstrap._review_lane', side_effect=AssertionError('no retired role')):
+            result = h.observe()
+            if not self.public:
+                assert self.backup
+                assert result['status'] == 'AWAITING_DELEGATE'
+                assert h.observe() == result
+                h.run(result['reference'])  # lose reply, repeat same request
+                assert h.run(result['reference'])['reference'] == h.ref
+                self.public = self.backup = True
+            assert h.observe()['reference'] == h.ref
+            assert h.observe()['status'] == 'DELEGATED_ARTIFACT_PUBLISHED'
+            h.verify()
+
+    @precondition(lambda self: self.public and self.backup)
+    @rule()
+    def lose_publication(self):
+        self.h.target.unlink()
+        self.public = False
+
+    @precondition(lambda self: self.public and self.backup)
+    @rule()
+    def lose_archive(self):
+        self.h.archive.unlink()
+        self.backup = False
+
+    @rule()
+    def recover_original(self):
+        self.reconcile()
+
+    @rule()
+    def restart_enrolled_delegate(self):
+        identity = self.h.f.identity
+        self.h.f.identity = dict(identity, pid=identity['pid']+1, birth_ns=identity['birth_ns']+1)
+        self.reconcile()
+
+    @rule()
+    def reject_changed_scope(self):
+        from server.ua_node_delegation import advance_project_publication
+        from test_ua_node_delegation import ADMIN
+        h = self.h; f = h.f
+        with pytest.raises(PermissionError):
+            advance_project_publication(h.service,h.config,ADMIN,purpose='UA_PROJECT_GRANT',
+                index_sha256='f'*64,original_only=True,protect=f.protect,now_ns=lambda:f.now)
+
+    @check_invariant()
+    def original_unchanged(self):
+        h = self.h
+        assert self.public or self.backup
+        assert h.target.exists() == self.public
+        assert h.archive.exists() == self.backup
+        for path in (h.target,h.archive):
+            if path.exists():
+                assert path.read_bytes() == h.original
+        assert h.ledger.read_bytes() == h.ledger_bytes
+        assert not list(h.reviews.iterdir())
+
+    def teardown(self):
+        try:
+            # A positive witness is mandatory even for traces consisting only
+            # of faults or denied attempts. No dependence on random rule choice.
+            self.reconcile()
+        finally:
+            self.h.close()
+
+
+TestOriginalPublicationProgress = OriginalPublicationProgressMachine.TestCase
+TestOriginalPublicationProgress.settings = settings(max_examples=15,stateful_step_count=12,deadline=None)

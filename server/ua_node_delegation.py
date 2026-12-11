@@ -651,17 +651,17 @@ def advance_project_publication(service_ref,config_ref,administrator_sid,*,purpo
         return dict(status=status,purpose=purpose,project_sha256=project_id,reference=reference,
                     native_execution="NOT_RUN")
     if original_only:
-        # Completed scientific decisions are durable signed records, not live
-        # process sessions. Do not require the retired role or its bootstrap
-        # merely to read/restore the original authorization. New work still
-        # uses the independent review lane below.
         require(purpose!="RESOURCE" and review_bootstrap is None and review_request_root is None,
                 "original-only lookup cannot issue new work")
+    archive=root/".original-publications"/target.name
+    # Every caller, including the ordinary publication path, recovers an
+    # existing signed decision before consulting the retired review lane.
+    has_original=os.path.lexists(target) or os.path.lexists(archive)
+    if original_only or (purpose!="RESOURCE" and has_original):
         live=None if live_authority_ref is None else _private_ref(live_authority_ref,administrator_sid,roots,protect)
         _,_,statement=reviewable_delegated_statement(config,administrator_sid,roots,purpose=purpose,
             index_sha256=index_sha256,live_authority=live,protect=protect,now_ns=now_ns)
         sid=n["delegate_sid"]
-        archive=root/".original-publications"/target.name
         if os.path.lexists(archive.parent):
             protect(archive.parent,sid)
         def validate_original(actual):
@@ -674,6 +674,7 @@ def advance_project_publication(service_ref,config_ref,administrator_sid,*,purpo
                     index_sha256=index_sha256,live_authority=live,protect=protect,now_ns=now_ns)==(node,trust,statement),
                 "original project authorization scope changed")
         if original is None:
+            require(original_only and not has_original,"observed original signed publication disappeared; reconcile")
             return None
         if os.path.lexists(target):
             ref=dict(path=str(target),sha256=sha_file(protect(target,sid)))

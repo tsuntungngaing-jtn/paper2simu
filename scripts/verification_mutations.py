@@ -159,6 +159,21 @@ PUBLICATION_RECOVERY_MUTANTS = {
         'value=_read_original_publication(target,archive,validate,sid,protect)\n        if value is None:',
         'value=None\n        if value is None:'),
 }
+PUBLICATION_PROGRESS_MUTANTS = {
+    'publication_require_retired_lane': ('ua_node_delegation.py',
+        'if original_only or (purpose!="RESOURCE" and has_original):',
+        'if original_only:'),
+    'publication_never_restore': ('ua_node_delegation.py',
+        '        request.update(live_authority=live)\n        return result("AWAITING_DELEGATE",publish_immutable_request(inbox,request,administrator_sid,protect=protect))',
+        '        return None'),
+    'publication_retry_disappeared_original': ('ua_node_delegation.py',
+        'require(original_only and not has_original,"observed original signed publication disappeared; reconcile")',
+        'require(original_only,"observed original signed publication disappeared; reconcile")'),
+    'publication_ignore_original_signatures': ('ua_node_delegation.py',
+        '            delegated_packet_signers(actual,trust,statement,node)\n            return True',
+        '            return True'),
+}
+
 LIVE_CONTEXT_MUTANTS = {
     'trial_inventory_ignore_exact_transition': ('ua_live_authority.py',
         'require(payload==expected and old!=current,"exact original append transition required")',
@@ -285,6 +300,7 @@ def run(root=ROOT):
             ("server", ["tests/test_ua_live_authority.py"], LIVE_CONTEXT_MUTANTS),
             ("server", ["tests/test_ua_node_delegation.py"], NODE_MUTANTS),
             ("server", ["tests/test_ua_node_delegation.py"], PUBLICATION_RECOVERY_MUTANTS),
+            ("server", ["tests/test_ua_publication_progress.py"], PUBLICATION_PROGRESS_MUTANTS),
             ("server", ["tests/test_ua_scientific_gateway.py"], SCIENCE_MUTANTS),
             ("server", ["tests/test_ua_scientific_gateway.py"], LIVE_RECOVERY_MUTANTS),
             ("server", ["tests/test_ua_gateway_review.py"], NATIVE_REVIEW_MUTANTS),

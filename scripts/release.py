@@ -58,7 +58,8 @@ def publication_path(rel):
     pack_jsonl = (rel.suffix.lower() == '.jsonl' and len(rel.parts) >= 4
                   and rel.parts[:2] == ('agent-knowledge', 'packs')
                   and rel.parts[2] in {'Paper2Simu-Knowledge-r1', 'Paper2Simu-Solver-Knowledge-r2'})
-    formal = rel.as_posix() in {'docs/formal/Coordination.tla','docs/formal/Coordination.cfg'}
+    formal = rel.as_posix() in {'docs/formal/Coordination.tla','docs/formal/Coordination.cfg',
+                                'docs/formal/PublicationProgress.tla','docs/formal/PublicationProgress.cfg'}
     if rel.suffix.lower() not in EXTENSIONS and rel.name not in ROOT_FILES and not pack_jsonl and not formal:
         raise ValueError(f'Unreviewed file type in publication directory: {rel}')
     return True
