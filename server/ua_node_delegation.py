@@ -559,7 +559,14 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
         value=resource
         validate=lambda actual: canonical(actual)==canonical(resource)
     else:
-        if "review_bootstrap" in request:
+        # A missing review reference is a restore-only request. Both original
+        # signatures and exact current scope must be authenticated; it can
+        # never produce a new grant or ask the scientific provider again.
+        restore_only=request["review"] is None
+        if restore_only:
+            require("review_bootstrap" not in request,"restore cannot select another bootstrap")
+            review=None
+        elif "review_bootstrap" in request:
             from .ua_gateway_bootstrap import read_project_review_artifact
             review=read_project_review_artifact(request["host_config"],request["review_bootstrap"],
                 request["review"],administrator_sid,roots,purpose=purpose,index_sha256=request["index_sha256"],
@@ -571,9 +578,10 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
             protect=protect,now_ns=now_ns)
         def validate(actual):
             delegated_packet_signers(actual,trust,statement,node)
-            return canonical(actual["review"])==canonical(review)
+            return restore_only or canonical(actual["review"])==canonical(review)
         value=_read_original_publication(target,archive,validate,sid,protect)
         if value is None:
+            require(not restore_only,"original signed publication unavailable; reconcile")
             value=issue_delegated_packet(config,administrator_sid,roots,purpose=purpose,
                 index_sha256=request["index_sha256"],review=review,private_key=key,
                 live_authority=request["live_authority"],protect=protect,now_ns=now_ns)
@@ -583,8 +591,13 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
                 administrator_sid,roots,purpose=purpose,index_sha256=request["index_sha256"],
                 live_authority=request["live_authority"],protect=protect,now_ns=now_ns)!=review:
                 return False
-        elif purpose!="RESOURCE" and _private_ref(request["review"],administrator_sid,roots,protect)!=review:
+        elif purpose!="RESOURCE" and not restore_only and _private_ref(request["review"],administrator_sid,roots,protect)!=review:
             return False
+        if purpose!="RESOURCE" and restore_only:
+            if reviewable_delegated_statement(config,administrator_sid,roots,purpose=purpose,
+                    index_sha256=request["index_sha256"],live_authority=request["live_authority"],
+                    protect=protect,now_ns=now_ns)!=(node,trust,statement):
+                return False
         return (_private_ref(service_ref,administrator_sid,roots,protect)==startup
                 and _private_ref(request_ref,administrator_sid,roots,protect)==request
                 and _private_ref(request["host_config"],administrator_sid,roots,protect)==config
@@ -600,7 +613,7 @@ def run_delegate_request(service_ref,request_ref,administrator_sid,*,protect=pro
 
 def advance_project_publication(service_ref,config_ref,administrator_sid,*,purpose,index_sha256,
                                 review_bootstrap=None,review_request_root=None,live_authority_ref=None,
-                                protect=protected,now_ns=time.time_ns):
+                                protect=protected,now_ns=time.time_ns,original_only=False):
     """Produce the next actual existing request, or authenticate its published result.
 
     The planner supplies the original protected project configuration, not a
@@ -637,6 +650,40 @@ def advance_project_publication(service_ref,config_ref,administrator_sid,*,purpo
         recheck()
         return dict(status=status,purpose=purpose,project_sha256=project_id,reference=reference,
                     native_execution="NOT_RUN")
+    if original_only:
+        # Completed scientific decisions are durable signed records, not live
+        # process sessions. Do not require the retired role or its bootstrap
+        # merely to read/restore the original authorization. New work still
+        # uses the independent review lane below.
+        require(purpose!="RESOURCE" and review_bootstrap is None and review_request_root is None,
+                "original-only lookup cannot issue new work")
+        live=None if live_authority_ref is None else _private_ref(live_authority_ref,administrator_sid,roots,protect)
+        _,_,statement=reviewable_delegated_statement(config,administrator_sid,roots,purpose=purpose,
+            index_sha256=index_sha256,live_authority=live,protect=protect,now_ns=now_ns)
+        sid=n["delegate_sid"]
+        archive=root/".original-publications"/target.name
+        if os.path.lexists(archive.parent):
+            protect(archive.parent,sid)
+        def validate_original(actual):
+            delegated_packet_signers(actual,trust,statement,node)
+            return True
+        original=_read_original_publication(target,archive,validate_original,sid,protect)
+        recheck()
+        require((live_authority_ref is None or _private_ref(live_authority_ref,administrator_sid,roots,protect)==live)
+                and reviewable_delegated_statement(config,administrator_sid,roots,purpose=purpose,
+                    index_sha256=index_sha256,live_authority=live,protect=protect,now_ns=now_ns)==(node,trust,statement),
+                "original project authorization scope changed")
+        if original is None:
+            return None
+        if os.path.lexists(target):
+            ref=dict(path=str(target),sha256=sha_file(protect(target,sid)))
+            _,actual=read_project_artifact(config,administrator_sid,ref,purpose,roots=roots,
+                protect=protect,now_ns=now_ns)
+            require(actual==original,"original published authorization changed")
+            return result("DELEGATED_ARTIFACT_PUBLISHED",ref)
+        # Only the original enrolled delegate may restore its original bytes.
+        request.update(live_authority=live)
+        return result("AWAITING_DELEGATE",publish_immutable_request(inbox,request,administrator_sid,protect=protect))
     if purpose=="RESOURCE":
         require(review_bootstrap is None and live_authority_ref is None,
                 "resource derivation has no scientific signature")

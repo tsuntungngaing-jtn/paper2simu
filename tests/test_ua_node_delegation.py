@@ -749,7 +749,34 @@ class NodeDelegationTests(TestCase):
         # a new controlled role instance and newly bound isolation evidence.
         grant_ref=result["reference"];original_grant=Path(grant_ref["path"]).read_bytes()
         old_row=gateway._row(b["idempotency_key"])
-        stage2=staged_advance()
+        # Retired role proof and its separate review file may be unavailable.
+        # The original signed grant embeds the review: restore its exact bytes
+        # through the real delegate, without opening another role or signing.
+        old_proof=Path(proof["path"]);proof_bytes=old_proof.read_bytes()
+        old_proof.unlink();target.unlink()
+        grant_target=Path(grant_ref["path"]);grant_target.unlink()
+        with patch("server.ua_node_delegation.issue_delegated_packet",side_effect=AssertionError("no new grant")), \
+             patch("server.ua_gateway_bootstrap.open_scientific_gateway",side_effect=AssertionError("no retired role")):
+            restore=staged_advance()
+            self.assertEqual((restore["status"],restore["purpose"]),("AWAITING_DELEGATE","UA_PROJECT_GRANT"))
+            self.assertIsNone(json.loads(Path(restore["reference"]["path"]).read_bytes())["review"])
+            with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
+                restored=run_delegate_request(initial_service,restore["reference"],ADMIN,
+                    protect=self.protect,now_ns=lambda:self.now)
+            self.assertEqual(restored["reference"],grant_ref)
+            self.assertEqual(grant_target.read_bytes(),original_grant)
+            stage2=staged_advance()
+        self.assertEqual(calls.count("turn"),1)
+        self.assertEqual(original_db.read_bytes(),original_db_bytes)
+        self.assertFalse(old_proof.exists())
+        # Once the grant stage has been retained, loss of both authoritative
+        # copies must not be treated as FIRST or a request for a new review.
+        backup=publication/".original-publications"/grant_target.name
+        backup_bytes=backup.read_bytes();grant_target.unlink();backup.unlink()
+        with self.assertRaisesRegex(PermissionError,"original publication and retained copy both unavailable"):
+            staged_advance()
+        backup.write_bytes(backup_bytes);grant_target.write_bytes(original_grant)
+        old_proof.write_bytes(proof_bytes);target.write_bytes(original_review)
         self.assertEqual(stage2["status"],"AWAITING_INDEPENDENT_ISOLATION")
         self.assertEqual(stage2["purpose"],"UA_PROJECT_COMMISSIONING")
         cr2=stage2["host_config"]
@@ -823,6 +850,39 @@ class NodeDelegationTests(TestCase):
             ADMIN,cresult["reference"],protect=self.protect,now_ns=lambda:self.now).verify("ua_original_resource_receipt",
                 dict(reference=self.config["resource_receipt"],receipt=self.resource)))
         self.assertEqual(Path(grant_ref["path"]).read_bytes(),original_grant)
+        # The completed technical commissioning is also recoverable without
+        # the retired scientific service or a new review. Check exact scope,
+        # signature, and identical archive before any restore request.
+        commission_target=Path(cresult["reference"]["path"])
+        commission_bytes=commission_target.read_bytes()
+        commission_backup=publication/".original-publications"/commission_target.name
+        proof2_path=Path(proof2["path"]);proof2_bytes=proof2_path.read_bytes();proof2_path.unlink()
+        def original_commission(index=index_sha):
+            return advance_project_publication(initial_service,cr2,ADMIN,purpose="UA_PROJECT_COMMISSIONING",
+                index_sha256=index,live_authority_ref=seed_live_ref,original_only=True,
+                protect=self.protect,now_ns=lambda:self.now)
+        seed_live_ref=json.loads(Path(seed_ref["path"]).read_bytes())["live_authority"]
+        with patch("server.ua_node_delegation.issue_delegated_packet",side_effect=AssertionError("no new commissioning")):
+            self.assertEqual(original_commission()["reference"],cresult["reference"])
+            with self.assertRaises(PermissionError):original_commission("f"*64)
+            forged=json.loads(commission_bytes);forged["review"]["signature"]=forged["approval"]["signature"]
+            commission_target.write_bytes(canonical(forged));commission_backup.write_bytes(canonical(forged))
+            with self.assertRaises(PermissionError):original_commission()
+            commission_backup.write_bytes(commission_bytes);commission_target.unlink()
+            recovery=original_commission()
+            self.assertEqual(recovery["status"],"AWAITING_DELEGATE")
+            with patch("server.ua_node_delegation.local_process_identity",return_value=self.identity):
+                restored=run_delegate_request(initial_service,recovery["reference"],ADMIN,
+                    protect=self.protect,now_ns=lambda:self.now)
+                self.assertEqual(restored["reference"],cresult["reference"])
+                # Even a previously valid restore request cannot issue again
+                # if both original copies have disappeared.
+                commission_target.unlink();commission_backup.unlink()
+                with self.assertRaisesRegex(PermissionError,"original signed publication unavailable"):
+                    run_delegate_request(initial_service,recovery["reference"],ADMIN,
+                        protect=self.protect,now_ns=lambda:self.now)
+                commission_target.write_bytes(commission_bytes);commission_backup.write_bytes(commission_bytes)
+        proof2_path.write_bytes(proof2_bytes)
         # Drive the same actual resource, reviewer and delegate artifacts
         # from the new protected prepared-project intake, with no new signer.
         from server.ua_node_delegation import advance_project_publication,publish_immutable_request

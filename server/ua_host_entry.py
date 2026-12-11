@@ -844,7 +844,7 @@ def advance_commissioned_project(request_ref,administrator_sid,*,protect=protect
                 for p in (*others,root,role_root,workspace,Path(template["gateway_config"]["profile"]),
                           Path(template["gateway_config"]["gateway_db"]))),
                 "separate independent isolation publication root required")
-        def stage_role(cr,purpose,previous,commissioning=None):
+        def stage_role(cr,purpose,previous,commissioning=None,*,published=False):
             if commissioning is None:
                 generated=build_project_review_roster(cr,administrator_sid,roots,purpose=purpose,
                     project_index_ref=request["project_index"],evidence_root=request["evidence_root"],
@@ -861,6 +861,11 @@ def advance_commissioned_project(request_ref,administrator_sid,*,protect=protect
                     and _private_ref(request["role_template"],administrator_sid,roots,protect)==template
                     and _private_ref(request["project_index"],administrator_sid,roots,protect)==index,
                     "original staged task inputs changed")
+            if published:
+                # Retain the exact prior scientific tasks for additive Gateway
+                # continuity, but never start a retired role just to replay
+                # an already authenticated original project authorization.
+                return None,roster,None
             role_ref=publish_immutable_request(role_root,dict(template,roster=roster),administrator_sid,protect=protect)
             slot=boot_root/(role_ref["sha256"]+"-bootstrap.json")
             if not os.path.lexists(slot):
@@ -922,29 +927,39 @@ def advance_commissioned_project(request_ref,administrator_sid,*,protect=protect
         return resource
     cfg=dict(config,resource_receipt=resource["reference"])
     cr=retain(resource_path,cfg)
-    grant_bootstrap=None
+    grant=advance(cr,"UA_PROJECT_GRANT",original_only=True) if staged else None
+    if grant is not None and grant["status"]!="DELEGATED_ARTIFACT_PUBLISHED":
+        return grant
     if staged:
-        grant_bootstrap,grant_roster,waiting=stage_role(cr,"UA_PROJECT_GRANT",template["roster"])
+        grant_bootstrap,grant_roster,waiting=stage_role(cr,"UA_PROJECT_GRANT",template["roster"],
+            published=grant is not None)
         if waiting is not None:
             return waiting
     else:
         grant_bootstrap=request["grant_bootstrap"]
-    grant=advance(cr,"UA_PROJECT_GRANT",review_bootstrap=grant_bootstrap,
-        review_request_root=request["review_request_root"])
+    if grant is None:
+        grant=advance(cr,"UA_PROJECT_GRANT",review_bootstrap=grant_bootstrap,
+            review_request_root=request["review_request_root"])
     if grant["status"]!="DELEGATED_ARTIFACT_PUBLISHED":
         return grant
     cr=retain(grant_path,dict(cfg,project_grant_receipt=grant["reference"]))
+    commission=advance(cr,"UA_PROJECT_COMMISSIONING",original_only=True,
+        live_authority_ref=request["live_authority"]) if staged else None
+    if commission is not None and commission["status"]!="DELEGATED_ARTIFACT_PUBLISHED":
+        return commission
     if staged:
-        commissioning_bootstrap,commission_roster,waiting=stage_role(cr,"UA_PROJECT_COMMISSIONING",grant_roster)
+        commissioning_bootstrap,commission_roster,waiting=stage_role(cr,"UA_PROJECT_COMMISSIONING",grant_roster,
+            published=commission is not None)
         if waiting is not None:
             return waiting
     else:
         commissioning_bootstrap=request["commissioning_bootstrap"]
-    if commissioning_bootstrap is None:
-        return dict(status="AWAITING_COMMISSIONING_BOOTSTRAP",project_sha256=pid,host_config=cr,
-                    native_execution="NOT_RUN")
-    commission=advance(cr,"UA_PROJECT_COMMISSIONING",review_bootstrap=commissioning_bootstrap,
-        review_request_root=request["review_request_root"],live_authority_ref=request["live_authority"])
+    if commission is None:
+        if commissioning_bootstrap is None:
+            return dict(status="AWAITING_COMMISSIONING_BOOTSTRAP",project_sha256=pid,host_config=cr,
+                        native_execution="NOT_RUN")
+        commission=advance(cr,"UA_PROJECT_COMMISSIONING",review_bootstrap=commissioning_bootstrap,
+            review_request_root=request["review_request_root"],live_authority_ref=request["live_authority"])
     if commission["status"]!="DELEGATED_ARTIFACT_PUBLISHED":
         return commission
     if staged:
