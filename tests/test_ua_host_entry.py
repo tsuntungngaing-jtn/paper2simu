@@ -122,6 +122,35 @@ class InstalledHost(TestCase):
                 self.assertFalse(result["native_execution_authorized"])
                 self.assertEqual(discover(op="absent")["status"],"NOT_FOUND_IN_QUERIED_SCOPE")
                 self.assertEqual(discover(case="wrong")["status"],"UNKNOWN")
+                # Real file lookup after the original Scheduler scope is absent.
+                published=root/"published";published.mkdir()
+                target=published/(pin+".json");target.write_bytes(manifest.read_bytes())
+                env=dict(zip(entry.LOCAL_LOCATOR_ENV,("","","admin")))
+                env["PAPER2SIMU_UA_HOST_MANIFEST_ROOT"]=str(published)
+                with patch.dict(entry.os.environ,env), patch("server.local_execution_entry.discover_local_strict_task",
+                       return_value=dict(status="NOT_FOUND_IN_QUERIED_SCOPE",
+                                         effective_hresult="0x80070002")) as scheduler:
+                    found=entry.resolve_local_strict_entry("case","op")
+                    self.assertEqual(found["status"],"FOUND_UNVERIFIED")
+                    self.assertEqual(found["task_origin"],"UNKNOWN")
+                    self.assertEqual(found["match"]["manifest"],dict(path=str(target),sha256=pin))
+                    self.assertFalse(found["native_execution_authorized"])
+                    self.assertEqual(entry.resolve_local_strict_entry("case","absent")["status"],
+                                     "NOT_FOUND_IN_QUERIED_SCOPE")
+                    # Conflicting valid publications cannot be chosen by filename.
+                    other=dict(cfg,index_sha256="e"*64)
+                    raw=json.dumps(other).encode("utf-8")
+                    import hashlib
+                    conflict=published/(hashlib.sha256(raw).hexdigest()+".json")
+                    conflict.write_bytes(raw)
+                    self.assertEqual(entry.resolve_local_strict_entry("case","op")["status"],"UNKNOWN")
+                    conflict.unlink()
+                    # Broken pins and unreadable scope cannot prove FIRST.
+                    target.write_text("{}",encoding="utf-8")
+                    self.assertEqual(entry.resolve_local_strict_entry("case","op")["status"],"UNKNOWN")
+                    target.write_bytes(manifest.read_bytes())
+                    scheduler.return_value=dict(status="ACCESS_DENIED")
+                    self.assertEqual(entry.resolve_local_strict_entry("case","op")["status"],"ACCESS_DENIED")
                 source.return_value="d"*64
                 self.assertEqual(discover()["status"],"DEPLOYMENT_INCOMPATIBLE")
                 with patch.object(entry,"protected",side_effect=PermissionError(EACCES,"denied")):

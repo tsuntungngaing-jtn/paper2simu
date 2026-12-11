@@ -671,6 +671,55 @@ def scan_installed_projects(root,administrator_sid,expected_execution_host=None)
                 scientific_acceptance="NOT_ESTABLISHED",native_execution_authorized=False)
 
 
+def discover_published_strict_entry(root,administrator_sid,case_id,operation_id):
+    """Consume the existing protected manifest publisher's directory, read-only.
+
+    This is a site locator, not an enrollment or an authority decision.
+    A missing directory or operation is never evidence of FIRST.
+    """
+    result=dict(execution_host=socket.gethostname(),execution_profile="STRICT_MULTI_AGENT",
+                case_id=case_id,operation_id=operation_id,task_origin="UNKNOWN",
+                scope="PROTECTED_MANIFEST_PUBLICATION_DIRECTORY",native_execution="NOT_RUN",
+                native_execution_authorized=False)
+    try:
+        require(_windows_host() and all(isinstance(v,str) and v.strip()
+                for v in (administrator_sid,case_id,operation_id)),
+                "exact local publication locator and task identity required")
+        root=protected(root,administrator_sid)
+        protected(root.parent,administrator_sid)
+        require(root.is_dir(),"original protected manifest publication directory required")
+        candidates=[]
+        for path in sorted(root.iterdir()):
+            if path.suffix!=".json":
+                continue
+            require(digest(path.stem),"content-addressed original manifest required")
+            binding=_load_installed_binding(path,path.stem,administrator_sid)
+            _,_,output,_,config=binding
+            require(not root.is_relative_to(output) and not output.is_relative_to(root),
+                    "manifest publication directory overlaps native outputs")
+            if _match_original_operation(config,case_id,operation_id) is not None:
+                candidates.append(binding)
+        if not candidates:
+            return dict(result,status="NOT_FOUND_IN_QUERIED_SCOPE",candidate_count=0)
+        if len(candidates)!=1:
+            successors=[p for p in candidates if all(q is p or
+                _strict_manifest_successor(q,p) for q in candidates)]
+            if len(successors)!=1:
+                return dict(result,status="UNKNOWN",reason="conflicting original published manifests",
+                            candidate_count=len(candidates))
+            candidates=successors
+        path,_,_,_,_=candidates[0]
+        match=discover_installed_host(path,path.stem,administrator_sid,
+            case_id=case_id,operation_id=operation_id)
+        return dict(result,status=match["status"],candidate_count=1,
+                    match=dict(match,locator_source="PROTECTED_MANIFEST_PUBLICATION_DIRECTORY"))
+    except PermissionError as exc:
+        return dict(result,status="ACCESS_DENIED" if getattr(exc,"winerror",None)==5
+                    or getattr(exc,"errno",None)==13 else "UNKNOWN",reason=str(exc))
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError) as exc:
+        return dict(result,status="UNKNOWN",reason=str(exc))
+
+
 LOCAL_LOCATOR_ENV=("PAPER2SIMU_UA_HOST_MANIFEST","PAPER2SIMU_UA_HOST_MANIFEST_SHA256",
                    "PAPER2SIMU_UA_HOST_ADMINISTRATOR_SID")
 
@@ -678,8 +727,8 @@ LOCAL_LOCATOR_ENV=("PAPER2SIMU_UA_HOST_MANIFEST","PAPER2SIMU_UA_HOST_MANIFEST_SH
 def resolve_local_strict_entry(case_id,operation_id):
     """Use an existing local deployment locator if scheduler metadata is absent.
 
-    The optional environment triple is a locator, not a trust anchor; it is
-    equivalent to the existing explicit manifest CLI arguments. Discovery
+    The optional environment triple or protected publication directory is a
+    locator, not a trust anchor. Discovery
     never provisions anything, asserts FIRST, or authorizes native execution.
     Do not resolve around an ambiguous, inaccessible or incompatible entry.
     """
@@ -688,6 +737,14 @@ def resolve_local_strict_entry(case_id,operation_id):
     if report.get("status")!="NOT_FOUND_IN_QUERIED_SCOPE":
         return report
     supplied=[os.environ.get(key) for key in LOCAL_LOCATOR_ENV]
+    # Reuse the protected publication directory instead of requiring a
+    # separately supplied manifest locator for every project.
+    root=os.environ.get("PAPER2SIMU_UA_HOST_MANIFEST_ROOT")
+    if root and not any(supplied[:2]):
+        if not supplied[2]:
+            return dict(report,status="UNKNOWN",reason="publication locator lacks original administrator SID")
+        found=discover_published_strict_entry(root,supplied[2],case_id,operation_id)
+        return dict(found,scheduler_status=report["status"])
     if not any(supplied):
         return report
     result=dict(report,scope="EXACT_LOCAL_DEPLOYMENT_LOCATOR",

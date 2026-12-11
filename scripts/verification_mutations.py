@@ -103,6 +103,12 @@ ROUTE_MUTANTS = {
         'if installed is not None and route not in installed:', 'if False:'),
 }
 STRICT_ENTRY_MUTANTS = {
+    'strict_entry_ignore_publication_directory': ('ua_host_entry.py',
+        '        found=discover_published_strict_entry(root,supplied[2],case_id,operation_id)',
+        '        return report'),
+    'strict_entry_select_conflicting_publications': ('ua_host_entry.py',
+        '        if len(candidates)!=1:',
+        '        candidates=candidates[:1]\n        if len(candidates)!=1:'),
     'manifest_successor_ignore_original_operation': ('ua_host_entry.py',
         'and all(new["operations"].get(k)==v for k,v in old["operations"].items()))',
         'and True)'),
