@@ -138,7 +138,7 @@ SERVICE_MODULES={"delegate":"server.ua_node_delegation",
                  "project_intake":"server.ua_host_entry","manifest_writer":"server.ua_host_entry"}
 
 
-def _service_action(task,entry,administrator_sid):
+def _service_action(task,entry,administrator_sid,*,dynamic_role=False):
     """Check original pinned definition, executable, principal and fixed CLI."""
     import hashlib
     from pathlib import PureWindowsPath
@@ -174,6 +174,12 @@ def _service_action(task,entry,administrator_sid):
         args=args[3:]
     else:
         require(name==SERVICE_EXECUTABLES[kind],"original fixed service entry required")
+    if dynamic_role:
+        require(kind=="role" and args==["--config","$(Arg0)","--config-sha256","$(Arg1)",
+                "--administrator-sid",administrator_sid]
+                and '"$(Arg0)"' in action.Arguments and '"$(Arg1)"' in action.Arguments,
+                "original parameterized role action required")
+        return
     pairs={
         "delegate":{"--service","--service-sha256","--administrator-sid","--poll-seconds"},
         "project_review":{"--watch-inbox","--root","--administrator-sid","--poll-seconds"},
@@ -206,7 +212,7 @@ def _service_action(task,entry,administrator_sid):
                     "bounded original service watcher required")
 
 
-def ensure_enrolled_services(layout_ref,administrator_sid,*,protect=None):
+def ensure_enrolled_services(layout_ref,administrator_sid,*,protect=None,role_ref=None):
     """Start existing pinned services, never register, elevate or infer isolation.
 
     A Run request is unverified. Unknown requests are not repeated within
@@ -236,30 +242,52 @@ def ensure_enrolled_services(layout_ref,administrator_sid,*,protect=None):
                 and isinstance(entry["service_sid"],str) and re.fullmatch(r"S-1-[0-9]+(?:-[0-9]+)+",entry["service_sid"]),
                 "exact distinct original service task required")
         names.add(entry["task_name"].casefold())
+    entries=layout["services"]
+    role=None
+    if role_ref is not None:
+        from .ua_role_service import FIELDS,SCHEMA,SCIENTIFIC_CALLER
+        role=read_ref(role_ref,administrator_sid,protect=protect)
+        path=protect(role_ref["path"],administrator_sid);protect(path.parent,administrator_sid)
+        require(isinstance(role,dict) and set(role)==FIELDS|{"caller_role"}
+                and role["schema"]==SCHEMA and role["caller_role"]==SCIENTIFIC_CALLER
+                and role["administrator_sid"]==administrator_sid
+                and role["source_sha256"]==layout["source_sha256"]
+                and role["role"] in {"A05","A07"}
+                and len({role["role_sid"],role["writer_sid"],administrator_sid})==3
+                and path.name==role_ref["sha256"]+".json"
+                and not any(c in str(path) for c in ('"', "\\r", "\\n", "$(")),
+                "exact protected generated scientific role configuration required")
+        entries=[e for e in entries if e["kind"]=="role" and e["service_sid"]==role["role_sid"]]
+        require(len(entries)==1,"exact one existing enrolled dynamic role task required")
     import win32com.client
     import pywintypes
     scheduler=win32com.client.Dispatch("Schedule.Service");scheduler.Connect()
     folder=scheduler.GetFolder(r"\Paper2Simu")
     results=[]
-    for entry in layout["services"]:
+    for entry in entries:
         result=dict(kind=entry["kind"],task_name=entry["task_name"],service_identity="UNVERIFIED")
         stage="task"
         try:
             require(read_ref(layout_ref,administrator_sid,protect=protect)==layout,
                     "original service layout changed")
             task=folder.GetTask(entry["task_name"])
-            _service_action(task,entry,administrator_sid)
+            _service_action(task,entry,administrator_sid,dynamic_role=role is not None)
             stage="instance"
             state=int(task.State);instances=int(task.GetInstances(0).Count)
             if state in {2,4} or instances>0:
                 results.append(dict(result,status="ORIGINAL_SERVICE_ACTIVE_OR_QUEUED"))
                 continue
             require(state==3 and instances==0,"original service state is not ready")
-            _service_action(task,entry,administrator_sid)
+            _service_action(task,entry,administrator_sid,dynamic_role=role is not None)
             require(read_ref(layout_ref,administrator_sid,protect=protect)==layout
                     and int(task.State)==3 and int(task.GetInstances(0).Count)==0,
                     "original service state changed before request")
-            stage="run";instance=task.Run(None);stage="instance"
+            if role is not None:
+                require(read_ref(role_ref,administrator_sid,protect=protect)==role,
+                        "original generated role configuration changed")
+            stage="run"
+            instance=task.Run(None if role is None else (str(path),role_ref["sha256"]))
+            stage="instance"
             instance_id=str(instance.InstanceGuid)
             require(bool(instance_id),"service request instance unknown")
             results.append(dict(result,status="ORIGINAL_SERVICE_START_REQUESTED",instance=instance_id))
