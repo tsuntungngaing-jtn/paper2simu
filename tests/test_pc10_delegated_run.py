@@ -389,8 +389,10 @@ class EnrolledServices(unittest.TestCase):
             ref=dict(path=str(p),sha256=sha_file(p))
             com=Mock();com.Dispatch.return_value.GetFolder.return_value.GetTask.side_effect=lambda n:tasks[n]
             sec=SimpleNamespace(ConvertStringSidToSid=lambda s:s,ConvertSidToStringSid=lambda s:s)
+            class SchedulerError(OSError):
+                pass
             modules={"win32com":SimpleNamespace(client=com),"win32com.client":com,
-                     "pywintypes":SimpleNamespace(com_error=OSError),"win32security":sec}
+                     "pywintypes":SimpleNamespace(com_error=SchedulerError),"win32security":sec}
             with patch.dict(sys.modules,modules),patch.object(local,"_windows_argv",side_effect=lambda name:arguments[name]), \
                  patch("server.pc10_host_primitives.canonical",return_value=exe):
                 def reconcile():
