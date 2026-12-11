@@ -413,3 +413,69 @@ class EnrolledServices(unittest.TestCase):
                 tasks["watch-0"].Run.assert_called_once_with(None)
                 self.assertEqual(tasks["watch-1"].Run.call_count,2)
 
+    def test_generated_role_uses_only_original_parameterized_task(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import hashlib,json,socket
+        from server import local_execution_entry as local
+        from server.pc10_host_primitives import sha_file,source_digest
+        from server.ua_role_service import FIELDS,SCHEMA,SCIENTIFIC_CALLER
+        with TemporaryDirectory() as td:
+            root=Path(td);admin="S-1-5-21-1000";sid="S-1-5-21-1001"
+            exe=root/"paper2simu-ua-role.exe";exe.write_bytes(b"controlled role executable")
+            task=Mock();task.Xml="original dynamic role";task.State=3
+            task.GetInstances.return_value.Count=0
+            args=["--config","$(Arg0)","--config-sha256","$(Arg1)","--administrator-sid",admin]
+            action=SimpleNamespace(Type=0,Path=r"C:\site\paper2simu-ua-role.exe",
+                Arguments='--config "$(Arg0)" --config-sha256 "$(Arg1)" --administrator-sid '+admin)
+            task.Definition.Actions.Count=1;task.Definition.Actions.Item.return_value=action
+            task.Definition.Settings.MultipleInstances=2;task.Definition.Settings.Enabled=True
+            task.Definition.Principal.UserId=sid
+            task.Run.return_value.InstanceGuid="original-instance"
+            entry=dict(kind="role",task_name="original-role",service_sid=sid,
+                definition_sha256=hashlib.sha256(task.Xml.encode()).hexdigest(),
+                executable_sha256=sha_file(exe))
+            layout=dict(schema="ua-enrolled-service-layout/1",administrator_sid=admin,
+                host_id=socket.gethostname().casefold(),source_sha256=source_digest(),services=[entry])
+            lp=root/"layout.json";lp.write_text(json.dumps(layout),encoding="utf-8")
+            lr=dict(path=str(lp),sha256=sha_file(lp))
+            role=dict.fromkeys(FIELDS)
+            role.update(schema=SCHEMA,caller_role=SCIENTIFIC_CALLER,administrator_sid=admin,
+                role="A05",role_sid=sid,writer_sid="S-1-5-21-1002",source_sha256=source_digest())
+            raw=json.dumps(role).encode();sha=hashlib.sha256(raw).hexdigest()
+            rp=root/(sha+".json");rp.write_bytes(raw)
+            rr=dict(path=str(rp),sha256=sha)
+            com=Mock();com.Dispatch.return_value.GetFolder.return_value.GetTask.return_value=task
+            sec=SimpleNamespace(ConvertStringSidToSid=lambda s:s,ConvertSidToStringSid=lambda s:s)
+            class SchedulerError(OSError):
+                pass
+            modules={"win32com":SimpleNamespace(client=com),"win32com.client":com,
+                     "pywintypes":SimpleNamespace(com_error=SchedulerError),"win32security":sec}
+            with patch.dict(sys.modules,modules),patch.object(local,"_windows_argv",return_value=args), \
+                 patch("server.pc10_host_primitives.canonical",return_value=exe):
+                protect=lambda p,s:Path(p)
+                def start():
+                    report=local.ensure_enrolled_services(lr,admin,protect=protect,role_ref=rr)
+                    self.assertFalse(report["native_execution_authorized"])
+                    self.assertEqual(report["services"][0]["service_identity"],"UNVERIFIED")
+                    return report["services"][0]["status"]
+                ordinary=local.ensure_enrolled_services(lr,admin,protect=protect)
+                self.assertEqual(ordinary["services"][0]["status"],"SERVICE_BLOCKED")
+                task.Run.assert_not_called()
+                self.assertEqual(start(),"ORIGINAL_SERVICE_START_REQUESTED")
+                task.Run.assert_called_once_with((str(rp),sha))
+                task.State=4;task.GetInstances.return_value.Count=1
+                self.assertEqual(start(),"ORIGINAL_SERVICE_ACTIVE_OR_QUEUED")
+                task.Run.assert_called_once_with((str(rp),sha))
+                task.State=3;task.GetInstances.return_value.Count=0
+                self.assertEqual(start(),"ORIGINAL_SERVICE_START_REQUESTED")
+                self.assertEqual(task.Run.call_count,2)
+                action.Arguments=action.Arguments.replace('"$(Arg0)"','$(Arg0)')
+                self.assertEqual(start(),"SERVICE_BLOCKED")
+                self.assertEqual(task.Run.call_count,2)
+                action.Arguments='--config "$(Arg0)" --config-sha256 "$(Arg1)" --administrator-sid '+admin
+                rp.write_bytes(b"tampered")
+                with self.assertRaises(PermissionError):
+                    start()
+                self.assertEqual(task.Run.call_count,2)
+
