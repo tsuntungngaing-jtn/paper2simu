@@ -299,8 +299,14 @@ def execute_research(policy,c,check,clock,contract,review,*,runner):
                 ctrl.bind_native_candidate(case_id,candidate["candidate_id"],oid,op["run_id"],binding)
                 result=runner(policy,c,check,op,clock=clock,contract=contract,phase_review=review)
                 if not result.get("resource_released"):
+                    # Report the original runner failure rather than hiding it
+                    # behind the workflow classification. No claim release,
+                    # retries or permission changes follow from diagnostics.
                     return {"status":"HOLD_ORIGINAL_NATIVE_OPERATION","case_id":case_id,
-                            "operation_id":oid,"clock":clock.status(),"handoff":False}
+                            "operation_id":oid,"clock":clock.status(),"handoff":False,
+                            "native_diagnostic":{k:result.get(k) for k in (
+                                "job_id","native_run_id","status","error","stop",
+                                "stop_errors","resource_released")}}
                 retained=consume_summary(policy,c,clock,op)
                 require(retained is not None,"actual runner did not retain original result")
             result,ref=retained
