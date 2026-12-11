@@ -1,7 +1,8 @@
-param([string]$Python = "python", [string]$PC10CandidateDir = "")
+param([string]$Python = "python", [string]$PC10CandidateDir = "", [string]$StrictManifestRoot = "")
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 if ($PC10CandidateDir) {
+    if ($StrictManifestRoot) { throw "Isolated candidate installation cannot register production site state." }
     if (-not [System.IO.Path]::IsPathRooted($PC10CandidateDir)) {
         throw "Specify a new absolute candidate directory."
     }
@@ -29,6 +30,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
     & $VenvPython -m server.main doctor
     if ($LASTEXITCODE -ne 0) { throw "Doctor failed." }
+    if ($StrictManifestRoot) {
+        & $VenvPython -m server.ua_host_entry --register-site-locator $StrictManifestRoot
+        if ($LASTEXITCODE -ne 0) { throw "Strict site locator registration failed." }
+    }
     Write-Host "MCP runtime installed. This does not verify skill-list visibility. Follow docs/connectors.md to install the skill into a client-discoverable directory and configure its connector."
     Write-Host "Keep this repository in place: editable install uses its bundled vendor source and cases."
 } finally { Pop-Location }

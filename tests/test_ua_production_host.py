@@ -436,8 +436,17 @@ class ProductionComposition(TestCase):
                             case_id=case_id,operation_id=operation_id)
                         return dict(status=match["status"],match=match)
                     if missing_scheduler:
-                        stack.enter_context(patch.dict(os.environ,dict(zip(entry.LOCAL_LOCATOR_ENV,
-                            (str(manifest),sha_file(manifest),self.admin)))))
+                        from server import ua_site_locator as site
+                        from test_ua_site_locator import controlled_registry
+                        controlled_registry(stack,admin=self.admin)
+                        # Publish through the real site registration API, then
+                        # lose all process-local hints and scheduler metadata.
+                        # No synthetic manifest or locator is preseeded.
+                        self.assertEqual(site.register_site_locator(manifest_root,
+                            protect=lambda p,s:Path(p))["status"],"SITE_LOCATOR_REGISTERED")
+                        stack.enter_context(patch.dict(os.environ,{}))
+                        for name in (*entry.LOCAL_LOCATOR_ENV,"PAPER2SIMU_UA_HOST_MANIFEST_ROOT"):
+                            os.environ.pop(name,None)
                         stack.enter_context(patch("server.local_execution_entry.discover_local_strict_task",
                             return_value=dict(status="NOT_FOUND_IN_QUERIED_SCOPE",task_origin="UNKNOWN",
                                               native_execution_authorized=False)))

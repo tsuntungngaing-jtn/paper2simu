@@ -727,15 +727,27 @@ LOCAL_LOCATOR_ENV=("PAPER2SIMU_UA_HOST_MANIFEST","PAPER2SIMU_UA_HOST_MANIFEST_SH
 def resolve_local_strict_entry(case_id,operation_id):
     """Use an existing local deployment locator if scheduler metadata is absent.
 
-    The optional environment triple or protected publication directory is a
-    locator, not a trust anchor. Discovery
-    never provisions anything, asserts FIRST, or authorizes native execution.
+    The durable machine site registry is preferred to transient process hints
+    after scoped scheduler absence. Each locator is only a locator, not a
+    trust anchor. Discovery never provisions anything, asserts FIRST, or
+    authorizes native execution.
     Do not resolve around an ambiguous, inaccessible or incompatible entry.
     """
     from .local_execution_entry import discover_local_strict_task
     report=discover_local_strict_task(case_id,operation_id)
     if report.get("status")!="NOT_FOUND_IN_QUERIED_SCOPE":
         return report
+    from .ua_site_locator import read_site_locator
+    try:
+        site=read_site_locator()
+    except (OSError,ValueError,TypeError,KeyError) as exc:
+        return dict(report,status="ACCESS_DENIED" if getattr(exc,"winerror",None)==5
+                    or getattr(exc,"errno",None)==13 else "UNKNOWN",
+                    locator_stage="machine_site_registry",locator_error=str(exc),scheduler_discovery=report)
+    if site is not None:
+        found=discover_published_strict_entry(site["manifest_root"],site["administrator_sid"],case_id,operation_id)
+        return dict(found,locator_source="MACHINE_SITE_REGISTRY",scheduler_status=report["status"],
+                    scheduler_discovery=report)
     supplied=[os.environ.get(key) for key in LOCAL_LOCATOR_ENV]
     # Reuse the protected publication directory instead of requiring a
     # separately supplied manifest locator for every project.
@@ -744,11 +756,11 @@ def resolve_local_strict_entry(case_id,operation_id):
         if not supplied[2]:
             return dict(report,status="UNKNOWN",reason="publication locator lacks original administrator SID")
         found=discover_published_strict_entry(root,supplied[2],case_id,operation_id)
-        return dict(found,scheduler_status=report["status"])
+        return dict(found,scheduler_status=report["status"],scheduler_discovery=report)
     if not any(supplied):
         return report
     result=dict(report,scope="EXACT_LOCAL_DEPLOYMENT_LOCATOR",
-                scheduler_status=report["status"],task_origin="UNKNOWN",
+                scheduler_status=report["status"],scheduler_discovery=report,task_origin="UNKNOWN",
                 native_execution_authorized=False,native_execution="NOT_RUN")
     if not all(supplied):
         return dict(result,status="UNKNOWN",reason="incomplete local deployment locator")
@@ -766,8 +778,12 @@ def run_discovered_host(case_id,operation_id,expected_execution_host=None):
     elevation, registration, account creation, fallback or retry is attempted.
     """
     report=resolve_local_strict_entry(case_id,operation_id)
-    require(report.get("status")=="FOUND_UNVERIFIED",
-            "original local strict entry unavailable: "+str(report.get("status")))
+    try:
+        require(report.get("status")=="FOUND_UNVERIFIED",
+                "original local strict entry unavailable: "+str(report.get("status")))
+    except PermissionError as exc:
+        exc.entry_discovery=report
+        raise
     match=report.get("match")
     require(isinstance(match,dict) and match.get("status")=="FOUND_UNVERIFIED"
             and match.get("case_id")==case_id and match.get("operation_id")==operation_id
@@ -1006,6 +1022,7 @@ def main():
     parser.add_argument("--discover-case")
     parser.add_argument("--discover-operation")
     mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--register-site-locator", metavar="PROTECTED_MANIFEST_ROOT")
     mode.add_argument("--advance-project")
     mode.add_argument("--prepare-live-role")
     mode.add_argument("--rebind-manifest")
@@ -1021,7 +1038,13 @@ def main():
     parser.add_argument("--poll-seconds",type=int,default=10)
     args=parser.parse_args()
     try:
-        if args.advance_project or args.prepare_live_role or args.rebind_manifest or args.scan_projects or args.watch_projects:
+        if args.register_site_locator:
+            require(not any((args.manifest,args.manifest_sha256,args.administrator_sid,args.case,args.operation,
+                             args.discover_case,args.discover_operation,args.project_sha256,args.expected_execution_host)),
+                    "site registration takes only the original protected manifest root")
+            from .ua_site_locator import register_site_locator
+            result=register_site_locator(args.register_site_locator)
+        elif args.advance_project or args.prepare_live_role or args.rebind_manifest or args.scan_projects or args.watch_projects:
             require(_windows_host() and args.administrator_sid and not any(
                 (args.manifest,args.manifest_sha256,args.case,args.operation,args.discover_case,args.discover_operation)),
                 "actual local protected project intake required")
@@ -1111,9 +1134,10 @@ def main():
                 parser.error("execution requires the exact original manifest binding or case and operation")
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))
     except (ValueError,PermissionError,OSError,RuntimeError,KeyError,TypeError) as exc:
-        parser.exit(1,json.dumps(dict(status="BLOCKED",error_type=type(exc).__name__,
-                                      error=str(exc),execution_host=socket.gethostname()),
-                                 ensure_ascii=False)+"\n")
+        failure=dict(status="BLOCKED",error_type=type(exc).__name__,error=str(exc),execution_host=socket.gethostname())
+        if hasattr(exc,"entry_discovery"):
+            failure["entry_discovery"]=exc.entry_discovery
+        parser.exit(1,json.dumps(failure,ensure_ascii=False)+"\n")
 
 
 if __name__=="__main__":

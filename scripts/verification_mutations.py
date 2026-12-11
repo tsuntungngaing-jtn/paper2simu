@@ -146,6 +146,15 @@ STRICT_ENTRY_MUTANTS = {
         'require(_match_original_operation(config,case_id,operation_id) is not None,',
         'require(True,'),
 }
+SITE_LOCATOR_MUTANTS = {
+    'site_ignore_persisted_locator': ('ua_host_entry.py',
+        '    if site is not None:', '    if False:'),
+    'site_replace_original_locator': ('ua_site_locator.py',
+        'require(original is None or original==value,"conflicting original machine site locator; reconcile")',
+        'require(True,"conflicting original machine site locator; reconcile")'),
+    'site_hide_scheduler_failure': ('ua_host_entry.py',
+        'failure["entry_discovery"]=exc.entry_discovery', 'pass'),
+}
 NATIVE_REVIEW_MUTANTS = {
     'native_review_serialize_distinct_providers': ('ua_native_review.py',
         'if dispatch and len({gateways[role].enrollment["provider_instance"] for role in bindings})==len(bindings):',
@@ -305,6 +314,7 @@ def run(root=ROOT):
             ("server", ["tests/test_ua_scientific_gateway.py"], LIVE_RECOVERY_MUTANTS),
             ("server", ["tests/test_ua_gateway_review.py"], NATIVE_REVIEW_MUTANTS),
             ("server", ["tests/test_ua_host_entry.py"], STRICT_ENTRY_MUTANTS),
+            ("server", ["tests/test_ua_site_locator.py"], SITE_LOCATOR_MUTANTS),
             ("server", ["tests/test_native_first.py"], ROUTE_MUTANTS),
             ("server", ["tests/test_native_clock_terminal_settlement.py"], CLOCK_MUTANTS),
             ("server", ["tests/test_round12_app_protocol.py"], PROVIDER_RECOVERY_MUTANTS),

@@ -13,7 +13,7 @@ from pathlib import Path
 STRICT_COMPONENTS = (
     "ua_host_entry", "ua_case_cycle", "ua_commissioning_authority",
     "ua_live_authority", "ua_native_review", "ua_production_host",
-    "ua_role_service", "pc10_host_primitives", "acceptance_contract",
+    "ua_role_service", "pc10_host_primitives", "acceptance_contract", "ua_site_locator",
 )
 
 

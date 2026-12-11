@@ -282,3 +282,63 @@ class OriginalPublicationProgressMachine(RuleBasedStateMachine):
 
 TestOriginalPublicationProgress = OriginalPublicationProgressMachine.TestCase
 TestOriginalPublicationProgress.settings = settings(max_examples=15,stateful_step_count=12,deadline=None)
+
+
+class SiteLocatorProgressMachine(RuleBasedStateMachine):
+    """Actual locator persistence under repeated registration and restart.
+
+    Registry/ACL/token are controlled OS boundaries. Manifest production and
+    native execution are separately exercised by the production composition.
+    """
+    def __init__(self):
+        super().__init__()
+        from contextlib import ExitStack
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from test_ua_site_locator import controlled_registry
+        self.stack=ExitStack()
+        self.root=Path(self.stack.enter_context(TemporaryDirectory())).resolve()
+        self.manifests=self.root/'manifests'; self.manifests.mkdir()
+        self.other=self.root/'other'; self.other.mkdir()
+        self.registry=controlled_registry(self.stack)
+        self.registered=False
+
+    def register(self,root):
+        from pathlib import Path
+        from server.ua_site_locator import register_site_locator
+        return register_site_locator(root,protect=lambda p,s:Path(p))
+
+    @rule()
+    def register_or_replay(self):
+        self.register(self.manifests)
+        self.registered=True
+
+    @precondition(lambda self:self.registered)
+    @rule()
+    def reject_conflicting_registration(self):
+        with pytest.raises(PermissionError): self.register(self.other)
+
+    @rule()
+    def restart_and_read(self):
+        from server.ua_site_locator import read_site_locator
+        observed=read_site_locator()
+        if self.registered:
+            assert observed['manifest_root']==str(self.manifests)
+        else:
+            assert observed is None
+
+    @check_invariant()
+    def no_duplicate_or_overwrite(self):
+        assert self.registry.writes==int(self.registered)
+
+    def teardown(self):
+        try:
+            self.register_or_replay()
+            self.restart_and_read()
+            self.no_duplicate_or_overwrite()
+        finally:
+            self.stack.close()
+
+
+TestSiteLocatorProgress=SiteLocatorProgressMachine.TestCase
+TestSiteLocatorProgress.settings=settings(max_examples=15,stateful_step_count=12,deadline=None)
