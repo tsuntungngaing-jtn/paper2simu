@@ -130,9 +130,12 @@ SERVICE_EXECUTABLES={
     "project_review":"paper2simu-ua-science-review.exe",
     "role":"paper2simu-ua-role.exe",
     "live":"paper2simu-ua-science-live.exe",
+    "project_intake":"paper2simu-ua-host.exe",
+    "manifest_writer":"paper2simu-ua-host.exe",
 }
 SERVICE_MODULES={"delegate":"server.ua_node_delegation",
-                 "project_review":"server.ua_gateway_bootstrap","role":"server.ua_role_service"}
+                 "project_review":"server.ua_gateway_bootstrap","role":"server.ua_role_service",
+                 "project_intake":"server.ua_host_entry","manifest_writer":"server.ua_host_entry"}
 
 
 def _service_action(task,entry,administrator_sid):
@@ -177,6 +180,8 @@ def _service_action(task,entry,administrator_sid):
         "role":{"--config","--config-sha256","--administrator-sid"},
         "live":{"--manifest","--manifest-sha256","--bootstrap","--bootstrap-sha256",
                 "--administrator-sid","--audit-dir","--endpoint-id"},
+        "project_intake":{"--watch-projects","--administrator-sid","--poll-seconds"},
+        "manifest_writer":{"--watch-manifests","--administrator-sid","--poll-seconds"},
     }[kind]
     required=pairs-{"--poll-seconds"}
     flags={};watch=False;i=0
@@ -193,7 +198,8 @@ def _service_action(task,entry,administrator_sid):
     for arg,values in flags.items():
         if arg.endswith("-sha256"):
             require(all(digest(v) for v in values),"original service input fingerprint required")
-        elif arg in {"--service","--config","--manifest","--bootstrap","--audit-dir","--watch-inbox","--root"}:
+        elif arg in {"--service","--config","--manifest","--bootstrap","--audit-dir","--watch-inbox","--root",
+                     "--watch-projects","--watch-manifests"}:
             require(all(PureWindowsPath(v).is_absolute() for v in values),"absolute original service input required")
         elif arg=="--poll-seconds":
             require(len(values)==1 and values[0].isdigit() and 1<=int(values[0])<=300,

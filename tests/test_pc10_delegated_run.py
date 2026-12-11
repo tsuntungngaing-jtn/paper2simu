@@ -355,3 +355,59 @@ class EnrolledServices(unittest.TestCase):
                 report=local.ensure_enrolled_services(ref,admin,protect=lambda p,s:Path(p))
                 self.assertEqual(report["services"][-1]["status"],"SERVICE_BLOCKED")
                 tasks["ready"].Run.assert_called_once_with(None)
+
+    def test_original_project_and_manifest_watchers_start_only_their_pinned_modes(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import hashlib,json,socket
+        from server import local_execution_entry as local
+        from server.pc10_host_primitives import sha_file,source_digest
+        with TemporaryDirectory() as td:
+            root=Path(td);admin="S-1-5-21-1000"
+            exe=root/"paper2simu-ua-host.exe";exe.write_bytes(b"controlled original host")
+            tasks={};arguments={};entries=[]
+            for i,(kind,flag) in enumerate((("project_intake","--watch-projects"),
+                                            ("manifest_writer","--watch-manifests"))):
+                name="watch-"+str(i);sid="S-1-5-21-"+str(1001+i)
+                task=Mock();task.Xml="original "+name;task.State=3
+                task.GetInstances.return_value.Count=0
+                task.Definition.Actions.Count=1
+                task.Definition.Actions.Item.return_value=SimpleNamespace(
+                    Type=0,Path=r"C:\site\paper2simu-ua-host.exe",Arguments=name)
+                task.Definition.Settings.MultipleInstances=2
+                task.Definition.Settings.Enabled=True
+                task.Definition.Principal.UserId=sid
+                task.Run.return_value.InstanceGuid="instance-"+name
+                tasks[name]=task
+                arguments[name]=[flag,r"C:\site\private", "--administrator-sid",admin,"--poll-seconds","10"]
+                entries.append(dict(kind=kind,task_name=name,service_sid=sid,
+                    definition_sha256=hashlib.sha256(task.Xml.encode()).hexdigest(),
+                    executable_sha256=sha_file(exe)))
+            layout=dict(schema="ua-enrolled-service-layout/1",administrator_sid=admin,
+                host_id=socket.gethostname().casefold(),source_sha256=source_digest(),services=entries)
+            p=root/"layout.json";p.write_text(json.dumps(layout),encoding="utf-8")
+            ref=dict(path=str(p),sha256=sha_file(p))
+            com=Mock();com.Dispatch.return_value.GetFolder.return_value.GetTask.side_effect=lambda n:tasks[n]
+            sec=SimpleNamespace(ConvertStringSidToSid=lambda s:s,ConvertSidToStringSid=lambda s:s)
+            modules={"win32com":SimpleNamespace(client=com),"win32com.client":com,
+                     "pywintypes":SimpleNamespace(com_error=OSError),"win32security":sec}
+            with patch.dict(sys.modules,modules),patch.object(local,"_windows_argv",side_effect=lambda name:arguments[name]), \
+                 patch("server.pc10_host_primitives.canonical",return_value=exe):
+                def reconcile():
+                    return local.ensure_enrolled_services(ref,admin,protect=lambda p,s:Path(p))["services"]
+                self.assertEqual([x["status"] for x in reconcile()],["ORIGINAL_SERVICE_START_REQUESTED"]*2)
+                for task in tasks.values():
+                    task.Run.assert_called_once_with(None)
+                    task.State=4;task.GetInstances.return_value.Count=1
+                self.assertEqual([x["status"] for x in reconcile()],["ORIGINAL_SERVICE_ACTIVE_OR_QUEUED"]*2)
+                for task in tasks.values():
+                    task.Run.assert_called_once_with(None)
+                # Restart a stopped original writer while rejecting a swapped intake action.
+                tasks["watch-0"].State=3;tasks["watch-0"].GetInstances.return_value.Count=0
+                tasks["watch-1"].State=3;tasks["watch-1"].GetInstances.return_value.Count=0
+                arguments["watch-0"][0]="--watch-manifests"
+                self.assertEqual([x["status"] for x in reconcile()],
+                    ["SERVICE_BLOCKED","ORIGINAL_SERVICE_START_REQUESTED"])
+                tasks["watch-0"].Run.assert_called_once_with(None)
+                self.assertEqual(tasks["watch-1"].Run.call_count,2)
+

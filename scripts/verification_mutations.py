@@ -24,6 +24,9 @@ MUTANTS={
 # Actual source mutations in the local entry resolver. Reuse its existing
 # controlled boundary regression tests; do not mutate production files.
 ENTRY_MUTANTS = {
+    'original_intake_watcher_wrong_mode': ('local_execution_entry.py',
+        '"project_intake":{"--watch-projects","--administrator-sid","--poll-seconds"},',
+        '"project_intake":{"--watch-manifests","--administrator-sid","--poll-seconds"},'),
     'enrolled_service_ignore_definition_pin': ('local_execution_entry.py',
         'require(hashlib.sha256(task.Xml.encode("utf-8")).hexdigest()==entry["definition_sha256"],',
         'require(True,'),
