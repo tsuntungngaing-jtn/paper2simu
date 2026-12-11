@@ -858,6 +858,23 @@ class NodeDelegationTests(TestCase):
             (intake/"invalid.json").write_text("bad",encoding="utf-8")
             rows=scan_commissioned_projects(intake,ADMIN,protect=self.protect,now_ns=lambda:self.now)["results"]
             self.assertEqual({r["status"] for r in rows},{"MANIFEST_PUBLISHED","PROJECT_BLOCKED"})
+            # A transport response can be lost while processing one request.
+            # Keep its state unknown and consume the other original request
+            # through the actual production entry in the same scan.
+            lost=intake/("0"*64+".json");lost.touch()
+            def intake_response(ref,*args,**kwargs):
+                if Path(ref["path"])==lost:
+                    raise EOFError("lost original intake response")
+                return advance_commissioned_project(ref,*args,**kwargs)
+            with patch("server.ua_host_entry.advance_commissioned_project",side_effect=intake_response) as call:
+                scanned=scan_commissioned_projects(intake,ADMIN,protect=self.protect,
+                    now_ns=lambda:self.now)["results"]
+                self.assertEqual([x.args[0]["path"] for x in call.call_args_list].count(str(lost)),1)
+            self.assertEqual({r["status"] for r in scanned},
+                {"REQUEST_UNCONFIRMED","MANIFEST_PUBLISHED","PROJECT_BLOCKED"})
+            uncertain=next(r for r in scanned if r["request"]==lost.name)
+            self.assertEqual((uncertain["publication"],uncertain["native_execution"]),("UNKNOWN","NOT_RUN"))
+            lost.unlink()
             # Real reviewer inbox replay uses original signed publication.
             review_req=publish_immutable_request(reviews,json.loads(Path(request["path"]).read_bytes()),
                 ADMIN,protect=self.protect)
@@ -865,6 +882,20 @@ class NodeDelegationTests(TestCase):
             rows=scan_project_review_inbox(reviews,ADMIN,[self.output],protect=self.protect,
                 now_ns=lambda:self.now,observe=lambda pid:me)["results"]
             self.assertEqual({r["status"] for r in rows},{"INDEPENDENT_PROJECT_REVIEW_PUBLISHED","REQUEST_BLOCKED"})
+            lost=reviews/("0"*64+".json");lost.touch()
+            def review_response(ref,*args,**kwargs):
+                if Path(ref["path"])==lost:
+                    raise EOFError("lost original provider response")
+                return run_project_review(ref,*args,**kwargs)
+            with patch("server.ua_gateway_bootstrap.run_project_review",side_effect=review_response) as call:
+                scanned=scan_project_review_inbox(reviews,ADMIN,[self.output],protect=self.protect,
+                    now_ns=lambda:self.now,observe=lambda pid:me)["results"]
+                self.assertEqual([x.args[0]["path"] for x in call.call_args_list].count(str(lost)),1)
+            self.assertEqual({r["status"] for r in scanned},
+                {"REQUEST_UNCONFIRMED","INDEPENDENT_PROJECT_REVIEW_PUBLISHED","REQUEST_BLOCKED"})
+            uncertain=next(r for r in scanned if r["request"]==lost.name)
+            self.assertEqual((uncertain["publication"],uncertain["native_execution"]),("UNKNOWN","NOT_RUN"))
+            lost.unlink()
             self.assertEqual(Path(review_ref["path"]).read_bytes(),original_review)
             # The retained independent bytes repair a deleted publication
             # without another provider turn or any signer call.
@@ -926,6 +957,19 @@ class NodeDelegationTests(TestCase):
         self.assertEqual(rows[Path(blocked["path"]).name]["status"],"REQUEST_BLOCKED")
         r=rows[Path(resource["path"]).name]
         self.assertEqual(r["status"],"DELEGATED_ARTIFACT_PUBLISHED")
+        lost=inbox/("0"*64+".json");lost.touch()
+        def delegate_response(service,ref,*args,**kwargs):
+            if Path(ref["path"])==lost:
+                raise EOFError("lost original delegate response")
+            return run_delegate_request(service,ref,*args,**kwargs)
+        with patch("server.ua_node_delegation.run_delegate_request",side_effect=delegate_response) as call:
+            scanned={x["request"]:x for x in scan()["results"]}
+            self.assertEqual([x.args[1]["path"] for x in call.call_args_list].count(str(lost)),1)
+        self.assertEqual(scanned[Path(resource["path"]).name],r)
+        uncertain=scanned[lost.name]
+        self.assertEqual((uncertain["status"],uncertain["publication"],uncertain["native_execution"]),
+            ("REQUEST_UNCONFIRMED","UNKNOWN","NOT_RUN"))
+        lost.unlink()
         self.config["resource_receipt"]=r["reference"]
         review=self.write("inbox-grant-review.json",self.sign("independent_reviewer",grant_statement(self.config,ADMIN,I)))
         cr2=self.write("inbox-grant-config.json",self.config)

@@ -183,6 +183,15 @@ SCIENCE_MUTANTS = {
         'if False:'),
 }
 NODE_MUTANTS = {
+    'original_intake_response_loss_stops_scan': ('ua_host_entry.py',
+        '        except EOFError as exc:\n            # The original publication/turn may already exist.',
+        '        except TimeoutError as exc:\n            # The original publication/turn may already exist.'),
+    'original_delegate_response_loss_stops_scan': ('ua_node_delegation.py',
+        '        except EOFError as exc:\n            # The original publication/turn may already exist.',
+        '        except TimeoutError as exc:\n            # The original publication/turn may already exist.'),
+    'original_review_response_loss_stops_scan': ('ua_gateway_bootstrap.py',
+        '        except EOFError as exc:\n            # The original publication/turn may already exist.',
+        '        except TimeoutError as exc:\n            # The original publication/turn may already exist.'),
     'native_role_ignore_exact_launch': ('ua_gateway_bootstrap.py',
         'return payload==dict(role=role,project_sha256=s["project_sha256"],\n                        configuration=cfg,enrollment=e,roster=roster)',
         'return True'),

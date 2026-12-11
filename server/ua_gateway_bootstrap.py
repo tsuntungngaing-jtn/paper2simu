@@ -582,6 +582,12 @@ def scan_project_review_inbox(request_root,administrator_sid,roots,*,protect=pro
             result=run_project_review(dict(path=str(path),sha256=path.stem),administrator_sid,roots,
                 protect=protect,now_ns=now_ns,observe=observe,exchange=exchange)
             results.append(dict(request=path.name,**result))
+        except EOFError as exc:
+            # The original publication/turn may already exist. Leave it for
+            # the next normal retained-state readback, not an immediate retry.
+            results.append(dict(request=path.name,status="REQUEST_UNCONFIRMED",
+                                error_type=type(exc).__name__,publication="UNKNOWN",
+                                native_execution="NOT_RUN"))
         except (OSError,ValueError,KeyError,TypeError,AttributeError,RuntimeError,InvalidSignature) as exc:
             results.append(dict(request=path.name,status="REQUEST_BLOCKED",
                                 error_type=type(exc).__name__,native_execution="NOT_RUN"))

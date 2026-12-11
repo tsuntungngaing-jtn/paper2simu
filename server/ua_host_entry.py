@@ -844,6 +844,12 @@ def scan_commissioned_projects(root,administrator_sid,*,protect=protected,now_ns
             result=advance_commissioned_project(dict(path=str(path),sha256=path.stem),
                 administrator_sid,protect=protect,now_ns=now_ns)
             results.append(dict(request=path.name,**result))
+        except EOFError as exc:
+            # The original publication/turn may already exist. Leave it for
+            # the next normal retained-state readback, not an immediate retry.
+            results.append(dict(request=path.name,status="REQUEST_UNCONFIRMED",
+                                error_type=type(exc).__name__,publication="UNKNOWN",
+                                native_execution="NOT_RUN"))
         except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError) as exc:
             results.append(dict(request=path.name,status="PROJECT_BLOCKED",error_type=type(exc).__name__,
                                 native_execution="NOT_RUN"))

@@ -725,6 +725,12 @@ def scan_delegate_inbox(service_ref,administrator_sid,*,protect=protected,now_ns
             result=run_delegate_request(service_ref,dict(path=str(entry),sha256=entry.stem),
                 administrator_sid,protect=protect,now_ns=now_ns)
             results.append(dict(request=entry.name,**result))
+        except EOFError as exc:
+            # The original publication/turn may already exist. Leave it for
+            # the next normal retained-state readback, not an immediate retry.
+            results.append(dict(request=entry.name,status="REQUEST_UNCONFIRMED",
+                                error_type=type(exc).__name__,publication="UNKNOWN",
+                                native_execution="NOT_RUN"))
         except (OSError,ValueError,KeyError,TypeError,AttributeError,InvalidSignature) as exc:
             results.append(dict(request=entry.name,status="REQUEST_BLOCKED",error_type=type(exc).__name__,
                                 native_execution="NOT_RUN"))
