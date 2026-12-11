@@ -560,7 +560,14 @@ def run_one(policy, c, history_check, op, *, clock=None, contract=None, phase_re
                 and saved.get("result_sha256") == sha_file(target),
                 "saved solution reopen or original output digest unverified")
     except BaseException as exc:
-        error = {"type": type(exc).__name__, "message": str(exc)[:8192]}
+        # Preserve the causal source frames before cleanup changes the active
+        # exception. No locals, credentials, source-file contents or new
+        # permission are collected. The original summary retains this error.
+        from traceback import extract_tb
+        frames = extract_tb(exc.__traceback__)
+        error = {"type": type(exc).__name__, "message": str(exc)[:8192],
+                 "frames": [{"file": frame.filename, "line": frame.lineno,
+                             "function": frame.name} for frame in frames[-64:]]}
         record("error", error)
         terminate("EXECUTION_ERROR")
     finally:
