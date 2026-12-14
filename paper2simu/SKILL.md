@@ -12,6 +12,10 @@ metadata:
 
 This is the canonical skill entrypoint. Root and ComsoFlent entries route here without additional acceptance policy. Preserve original attribution in NOTICE.md and LICENSE. This external agent harness is not an official solver product and does not install a Fluent connector.
 
+## Independent Windows heat example
+
+For a user-requested fresh standalone heat smoke test on an idle personal machine, default to `paper2simu native standalone` after reading [the single-machine guide](../docs/comsol-editable-native.md). Use `--check-only` for inventory. Only the license holder may answer the commercial record prompt. Never supply that answer as an agent. No policy file, enrollment, MCP or scientific acceptance is involved. Keep Desktop edits NOT_RUN until independently observed. This exception applies only to the fixed new example. Never route a managed, existing, paused, paper or strict operation here, including after a failure.
+
 ## Select the instruction source
 
 Select by the requested deliverable. A task may move to another row when its deliverable changes.

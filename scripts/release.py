@@ -59,7 +59,7 @@ def publication_path(rel):
                   and rel.parts[:2] == ('agent-knowledge', 'packs')
                   and rel.parts[2] in {'Paper2Simu-Knowledge-r1', 'Paper2Simu-Solver-Knowledge-r2'})
     formal = rel.as_posix() in {'docs/formal/Coordination.tla','docs/formal/Coordination.cfg'}
-    if rel.as_posix() in {'scripts/EditableMph.java','scripts/NativeComsol.java','scripts/NativeRecipe.java'}:
+    if rel.as_posix() in {'scripts/EditableMph.java','scripts/NativeComsol.java','scripts/NativeRecipe.java','scripts/StandaloneComsol.java'}:
         return True
     if rel.suffix.lower() not in EXTENSIONS and rel.name not in ROOT_FILES and not pack_jsonl and not formal:
         raise ValueError(f'Unreviewed file type in publication directory: {rel}')

@@ -10,6 +10,9 @@ from . import __version__
 def native(argv=None):
     parser = argparse.ArgumentParser(prog="paper2simu native")
     commands = parser.add_subparsers(dest="action", required=True)
+    single = commands.add_parser("standalone", help="fresh independent Windows heat test only")
+    single.add_argument("--root", help="trusted Multiphysics installation")
+    single.add_argument("--check-only", action="store_true")
     commands.add_parser("check", help="compile/link, no vendor session").add_argument("root")
     commands.add_parser("identity", help="show compiler and recipe identities only").add_argument("root")
     commands.add_parser("local", help="independently allocated Windows test").add_argument("policy")
@@ -18,6 +21,11 @@ def native(argv=None):
     run.add_argument("host")
     run.add_argument("operation_id")
     args = parser.parse_args(argv)
+    if args.action == "standalone":
+        from .standalone import run_heat
+        report = run_heat(args.root, args.check_only)
+        print(json.dumps(report, indent=2))
+        return 0 if report["state"] in ("API_PASS", "CHECK_ONLY") else 1
     if args.action == "check":
         from scripts.check_comsol_java import check
         check(args.root)
@@ -50,7 +58,7 @@ def main(argv=None):
         print("Paper2Simu",__version__)
         return 0
     if not args or args in (["--help"], ["-h"]):
-        print("paper2simu native {check,identity,local,hosts,run} | serve, doctor, renew-window (optional MCP)")
+        print("paper2simu native {standalone,check,identity,local,hosts,run} | serve, doctor, renew-window (optional MCP)")
         return 0
     try:
         from .main import main as fallback
