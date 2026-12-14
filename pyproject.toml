@@ -33,7 +33,7 @@ build-backend = "setuptools.build_meta"
 packages = ["server", "uncertainty", "rsi", "research_design", "scripts"]
 
 [tool.setuptools.package-data]
-scripts = ["EditableMph.java", "NativeComsol.java", "NativeRecipe.java"]
+scripts = ["EditableMph.java", "NativeComsol.java", "NativeRecipe.java", "StandaloneComsol.java"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

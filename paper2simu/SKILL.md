@@ -12,6 +12,14 @@ metadata:
 
 This is the canonical skill entrypoint. Root and ComsoFlent entries route here without additional acceptance policy. Preserve original attribution in NOTICE.md and LICENSE. This external agent harness is not an official solver product and does not install a Fluent connector.
 
+## Single-machine paper cases
+
+For an independent Windows paper operation with exclusive local ownership, use `paper2simu native research` with a separate trusted case recipe, following [the local research guide](../docs/comsol-editable-native.md). Derive the original IDs, budget, previous submissions and remaining time from the task records. No plugin, manual policy, license file inspection, SERVER lookup or MCP preflight is needed. Let COMSOL handle its own licensing. A missing host plugin alone does not establish prior enrollment. Confirm ownership, frozen inputs, review and absence of unresolved work from the existing records. Never reclassify enrolled, shared, held or strictly managed operations. Retain all original scientific and budget requirements. Log native receipts separately from paper acceptance.
+
+## Independent Windows heat example
+
+For a user-requested fresh standalone heat smoke test on an idle personal machine, default to `paper2simu native standalone` after reading [the single-machine guide](../docs/comsol-editable-native.md). Use `--check-only` for inventory. Use COMSOL runtime licensing without a separate Skill attestation or file scan. Respect vendor refusals and report them verbatim. Never infer legal entitlement from successful execution. No policy file, enrollment, MCP or scientific acceptance is involved. Keep Desktop edits NOT_RUN until independently observed. This exception applies only to the fixed new example. Never route a managed, existing, paused, paper or strict operation here, including after a failure.
+
 ## Select the instruction source
 
 Select by the requested deliverable. A task may move to another row when its deliverable changes.

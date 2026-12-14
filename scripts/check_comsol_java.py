@@ -40,15 +40,16 @@ def fingerprint(files):
     return h.hexdigest()
 
 
-def compile_worker(root, target, files):
+def compile_worker(root, target, files, *, standalone=False):
     java = tools(root)
     cp = str(Path(root).resolve(strict=True) / 'plugins' / '*')
     api = Path(root).resolve(strict=True) / 'apiplugins'
     compile_cp = str(api / '*') if api.is_dir() else cp
-    for name in SOURCES:
+    names = SOURCES + (("StandaloneComsol.java",) if standalone else ())
+    for name in names:
         with (target / name).open('xb') as stream:
             stream.write(files[name])
-    subprocess.run([java/'javac.exe','-proc:none','-encoding','UTF-8','-cp',compile_cp,'-d',target,*SOURCES],
+    subprocess.run([java/'javac.exe','-proc:none','-encoding','UTF-8','-cp',compile_cp,'-d',target,*names],
                    check=True, cwd=target, env=java_environment(root), timeout=90)
     return [str(java/'java.exe'), '-cp', str(target)+os.pathsep+cp]
 

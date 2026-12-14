@@ -102,6 +102,18 @@ class JavaWorker:
                     return
                 log.write(line)
 
+    def claim(self, phase):
+        self.bridge._claim(phase)
+
+    def bind_child(self):
+        return self.bind_owned(self.process,dict(self.bridge._row),self.run_id)
+
+    def now_ns(self):
+        return self.bridge.now_ns()
+
+    def stop(self):
+        self.bridge._stop()
+
     def prepare_held(self):
         if self.phase != "new":
             raise RuntimeError("worker cannot be replayed")
@@ -114,19 +126,19 @@ class JavaWorker:
         classes = self.folder / "source"
         classes.mkdir()
         cmd = compile_worker(self.root, classes, self.files)
-        self.bridge._claim("launching")
+        self.claim("launching")
         self.recheck()
         with (self.folder / "native.log").open("xb") as log:
             self.process = subprocess.Popen(cmd+["NativeComsol","worker"], cwd=self.folder,
                 env=java_environment(self.root,self.cores),stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,stderr=log,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         # The child cannot initialize COMSOL until the owner has bound its process handle.
-        if self.bind_owned(self.process,dict(self.bridge._row),self.run_id) is not True:
+        if self.bind_child() is not True:
             raise PermissionError("owned process registration failed")
         self.recheck()
         # Bound preparation and saving as well as the bridge's solve timer.
-        self.deadline = Timer(max(0, self.scope["expires_ns"] - self.bridge.now_ns()) / 1e9,
-                              self.bridge._stop)
+        self.deadline = Timer(max(0, self.scope["expires_ns"] - self.now_ns()) / 1e9,
+                              self.stop)
         self.deadline.daemon = True
         self.deadline.start()
         self.process.stdin.write((self.key+"\n").encode("ascii"))
@@ -144,7 +156,7 @@ class JavaWorker:
     def solve_once(self):
         if self.phase != "held":
             raise RuntimeError("held study required")
-        self.bridge._claim("running")
+        self.claim("running")
         self.recheck()
         self.phase = "solving"
         self.send("SOLVE")
@@ -154,7 +166,7 @@ class JavaWorker:
     def save_and_close(self):
         if self.phase != "returned":
             raise RuntimeError("solver return required")
-        self.bridge._claim("running")
+        self.claim("running")
         self.recheck()
         self.phase = "saving"
         self.send("SAVE")
