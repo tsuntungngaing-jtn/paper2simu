@@ -72,6 +72,7 @@ public final class StandaloneComsol {
             record(action+" CHECKOUT_REFUSED");
             throw new IOException("required products unavailable for saved MPH");
         }
+        if (!first) record(action+" CHECKOUT_GRANTED");
         String tag = ModelUtil.uniquetag("heat");
         Model m = first ? ModelUtil.create(tag) :
             ModelUtil.loadCopy(tag,(verify ? changed : original).toString());

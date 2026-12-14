@@ -29,17 +29,17 @@ Windows 版 COMSOL Multiphysics 自带的 Java API 负责建模、网格、求�
 |检查项|原有 native local 和受管路径|standalone 单机路径|
 |---|---|---|
 |管理权限|local 要求受保护的策略、管理员和 SID|普通用户，需能读可信安装、写本用户目录和控制自己的进程|
-|授权|local 要求 license_evidence|自动定位来源并筛查，持有人对照现行商业记录确认一次，厂商在运行时检查产品可用性|
+|授权|local 要求 license_evidence|COMSOL 在运行时检查产品可用性，不要求额外声明|
 |资源与停止|local 要求 allocation_evidence、capability_evidence、原登记|实测占用和内存、机器互斥、专属 Windows Job、先终止自建探针|
 |审批与预算|保留原合同、协调库、审核与预算|固定新例题，无项目登记、人工策略或二次审批|
-|运行中|local 重读原策略和凭证|每次放行前重测资源和来源指纹，保留超时与终态|
+|运行中|local 重读原策略和凭证|每次放行前重测资源，保留超时与终态|
 |结果|原执行桥及审核|三个独立 JVM，原件和修改件分别校验 SHA256，Desktop 单列|
 
 ### 授权与边界
 
-优先使用指定根目录或 COMSOL_ROOT，否则查找本地固定磁盘 Program Files 下带 JDK 的最高版本。核对显示的版本和来源。来源提示来自 LMCOMSOL_LICENSE_FILE、LM_LICENSE_FILE 或安装目录 license/license.dat。程序不能从文件、浮动服务器地址、安装成功或可用席位推断商业合同。若有多个来源、实际来源不符、合同范围不清、共享资源可能受影响或不能确认独立席位，停止并交由许可持有人核实。有些自定义来源不会被识别。未知或可疑来源阻止放行。
+优先使用指定根目录或 COMSOL_ROOT，否则查找本地固定磁盘 Program Files 下带 JDK 的最高版本。单机入口直接使用 COMSOL 原有许可配置，不读取许可证内容，不要求交互式终端。仅预检不会启动会话或签出产品。
 
-持有人本人须在终端根据真实 COMSOL 账户或商业合同核实来源、使用者、设备、版本、模块及独立席位，按照提示输入核对过的记录类别。不要输入密钥。程序记录 HOLDER_ATTESTED，未自动核验商业合同。Agent 禁止代答或注入输入。非交互会话无法完成这一步。无需另写任何证明文件。厂商运行时错误或席位不足保留原日志，不推断为非法授权。参考 [ModelUtil](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/api/com/comsol/model/util/ModelUtil.html)。
+商业合同状态保持 LICENSE_UNVERIFIED。vendor_checkout 只记录重开 MPH 时官方 checkoutLicenseForFile 的结果。NOT_OBSERVED 表示没有明确回执。GRANTED_FOR_FILE 表示文件所需产品签出成功。REFUSED 表示签出被拒绝，执行停止。其他原生错误保留在阶段日志中。不得将执行成功当作商业授权证明。参考 [ModelUtil](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/api/com/comsol/model/util/ModelUtil.html)。
 
 默认安全余量为可用内存至少 5 GiB、CPU 负载至多 85%，单线程请求、每个执行 Job 内存上限 3 GiB、每个 JVM 300 秒。这些是例题限制。机器互斥只协调本入口，无法预留外部调度器的资源。共享生产设备使用原受管路径。日志保留在 %LOCALAPPDATA%\Paper2Simu\heat 下各自新建的目录，查看 status.json、events.log、各阶段日志、CSV 和 MPH。错误后先检查记录，不自动重提。不要公开原始许可信息。
 

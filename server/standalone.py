@@ -4,7 +4,6 @@ import math
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -51,42 +50,6 @@ def version(root):
     info = win32api.GetFileVersionInfo(str(root/"bin/win64/comsol.exe"), "\\")
     return tuple(x for field in ("FileVersionMS", "FileVersionLS")
                  for x in divmod(info[field], 65536))
-
-
-def license_source(root):
-    # File discovery and negative screening cannot establish legal entitlement.
-    setting = os.getenv("LMCOMSOL_LICENSE_FILE") or os.getenv("LM_LICENSE_FILE")
-    default = root/"license/license.dat"
-    if setting and default.is_file() and re.search(rb"solidsquad",default.read_bytes(),re.I):
-        return "SUSPECT", sha(default)
-    path = Path(setting) if setting else default
-    if setting and re.fullmatch(r"\d{0,5}@[\w.-]+", setting):
-        return "SERVER", hashlib.sha256(setting.encode()).hexdigest()
-    if not path.is_absolute() or not path.is_file():
-        return "UNKNOWN", None
-    raw = path.read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    if re.search(rb"solidsquad|academic|classkit|trial|evaluation|noncommercial",raw,re.I):
-        return "SUSPECT", digest
-    if not re.search(rb"(?im)^\s*(?:SERVER\s+\S+|(?:FEATURE|INCREMENT)\s+\S+\s+LMCOMSOL\b)",raw):
-        return "UNKNOWN", digest
-    return "FILE", digest
-
-
-def holder_confirmation(root, report):
-    if report["source"] not in ("FILE", "SERVER") or not sys.stdin.isatty():
-        return False
-    print("Check the active license source for",root,report["version"],file=sys.stderr)
-    print(os.getenv("LMCOMSOL_LICENSE_FILE") or os.getenv("LM_LICENSE_FILE")
-          or root/"license/license.dat", file=sys.stderr)
-    answer = input("License holder only. After checking current commercial coverage for this "
-                   "source, machine, user, version and heat physics, and an independently "
-                   "available seat, enter the record you checked (COMSOL_ACCOUNT or "
-                   "COMMERCIAL_CONTRACT). Otherwise press Enter. No keys: ")
-    if answer not in ("COMSOL_ACCOUNT","COMMERCIAL_CONTRACT"):
-        return False
-    report["holder_record"] = answer
-    return True
 
 
 def observe():
@@ -233,7 +196,8 @@ def run_heat(root=None, check_only=False):
     base.mkdir(parents=True,exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=base)).resolve()
     report = dict(job_id=folder.name,folder=str(folder),state="PREFLIGHT",T03="NOT_RUN",
-                  license="LICENSE_UNVERIFIED",solver="SOLVER_NOT_STARTED",started=time.time())
+                  license="LICENSE_UNVERIFIED",vendor_checkout="NOT_OBSERVED",
+                  solver="SOLVER_NOT_STARTED",started=time.time())
 
     def save():
         tmp = folder/"status.tmp"
@@ -246,23 +210,16 @@ def run_heat(root=None, check_only=False):
             raise OSError("Windows required")
         root = discover(root)
         java = tools(root)
-        source, digest = license_source(root)
         report.update(root=str(root),version=".".join(map(str,version(root))),
-                      source=source,source_sha256=digest,cpu=os.cpu_count(),threads=1,
+                      cpu=os.cpu_count(),threads=1,
                       java_sha256=sha(java/"java.exe"),javac_sha256=sha(java/"javac.exe"),
                       inventory=observe())
-        if source=="SUSPECT":
-            report["license"]="LICENSE_CONFIGURATION_SUSPECT"
         reason = resources(report["inventory"])
         if reason or check_only:
             report["state"] = reason or "CHECK_ONLY"
             return report
         if managed(os.environ):
             raise PermissionError("separate managed context required")
-        if not holder_confirmation(root,report):
-            report["state"]="LICENSE_BLOCKED"
-            return report
-        report["license"]="HOLDER_ATTESTED"
         with exclusive():
             env = java_environment(root)
             report["stop_probe_pid"] = owned([sys.executable,"-I","-S","-c","input()"],
@@ -280,8 +237,8 @@ def run_heat(root=None, check_only=False):
                 def release(pid):
                     snapshot = observe()
                     reason = resources(snapshot,pid)
-                    if reason or license_source(root)!=(source,digest):
-                        raise PermissionError(reason or "license source changed")
+                    if reason:
+                        raise PermissionError(reason)
                     report.setdefault("workers",{})[stage]=pid
                     report["state"]="RUNNING"
                     save()
@@ -303,6 +260,8 @@ def run_heat(root=None, check_only=False):
             report["solve_returns"] = lines.count(" SOLVE_RETURN")
             if " CHECKOUT_REFUSED" in lines:
                 report["vendor_checkout"]="REFUSED"
+            elif " CHECKOUT_GRANTED" in lines:
+                report["vendor_checkout"]="GRANTED_FOR_FILE"
             if report["solve_calls"]:
                 report["solver"]="SOLVE_RETURNED" if report["solve_calls"]==report["solve_returns"] else "RETURN_UNCONFIRMED"
         report["finished"]=time.time()

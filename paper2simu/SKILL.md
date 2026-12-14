@@ -14,7 +14,7 @@ This is the canonical skill entrypoint. Root and ComsoFlent entries route here w
 
 ## Independent Windows heat example
 
-For a user-requested fresh standalone heat smoke test on an idle personal machine, default to `paper2simu native standalone` after reading [the single-machine guide](../docs/comsol-editable-native.md). Use `--check-only` for inventory. Only the license holder may answer the commercial record prompt. Never supply that answer as an agent. No policy file, enrollment, MCP or scientific acceptance is involved. Keep Desktop edits NOT_RUN until independently observed. This exception applies only to the fixed new example. Never route a managed, existing, paused, paper or strict operation here, including after a failure.
+For a user-requested fresh standalone heat smoke test on an idle personal machine, default to `paper2simu native standalone` after reading [the single-machine guide](../docs/comsol-editable-native.md). Use `--check-only` for inventory. Use COMSOL runtime licensing without a separate Skill attestation or file scan. Respect vendor refusals and report them verbatim. Never infer legal entitlement from successful execution. No policy file, enrollment, MCP or scientific acceptance is involved. Keep Desktop edits NOT_RUN until independently observed. This exception applies only to the fixed new example. Never route a managed, existing, paused, paper or strict operation here, including after a failure.
 
 ## Select the instruction source
 

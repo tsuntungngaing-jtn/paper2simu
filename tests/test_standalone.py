@@ -50,19 +50,6 @@ class Standalone(unittest.TestCase):
         for override in (dict(load=None),dict(freeKiB=1),dict(load=95)):
             self.assertEqual(s.resources(dict(self.idle,**override)),"RESOURCE_HEADROOM")
 
-    @patch.dict(os.environ,{},clear=True)
-    def test_license_discovery_is_not_entitlement(self):
-        path = self.root/"license/license.dat"
-        self.assertEqual(s.license_source(self.root),("UNKNOWN",None))
-        path.write_text("SERVER test host")
-        self.assertEqual(s.license_source(self.root)[0],"FILE")
-        with patch.object(s.sys.stdin,"isatty",return_value=False):
-            self.assertFalse(s.holder_confirmation(self.root,dict(source="FILE")))
-        path.write_text("ISSUER=Team SolidSQUAD")
-        os.environ["LMCOMSOL_LICENSE_FILE"]="1718@host"
-        self.assertEqual(s.license_source(self.root)[0],"SUSPECT")
-        self.assertFalse(s.holder_confirmation(self.root,dict(source="SUSPECT")))
-
     def fake(self,phase):
         if phase != "verify":
             (self.root/("Original.mph" if phase=="build" else "Modified.mph")).write_text(phase)
@@ -103,12 +90,11 @@ class Standalone(unittest.TestCase):
                 s,"discover",return_value=self.root), patch.object(s,"tools",return_value=self.root), patch.object(
                 s,"version",return_value=(6,4)),patch.object(s,"sha",return_value="mock"),patch.object(
                 s,"observe",return_value=dict(self.idle,processes=[dict(ProcessId=5)])),patch.object(
-                s,"owned") as run,patch.object(s,"holder_confirmation") as ask:
+                s,"owned") as run:
             report=s.run_heat()
             self.assertEqual(report["state"],"SIMULATION_BUSY")
             self.assertEqual(json.loads((Path(report["folder"])/"status.json").read_text()),report)
             run.assert_not_called()
-            ask.assert_not_called()
 
     def test_delayed_accounting(self):
         from unittest.mock import Mock
@@ -152,15 +138,36 @@ class Standalone(unittest.TestCase):
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ,{"LOCALAPPDATA":str(self.root)},clear=True))
             for name,result in dict(discover=self.root,tools=self.root,version=(6,4),
-                     license_source=("FILE","MOCK"),observe=self.idle,holder_confirmation=True,
+                     observe=self.idle,
                      exclusive=nullcontext(),compile_worker=["mock"]).items():
                 stack.enter_context(patch.object(s,name,return_value=result))
             for name in ("java.exe","javac.exe"):
                 (self.root/name).write_text("MOCK")
             stack.enter_context(patch.object(s,"owned",side_effect=worker))
             blocked=stack.enter_context(patch("server.java_local.run",side_effect=AssertionError))
+            stack.enter_context(patch("builtins.input",side_effect=AssertionError))
+            stack.enter_context(patch.object(s.sys,"stdin",None))
             result=s.run_heat()
+            self.assertEqual(result["license"],"LICENSE_UNVERIFIED")
+            self.assertEqual(result["vendor_checkout"],"NOT_OBSERVED")
             blocked.assert_not_called()
             self.assertEqual(result["state"],"API_PASS",result)
             self.assertEqual(result["T03"],"NOT_RUN")
             self.assertEqual(result["solve_returns"],2)
+
+    @unittest.skipUnless(os.name=="nt","Windows launcher")
+    def test_mock_vendor_refusal(self):
+        from contextlib import nullcontext
+        def refused(folder, report, launch, save):
+            (folder/"events.log").write_text("edit CHECKOUT_REFUSED\n")
+            raise RuntimeError("vendor refused")
+        with patch.dict(os.environ,{"LOCALAPPDATA":str(self.root)},clear=True), patch.object(
+                s,"discover",return_value=self.root), patch.object(s,"tools",return_value=self.root), patch.object(
+                s,"version",return_value=(6,4)), patch.object(s,"sha",return_value="mock"), patch.object(
+                s,"observe",return_value=self.idle), patch.object(s,"owned",return_value=7), patch.object(
+                s,"exclusive",return_value=nullcontext()), patch.object(s,"compile_worker",return_value=["mock"]), patch.object(
+                s,"lifecycle",side_effect=refused):
+            report=s.run_heat()
+            self.assertEqual(report["state"],"ERROR")
+            self.assertEqual(report["vendor_checkout"],"REFUSED")
+            self.assertEqual(report["license"],"LICENSE_UNVERIFIED")
