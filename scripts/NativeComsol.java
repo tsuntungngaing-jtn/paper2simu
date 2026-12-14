@@ -66,6 +66,12 @@ public final class NativeComsol {
             if (Files.size(mph) == 0) throw new IOException("empty MPH");
             ModelUtil.remove(tag);
             tag = null;
+            // Capture the closed original before any readback or edit operation.
+            var digest = java.security.MessageDigest.getInstance("SHA-256");
+            try (var stream = new java.security.DigestInputStream(Files.newInputStream(mph), digest)) {
+                stream.transferTo(OutputStream.nullOutputStream());
+            }
+            Files.write(out.resolve("original.sha256.bin"), digest.digest(), StandardOpenOption.CREATE_NEW);
             String copy = ModelUtil.uniquetag("readback");
             Model reopened = ModelUtil.loadCopy(copy, mph.toString());
             try {

@@ -59,7 +59,12 @@ def read_results(folder):
     original_hash, copy_hash = file_hash(mph), file_hash(edited)
     if original_hash == copy_hash:
         raise ValueError("unchanged edit copy")
+    snapshot = folder / "original.sha256.bin"
+    if (not snapshot.is_file() or snapshot.resolve(strict=True) != snapshot
+            or snapshot.stat().st_size != 32 or snapshot.read_bytes().hex() != original_hash):
+        raise ValueError("missing original digest or original MPH changed during edit verification")
     return {"folder":str(folder), "mph_sha256":original_hash,
+            "pre_edit_mph_sha256":original_hash,
             "edit_check_path":str(relative), "edit_check_sha256":copy_hash,
             "csv_sha256":file_hash(csv_path), "quantities":values,
             "desktop_edit":"NOT_RUN", "scientific_status":"NOT_RUN"}

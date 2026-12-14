@@ -27,6 +27,8 @@ if mode=="failure": sys.exit(9)
 print("P2S RETURNED "+key,flush=True)
 assert input()=="SAVE "+key
 pathlib.Path("model.mph").write_bytes(b"MOCK only")
+import hashlib
+pathlib.Path("original.sha256.bin").write_bytes(hashlib.sha256(b"MOCK only").digest())
 pathlib.Path("edited.mph").write_bytes(b"MOCK edited")
 pathlib.Path("edit-copy.txt").write_text("edited.mph")
 pathlib.Path("results.csv").write_text("quantity,computed,reopened\nmean_temperature_K,300,300\n")
@@ -112,6 +114,23 @@ class Lifecycle(unittest.TestCase):
             (root/"results.csv").write_text("quantity,computed,reopened\n"+content)
             with self.assertRaises(ValueError):
                 read_results(root)
+
+    def test_original_integrity_across_edit(self):
+        import hashlib
+        root = self.host.root
+        original = root / "model.mph"
+        original.write_bytes(b"MOCK original")
+        (root / "results.csv").write_text("quantity,computed,reopened\na,1,1\n")
+        (root / "edit-copy.txt").write_text("edited.mph")
+        (root / "edited.mph").write_bytes(b"MOCK distinct")
+        snapshot = root / "original.sha256.bin"
+        with self.assertRaisesRegex(ValueError, "original digest"):
+            read_results(root)
+        snapshot.write_bytes(hashlib.sha256(original.read_bytes()).digest())
+        self.assertEqual(read_results(root)["pre_edit_mph_sha256"], snapshot.read_bytes().hex())
+        original.write_bytes(b"MOCK overwritten")
+        with self.assertRaisesRegex(ValueError, "original MPH changed"):
+            read_results(root)
 
     def test_existing_node_evidence_required(self):
         root=self.host.root
