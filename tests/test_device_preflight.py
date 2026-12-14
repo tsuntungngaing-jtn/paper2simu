@@ -39,7 +39,7 @@ class Offline(unittest.TestCase):
         r = request()
         out = plan_route(r)
         self.assertEqual(out["reason"],"MCP_FALLBACK")
-        self.assertEqual(out["rejections"][0]["reason"],"INVALID_CAPABILITY_RECORD")
+        self.assertIn({"route":"comsol_batch","reason":"INVALID_CAPABILITY_RECORD"},out["rejections"])
         for key,value in (("require_hard_deadline",True),("independent_veto",True),
                           ("previous_route","comsol_batch"),("remaining_seconds",0)):
             self.assertEqual(plan_route(dict(r,**{key:value}))["status"],"BLOCKED")

@@ -1,6 +1,13 @@
 # Paper2Simu v0.6.6-dev — Native-First Execution Candidate
 
-[COMSOL 官方 Java API 优先与可编辑 MPH 检查 / Native Java API and editable MPH](docs/comsol-editable-native.md)
+## COMSOL without MCP
+
+[Windows 原生安装、运行与可编辑 MPH 验收 / Official Java API lifecycle](docs/comsol-editable-native.md)
+
+Install the base package for the native host API, or use `python -m pip install ".[isolated]"` for the independent Windows test endpoint. Run `paper2simu native check "<Multiphysics root>"` for a compile/link check only. The reviewed Java recipe builds an editable model, meshes, solves, evaluates and reopens the MPH, then exercises edits on a different copy. The bundled example covers one 2D stationary heat model. Other problems need their own reviewed recipe. Commercial solver execution and Desktop editing are **NOT_RUN** for this revision.
+
+MCP is optional. For the previous connector use `python -m pip install ".[mcp]"`, for MPh only use `.[mph]`. Existing protected jobs retain their original runtime, ledger and review profile. The native path never automatically resubmits a job via another endpoint.
+
 
 
 Version **0.6.6** separates ordinary adoption planning, independently authorized fixture execution and original production recovery. The existing resource owner, Coordinator, clock and evidence checks govern native work. See the [native execution policy and recovery workflow](docs/pc10-native-entry-v066.md). Software verification is recorded separately from PC10 commercial and scientific acceptance. PC10 has no verified current P044 allocation, no new formal solve and no six-QoI result.

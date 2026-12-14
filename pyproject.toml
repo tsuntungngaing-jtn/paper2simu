@@ -6,10 +6,12 @@ authors = [{name = "Mengzhu Guohe (Douyin)"}]
 maintainers = [{name = "tsuntungngaing-jtn"}]
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["mcp>=1.29.0,<2", "mph>=1.4.0,<2", "numpy>=1.24", "uvicorn>=0.31", "jsonschema>=4.21,<5", "cryptography>=42"]
+dependencies = ["numpy>=1.24", "jsonschema>=4.21,<5", "cryptography>=42"]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "httpx>=0.27", "hypothesis>=6,<7", "h5py>=3.10,<4"]
+mcp = ["mcp>=1.29.0,<2", "mph>=1.4.0,<2", "uvicorn>=0.31"]
+mph = ["mph>=1.4.0,<2"]
+test = ["mcp>=1.29.0,<2", "mph>=1.4.0,<2", "uvicorn>=0.31", "pytest>=8", "httpx>=0.27", "hypothesis>=6,<7", "h5py>=3.10,<4"]
 fluent-readback = ["h5py>=3.10,<4"]
 isolated = ["pywin32>=306; sys_platform == 'win32'"]
 pdf-search = ["pymupdf>=1.24", "chromadb>=0.4", "sentence-transformers>=2.2"]
@@ -17,7 +19,8 @@ figure-analysis = ["pillow>=10", "numpy>=1.24", "pymupdf>=1.24", "pytesseract>=0
 
 [project.scripts]
 paper2simu-agent-progress = "scripts.agent_progress:main"
-paper2simu = "server.main:main"
+paper2simu = "server.cli:main"
+paper2simu-native = "server.cli:native"
 paper2simu-comsol-mcp = "server.main:main"
 comsol-automatic = "server.main:main"
 comsol-skill-mcp = "server.main:main"
@@ -28,6 +31,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["server", "uncertainty", "rsi", "research_design", "scripts"]
+
+[tool.setuptools.package-data]
+scripts = ["EditableMph.java", "NativeComsol.java", "NativeRecipe.java"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
