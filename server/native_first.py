@@ -113,7 +113,8 @@ def plan_route(request):
             continue
         cap = routes.get(route, {})
         if not isinstance(cap, dict):
-            raise ValueError("route observation must be an object")
+            result["rejections"].append({"route": route, "reason": "INVALID_CAPABILITY_RECORD"})
+            continue
         if cap.get("state") != "VERIFIED" or not digest(cap.get("evidence_sha256")):
             result["rejections"].append({"route": route, "reason": "CAPABILITY_UNVERIFIED"})
             continue
