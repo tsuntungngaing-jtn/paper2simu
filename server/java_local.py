@@ -72,7 +72,7 @@ class Job:
         self.child = child
         self.pid = child.pid
         self.created_at = local_process_identity(child.pid)["birth_ns"]
-        self.handle = jobs.CreateJobObject(None,None)
+        self.handle = jobs.CreateJobObject(None,"")
         level = jobs.JobObjectExtendedLimitInformation
         info = jobs.QueryInformationJobObject(self.handle,level)
         info["BasicLimitInformation"]["LimitFlags"] |= jobs.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE

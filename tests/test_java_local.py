@@ -110,3 +110,30 @@ class TestLocal(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 self.launch()
         self.assertEqual(self.c.inspect(),[])
+
+@unittest.skipUnless(os.name=="nt","Windows Job Object only")
+class TestWindowsJob(unittest.TestCase):
+    def test_only_new_child_is_bound(self):
+        import importlib.util
+        import subprocess
+        if not importlib.util.find_spec("win32job"):
+            self.skipTest("isolated Windows extra unavailable")
+        with subprocess.Popen([sys.executable,"-S","-c","import sys; sys.stdin.read()"],
+                              stdin=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW) as child:
+            try:
+                job=local.Job(child)
+                try:
+                    self.assertEqual(job.active(),1)
+                    job.terminate()
+                    child.wait(timeout=10)
+                    for _ in range(50):
+                        if not job.active():
+                            break
+                        time.sleep(.05)
+                    self.assertEqual(job.active(),0)
+                finally:
+                    job.handle.Close()
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    child.wait(timeout=10)
