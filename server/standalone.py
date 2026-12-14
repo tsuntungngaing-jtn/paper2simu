@@ -1,5 +1,6 @@
 """Independent Windows heat smoke test. No case import, queue, enrollment or MCP."""
 import hashlib
+import math
 import json
 import os
 from pathlib import Path
@@ -136,6 +137,15 @@ def exclusive():
         handle.Close()
 
 
+def wait_empty(job, grace=5):
+    # Windows may signal the process handle before updating job accounting.
+    deadline = time.monotonic()+grace
+    while job.active():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("owned process tree did not drain")
+        time.sleep(.025)
+
+
 def owned(cmd, folder, env, log, timeout, release=None):
     """Hold the child on stdin until attached. Never open another job by name."""
     import win32job as jobs
@@ -157,13 +167,19 @@ def owned(cmd, folder, env, log, timeout, release=None):
                 child.stdin.write(b"START\n")
                 child.stdin.close()
             code = child.wait(timeout=timeout)
-            if job.active() or (code != 0 if release else code != 1):
+            wait_empty(job)
+            if code != (1 if release is None else 0):
                 raise RuntimeError(f"child exit {code}, see {log.name}")
             return child.pid
         finally:
             if job:
-                job.handle.Close()
-            if child.poll() is None:
+                try:
+                    if job.active():
+                        job.terminate()
+                        wait_empty(job)
+                finally:
+                    job.handle.Close()
+            if not job and child.poll() is None:
                 child.kill()
             child.wait(timeout=10)
             child.stdin.close()
@@ -200,7 +216,6 @@ def lifecycle(folder, report, launch, save):
             hashes[output] = digest
         for test in receipts:
             values = dict(line.split(",") for line in (folder/(test+".csv")).read_text().splitlines())
-            import math
             data = {k:float(v) for k,v in values.items()}
             if set(data) != {"mean_K","min_K","max_K","center_K","flux_W_m2"} or not all(
                     math.isfinite(v) for v in data.values()):

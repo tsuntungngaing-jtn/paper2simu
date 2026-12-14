@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -107,3 +109,58 @@ class Standalone(unittest.TestCase):
             self.assertEqual(json.loads((Path(report["folder"])/"status.json").read_text()),report)
             run.assert_not_called()
             ask.assert_not_called()
+
+    def test_delayed_accounting(self):
+        from unittest.mock import Mock
+        job = Mock()
+        job.active.side_effect = [1,1,0]
+        s.wait_empty(job)
+        job.active.side_effect = None
+        job.active.return_value = 1
+        with self.assertRaisesRegex(RuntimeError,"did not drain"):
+            s.wait_empty(job,grace=0)
+
+    @unittest.skipUnless(os.name=="nt","Windows Job Object")
+    def test_windows_owned_only(self):
+        try:
+            import win32job
+        except ImportError:
+            self.skipTest("optional isolated extra absent")
+        def run(name,code,timeout):
+            return s.owned([sys.executable,"-I","-S","-c","assert input()=='START';"+code],
+                           self.root,os.environ,self.root/name,timeout,lambda pid: None)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            run("timeout","import time; time.sleep(30)",.25)
+        for i in range(5):
+            self.assertGreater(run(str(i),"pass",10),0)
+
+    @unittest.skipUnless(os.name=="nt","Windows launcher")
+    def test_mock_fresh_context_without_policy(self):
+        from contextlib import ExitStack, nullcontext
+        from unittest.mock import Mock
+        # No real launch or license. Exercise the full command with MOCK events.
+        def worker(cmd,folder,env,log,timeout,release=None):
+            if release is None:
+                return 7
+            release(8)
+            stage=cmd[-1]
+            self.root=folder
+            self.fake(stage)
+            if stage!="verify":
+                with (folder/"events.log").open("a") as stream:
+                    stream.write(stage+" SOLVE_CALL\n"+stage+" SOLVE_RETURN\n")
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ,{"LOCALAPPDATA":str(self.root)},clear=True))
+            for name,result in dict(discover=self.root,tools=self.root,version=(6,4),
+                     license_source=("FILE","MOCK"),observe=self.idle,holder_confirmation=True,
+                     exclusive=nullcontext(),compile_worker=["mock"]).items():
+                stack.enter_context(patch.object(s,name,return_value=result))
+            for name in ("java.exe","javac.exe"):
+                (self.root/name).write_text("MOCK")
+            stack.enter_context(patch.object(s,"owned",side_effect=worker))
+            blocked=stack.enter_context(patch("server.java_local.run",side_effect=AssertionError))
+            result=s.run_heat()
+            blocked.assert_not_called()
+            self.assertEqual(result["state"],"API_PASS",result)
+            self.assertEqual(result["T03"],"NOT_RUN")
+            self.assertEqual(result["solve_returns"],2)
