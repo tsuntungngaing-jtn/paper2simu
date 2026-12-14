@@ -1,5 +1,8 @@
 # Paper2Simu v0.6.6-dev — Native-First Execution Candidate
 
+[COMSOL 官方 Java API 优先与可编辑 MPH 检查 / Native Java API and editable MPH](docs/comsol-editable-native.md)
+
+
 Version **0.6.6** separates ordinary adoption planning, independently authorized fixture execution and original production recovery. The existing resource owner, Coordinator, clock and evidence checks govern native work. See the [native execution policy and recovery workflow](docs/pc10-native-entry-v066.md). Software verification is recorded separately from PC10 commercial and scientific acceptance. PC10 has no verified current P044 allocation, no new formal solve and no six-QoI result.
 
 Prior v0.6.5 development baseline. [Agent progress dashboard](docs/agent-observability-v065.md): private HTML snapshot or local refresh from a strict task plan and canonical journal, with role/node states, recorded event timeline, structurally checked adoption edges and evidence gaps. No new execution authority. Actual source collection, independent host authentication, native solver and cross-host field validation remain NOT_RUN. The prior [Round 9 integration contract](docs/research-transaction-v064-dev.md) and [Round 13 integration](docs/round13-integration.md) remain in force. No production activation or release.

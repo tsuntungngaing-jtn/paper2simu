@@ -69,3 +69,30 @@ class NativeFirstTests(unittest.TestCase):
             plan_route(r)
         r["routes"] = {"fluent_journal_batch":{"state":"VERIFIED","operations":["solve"]}}
         self.assertEqual(plan_route(r)["status"], "BLOCKED")
+
+class EditableJavaTests(unittest.TestCase):
+    def test_official_api_before_mph_and_mcp(self):
+        q = request("comsol", "build")
+        q["require_editable_mph"] = True
+        ok = dict(cap("build"), editable_tree_sha256=H)
+        java = dict(ok, host_binding_sha256=H)
+        q["routes"] = dict(comsol_java_api=java, comsol_java_mph=ok, comsol_mcp=ok)
+        result = plan_route(q)
+        self.assertEqual(result["route"], "comsol_java_api")
+        self.assertFalse(result["native_execution_authorized"])
+        self.assertFalse(result["execution_performed"])
+        del java["host_binding_sha256"]
+        self.assertEqual(plan_route(q)["route"], "comsol_java_mph")
+        del q["routes"]["comsol_java_mph"]
+        self.assertEqual(plan_route(q)["route"], "comsol_mcp")
+        del ok["editable_tree_sha256"]
+        self.assertEqual(plan_route(q)["status"], "BLOCKED")
+
+    def test_no_implicit_solve_or_profile_switch(self):
+        q = request("comsol")
+        q["routes"]["comsol_java_api"] = dict(cap("solve"), host_binding_sha256=H)
+        self.assertEqual(plan_route(q)["status"], "BLOCKED")
+        q.update(operation="build", independent_veto=True)
+        self.assertEqual(plan_route(q)["reason"], "VETO_OR_UNKNOWN")
+        with self.assertRaises(ValueError):
+            plan_route(dict(request(), require_editable_mph=True))
