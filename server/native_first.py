@@ -14,13 +14,14 @@ from pathlib import Path
 
 ROUTES = {
     "fluent": ("fluent_saved_solution", "fluent_journal_batch", "fluent_pyfluent", "fluent_mcp"),
-    "comsol": ("comsol_saved_solution", "comsol_batch", "comsol_java_mph", "comsol_mcp"),
+    "comsol": ("comsol_saved_solution", "comsol_java_api", "comsol_batch", "comsol_java_mph", "comsol_mcp"),
 }
 SUPPORTED = {
     "saved_solution": {"readback"},
     "journal_batch": {"replay", "solve"},
     "batch": {"replay", "solve"},
     "pyfluent": {"readback", "replay", "solve", "build", "inspect"},
+    "java_api": {"build", "inspect", "readback"},
     "java_mph": {"readback", "replay", "solve", "build", "inspect"},
     "mcp": {"readback", "replay", "solve", "build", "inspect"},
 }
@@ -105,6 +106,9 @@ def plan_route(request):
             raise ValueError("previous route belongs to another solver")
         if request.get("switch_review") != "VERIFIED":
             return blocked("ROUTE_SWITCH_REVIEW_REQUIRED")
+    editable = request.get("require_editable_mph", False)
+    if type(editable) is not bool or (editable and solver != "comsol"):
+        raise ValueError("require_editable_mph is a COMSOL boolean")
     for route in ROUTES[solver]:
         family = route[len(solver)+1:]
         if operation not in SUPPORTED[family]:
@@ -113,12 +117,20 @@ def plan_route(request):
             continue
         cap = routes.get(route, {})
         if not isinstance(cap, dict):
-            raise ValueError("route observation must be an object")
+            result["rejections"].append({"route": route, "reason": "INVALID_CAPABILITY_RECORD"})
+            continue
         if cap.get("state") != "VERIFIED" or not digest(cap.get("evidence_sha256")):
             result["rejections"].append({"route": route, "reason": "CAPABILITY_UNVERIFIED"})
             continue
         if not isinstance(cap.get("operations"), list) or operation not in cap["operations"]:
             result["rejections"].append({"route": route, "reason": "OPERATION_UNVERIFIED"})
+            continue
+        # A JVM or a compiler alone is not an enrolled native provider.
+        if family == "java_api" and not digest(cap.get("host_binding_sha256")):
+            result["rejections"].append({"route": route, "reason": "JAVA_HOST_UNVERIFIED"})
+            continue
+        if editable and operation == "build" and not digest(cap.get("editable_tree_sha256")):
+            result["rejections"].append({"route": route, "reason": "EDITABLE_TREE_UNVERIFIED"})
             continue
         if family == "saved_solution" and (request.get("allow_reuse") is not True
                 or not matching_history(request.get("expected_history"), request.get("observed_history"))):

@@ -83,7 +83,7 @@ def route_plan(request: dict) -> dict:
     """Plan one solver route against host-reported tools. Never calls tools."""
     if not isinstance(request, dict):
         raise RoutingError("request must be an object")
-    if set(request) - {"preferred_solver", "source_solver", "task", "servers"}:
+    if set(request) - {"preferred_solver", "source_solver", "task", "servers", "server_id"}:
         raise RoutingError("unrecognized routing field")
     preferred = request.get("preferred_solver", "auto")
     source = request.get("source_solver", "unspecified")
@@ -95,6 +95,9 @@ def route_plan(request: dict) -> dict:
     servers = _server_items(request.get("servers", []))
     active = [s for s in servers if s["available"]]
     candidates = [s for s in active if preferred == "auto" or s["solver"] == preferred]
+    if "server_id" in request:
+        selected_id = _token(request["server_id"], ID, "server_id")
+        candidates = [s for s in candidates if s["id"] == selected_id]
     result = {
         "schema": SCHEMA, "requested_task": task, "preferred_solver": preferred,
         "source_solver": source, "selected_solver": None, "server_id": None,
@@ -114,7 +117,7 @@ def route_plan(request: dict) -> dict:
         return result
     if len(candidates) != 1:
         result["status"] = "BLOCKED_AMBIGUOUS_MCP_ROUTE"
-        result["reason"] = "Select one solver and one server explicitly; do not merge sessions."
+        result["reason"] = "Specify preferred_solver and server_id; do not merge sessions."
         result["next_actions"] = [f"{s['id']} ({s['solver']})" for s in candidates]
         return result
     selected = candidates[0]
@@ -148,7 +151,7 @@ def route_plan(request: dict) -> dict:
         "Read-only connection/installation diagnostic; do not infer a license from filesystem discovery.",
         "Freeze paper-derived inputs and uncertainty/source hierarchy before building the case.",
         "Keep the selected solver session isolated; no simultaneous GUI/direct-API mutations.",
-        "Request explicit authorization before launching a license-consuming session, editing, solving, or saving.",
+        "Verify existing scoped authorization and entitlement before native actions. Request only missing authority.",
         "After an authorized run, check mesh quality, monitors, conservation, physical consistency and provenance.",
         "Save to a fresh workspace path; declare all non-executed physical checks NOT_RUN.",
     ]
