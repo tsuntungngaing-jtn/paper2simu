@@ -4,6 +4,8 @@
 
 [Windows 原生安装、运行与可编辑 MPH 验收 / Official Java API lifecycle](docs/comsol-editable-native.md)
 
+For independent single-machine paper cases use `paper2simu native research --help` and the [local research instructions](docs/comsol-editable-native.md). The executor supplies the reviewed case recipe and original budget from the task records. No host plugin or MCP is needed.
+
 For a fresh, independent Windows heat test, install `python -m pip install ".[isolated]"` and run `paper2simu native standalone`. Use `--check-only` for discovery without a session. Read the [license, resource and Desktop checks](docs/comsol-editable-native.md). Existing and managed operations keep their original route.
 
 Install the base package for the native host API, or use `python -m pip install ".[isolated]"` for the independent Windows test endpoint. Run `paper2simu native check "<Multiphysics root>"` for a compile/link check only. The reviewed Java recipe builds an editable model, meshes, solves, evaluates and reopens the MPH, then exercises edits on a different copy. The bundled example covers one 2D stationary heat model. Other problems need their own reviewed recipe. Commercial solver execution and Desktop editing are **NOT_RUN** for this revision.

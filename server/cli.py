@@ -10,6 +10,15 @@ from . import __version__
 def native(argv=None):
     parser = argparse.ArgumentParser(prog="paper2simu native")
     commands = parser.add_subparsers(dest="action", required=True)
+    research = commands.add_parser("research", help="one local paper case using a trusted NativeRecipe.java")
+    research.add_argument("recipe")
+    research.add_argument("--paper", required=True, help="stable project and paper budget ID")
+    research.add_argument("--case", required=True, help="unique operation ID within that paper")
+    research.add_argument("--limit", type=int, required=True, help="original total submission limit")
+    research.add_argument("--prior", type=int, required=True, help="submissions before local enrollment")
+    research.add_argument("--seconds", type=int, required=True, help="remaining wall time for this invocation")
+    research.add_argument("--root")
+    research.add_argument("--check-only", action="store_true", help="compile only, no vendor session")
     single = commands.add_parser("standalone", help="fresh independent Windows heat test only")
     single.add_argument("--root", help="trusted Multiphysics installation")
     single.add_argument("--check-only", action="store_true")
@@ -21,6 +30,11 @@ def native(argv=None):
     run.add_argument("host")
     run.add_argument("operation_id")
     args = parser.parse_args(argv)
+    if args.action == "research":
+        from .local_research import run
+        result = run(args)
+        print(json.dumps(result, allow_nan=False, indent=2))
+        return 0 if result["state"] in {"CHECK_ONLY","API_COMPLETE"} else 1
     if args.action == "standalone":
         from .standalone import run_heat
         report = run_heat(args.root, args.check_only)
@@ -58,7 +72,7 @@ def main(argv=None):
         print("Paper2Simu",__version__)
         return 0
     if not args or args in (["--help"], ["-h"]):
-        print("paper2simu native {standalone,check,identity,local,hosts,run} | serve, doctor, renew-window (optional MCP)")
+        print("paper2simu native {research,standalone,check,identity,local,hosts,run} | serve, doctor, renew-window (optional MCP)")
         return 0
     try:
         from .main import main as fallback

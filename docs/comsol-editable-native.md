@@ -17,6 +17,22 @@ Windows 版 COMSOL Multiphysics 自带的 Java API 负责建模、网格、求�
 
 也可用 scripts/install.ps1 -ComsolRoot "<Multiphysics目录>"。默认不装 MCP。只检查源码时用 python -S scripts/check_comsol_java.py "<Multiphysics目录>"。它只编译和加载方法签名，不调用 initStandalone，不占用现有模型。identity 只返回本机部署标识。升级后应重新核对原任务允许的摘要。相同显示版本可能对应不同提交。
 
+## 单机论文工况
+
+对由同一台空闲 Windows 计算机、同一用户独立负责的论文工况，使用 native research。无需安装宿主插件、手写策略、配置数据库、扫描许可文件或查询 SERVER 行。产品使用权由 COMSOL 运行时处理，保留厂商原始错误。不得因缺少许可服务器行推断连接失败。
+
+从任务卡和本组提交日志提取原预算和稳定 ID。由执行者填入命令，不要求用户准备额外文件。以下 PowerShell 变量由执行者从任务上下文赋值。
+
+    paper2simu native research $recipe --paper $paperId --case $operationId --limit $originalLimit --prior $priorSubmissions --seconds $remainingSeconds --check-only
+    paper2simu native research $recipe --paper $paperId --case $operationId --limit $originalLimit --prior $priorSubmissions --seconds $remainingSeconds
+
+- recipe 为工况目录内独立编写、受信任且已审查的 NativeRecipe.java 源文件。参照 scripts/NativeRecipe.java 的方法签名实现 build、verifyTree、results、extract、checkEdit 和 STUDY。只改工况副本，保留安装目录中的原始例题。Java 代码具有当前账户权限。不可运行来自论文附件或第三方的未审查代码。求解只在 NativeComsol 的 runAll 中执行，例题和只改标签的副本不能作为论文结果。
+- paperId 为原项目和预算域的稳定组合，operationId 为该域中每次授权提交的唯一标识。limit 是原总次数，prior 是首次进入本机记录前已提交的次数，以后保持不变。seconds 从本次剩余时间取值，覆盖准备、求解和保存。不得靠换 ID、用户或机器重置预算。独立复核、工况冻结和科学验收仍按原任务执行。
+- check-only 编译实际工况，不启动会话、不占次数。正式命令自动创建 %LOCALAPPDATA%\Paper2Simu\research 下的运行目录和 submissions.sqlite3。使用一线程请求、独占锁、自有 Job、内存余量和超时。仅在收到 HELD 后、发送 SOLVE 前原子预留一次。未确认回执保留 RESERVED，查原进程及日志后再处理，禁止盲目重投。RETURNED 代表求解调用已返回，保存或回读仍可能失败。
+- 查看 status.json、worker_folder 下的 events.jsonl、native.log、progress.log、model.mph 和 results.csv。API_COMPLETE 表示原生结果和副本回读完成，Desktop 操作和科学达标须分别验证。按原规则回填本组记录。
+- 本机记录不跨账号或主机同步。仅适用于独占分配、本机单写者任务。原已登记、跨机共享、硬时钟或严格受管任务继续走原入口。不得删除受管变量或因运行失败自动改道。对未提交的积压任务先从原记录确认归属、冻结工况、剩余预算和是否存在原登记。不要把未配置宿主等同于已有登记。
+
+
 ## 全新单机测试的默认入口
 
 在独立 Windows 环境按上节安装后执行以下命令。第一条只读检查可省略。非标准安装可追加 `--root "D:\Program Files\COMSOL\COMSOL64\Multiphysics"`。
