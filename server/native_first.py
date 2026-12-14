@@ -21,7 +21,7 @@ SUPPORTED = {
     "journal_batch": {"replay", "solve"},
     "batch": {"replay", "solve"},
     "pyfluent": {"readback", "replay", "solve", "build", "inspect"},
-    "java_api": {"build", "inspect", "readback"},
+    "java_api": {"build", "inspect", "readback", "solve"},
     "java_mph": {"readback", "replay", "solve", "build", "inspect"},
     "mcp": {"readback", "replay", "solve", "build", "inspect"},
 }
@@ -128,6 +128,9 @@ def plan_route(request):
         # A JVM or a compiler alone is not an enrolled native provider.
         if family == "java_api" and not digest(cap.get("host_binding_sha256")):
             result["rejections"].append({"route": route, "reason": "JAVA_HOST_UNVERIFIED"})
+            continue
+        if family == "java_api" and operation == "solve" and not digest(cap.get("lifecycle_sha256")):
+            result["rejections"].append({"route": route, "reason": "JAVA_LIFECYCLE_UNVERIFIED"})
             continue
         if editable and operation == "build" and not digest(cap.get("editable_tree_sha256")):
             result["rejections"].append({"route": route, "reason": "EDITABLE_TREE_UNVERIFIED"})

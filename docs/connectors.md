@@ -1,7 +1,9 @@
 # Installation and connectors
+
+Start with [native Java](comsol-editable-native.md) for COMSOL. The Windows installer now defaults to the native environment. All MCP sections below require the optional `.[mcp]` extra or the installer flag `-WithMcp`. MPh-only deployments can install `.[mph]` instead. The legacy PC10 candidate installer includes MPh without MCP.
 Install into a new directory and dedicated Python 3.10+ environment. `scripts/install.ps1` creates .venv and installs the complete source editable. A licensed COMSOL installation must already exist. The source directory must remain available after editable installation.
 
-For stdio, configure the client with the absolute `.venv/Scripts/python.exe` path, arguments `-m server.main serve --transport stdio`, and the same runtime checkout as cwd. Add `--expected-version 0.6.3` to the connector arguments to catch a launch from an unexpected runtime. Set `COMSOL_OUTPUT_ROOT` to a writable research directory. Optional `COMSOL_VERSION=6.4` selects a discovered installation. `COMSOL_ROOT` must match that installation, not merely point to another directory. `COMSOL_ALLOW_CODE=1` enables trusted operator code through MCP; it is not required for Inspector and is not a sandbox.
+For stdio, configure the client with the absolute `.venv/Scripts/python.exe` path, arguments `-m server.main serve --transport stdio`, and the same runtime checkout as cwd. Add `--expected-version 0.6.6` to the connector arguments to catch a launch from an unexpected runtime. Set `COMSOL_OUTPUT_ROOT` to a writable research directory. Optional `COMSOL_VERSION=6.4` selects a discovered installation. `COMSOL_ROOT` must match that installation, not merely point to another directory. `COMSOL_ALLOW_CODE=1` enables trusted operator code through MCP; it is not required for Inspector and is not a sandbox.
 
 ## Client–server and licensing
 

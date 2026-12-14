@@ -179,7 +179,7 @@ def deployment_report(skill=None):
         except (ImportError, ValueError, OSError):
             discoverable = False
         packages[name] = {"version": version, "module_discoverable": discoverable}
-    missing = [name for name in ("paper2simu", "mph", "JPype1", "numpy", "cryptography", "mcp")
+    missing = [name for name in ("paper2simu", "mph", "JPype1", "numpy", "cryptography")
                if packages[name]["version"] is None or not packages[name]["module_discoverable"]]
     if os.name == "nt" and (packages["pywin32"]["version"] is None
                            or not packages["pywin32"]["module_discoverable"]):

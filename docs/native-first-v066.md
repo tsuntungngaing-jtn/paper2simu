@@ -9,7 +9,8 @@ A00 freezes the original task, solver, input ledger, requested operation, QoI, c
 | Operation | Fluent preference | COMSOL preference |
 |---|---|---|
 | Saved solution readback | Matching case/data plus extraction recipe | Matching MPH plus extraction recipe |
-| Fresh replay / batch solve | Journal/Batch, then direct PyFluent | COMSOL Batch, then direct Java/MPh |
+| New build through solve and extraction | Direct PyFluent | [Official Java lifecycle](comsol-editable-native.md), then other verified native providers |
+| Fresh replay / batch solve | Journal/Batch, then direct PyFluent | Existing admitted Batch or MPh replay |
 | Build/inspect or dynamic editing | Direct PyFluent | Direct Java/MPh |
 | Fallback | Official PyFluent MCP | Existing Paper2Simu COMSOL MCP |
 
