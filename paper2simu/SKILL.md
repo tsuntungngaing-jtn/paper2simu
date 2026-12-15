@@ -20,7 +20,7 @@ When an input, metric or implementation is ambiguous, use local textbook2skill r
 
 ## Native rectangular microchannel CHT
 
-When the authorized task is a new straight water channel on a silicon base, follow [native channel execution](../docs/channel.md). Populate the shared SI JSON from project evidence. Use the installed vendor route to build, and include --solve for an authorized solve. Read the resulting native files and receipt. Only report a native result when observed. Model-review alone cannot fulfill a build request. Do not silently replace other shapes or reset an existing production budget.
+When the authorized task is a new straight water channel on a silicon base, follow [native channel execution](../docs/channel.md). Populate the shared SI JSON from project evidence. Treat inlet_k as upstream supply temperature. Preserve explicit isothermal face constraints when required by a paper instead of silently mapping them to upstream enthalpy. Compare mass-weighted rises against the same supply reference and inspect thermal receipts before attributing differences to the mesh. Use the installed vendor route to build, and include --solve for an authorized solve. Read the resulting native files and receipt. Only report a native result when observed. Model-review alone cannot fulfill a build request. Do not silently replace other shapes or reset an existing production budget.
 
 ## Model changes and recovery
 

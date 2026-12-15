@@ -32,6 +32,20 @@ def compile_case(p):
                 mass_kg_s=number(u*p["water"]["rho"]*w*h,True))
 
 
+def heat_diagnostics(p, receipt):
+    """Constant-property throughflow, relative to the upstream supply."""
+    mass = receipt["outlet_kg_s"]
+    supply = receipt["inlet_k"]
+    rise = receipt["outlet_bulk_k"] - supply
+    capacity = mass * p["water"]["cp"]
+    return dict(
+        bulk_rise_k=rise,
+        advected_rise_w=capacity * rise,
+        ideal_rise_at_target_flow_k=receipt["applied_w"] / (p["mass_kg_s"] * p["water"]["cp"]),
+        mass_difference_kg_s=receipt["inlet_kg_s"] - mass,
+    )
+
+
 def write(name, data):
     path = Path(name)
     tmp = path.with_suffix(".tmp")
@@ -62,6 +76,8 @@ def worker():
                 expected += ["result.mph"] if cfg["solver"]=="comsol" else ["result.cas.h5","result.dat.h5"]
             if any(not Path(n).stat().st_size for n in expected):
                 raise ValueError("empty native checkpoint")
+            if cfg["solve"]:
+                receipt["thermal"] = heat_diagnostics(p, receipt)
             update("COMPLETE",outputs=expected,solve_requested=cfg["solve"])
         except BaseException as e:
             traceback.print_exc()

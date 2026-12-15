@@ -66,7 +66,7 @@ def assemble(client,p,cfg,update,JInt):
     for phy,tag,kind,sel,key,value in [
         (spf,"inl","Inlet","input","U0in",p["velocity_m_s"]),
         (spf,"out","Outlet","output","p0",0),
-        (ht,"tin","TemperatureBoundary","input","T0",p["inlet_k"]),
+        (ht,"tin","Inflow","input","Tustr",p["inlet_k"]),
         (ht,"hot","HeatFluxBoundary","heater","q0_input",p["bottom_w_m2"]),
         ]:
         phy.create(tag,kind,JInt(2))
@@ -111,13 +111,25 @@ def assemble(client,p,cfg,update,JInt):
     update("SAVED")
     client.remove(model)
     loaded=client.load(str(Path("result.mph").resolve()))
+    extract(loaded,p,update)
+
+
+def extract(loaded,p,update):
+    w,h=p["width_m"],p["height_m"]
     if loaded.java.sol("sol1").isEmpty():
         raise RuntimeError("empty solution")
     import numpy as np
     t=np.asarray(loaded.evaluate("T",unit="K"))
     update("REOPENED",temperature_k=[float(t.min()),float(t.max())])
+    physics=loaded.java.component("comp1").physics("ht")
+    inlet=physics.feature("tin")
+    upstream=float(str(inlet.getString("Tustr")))
+    flux=float(str(physics.feature("hot").getString("q0_input")))
     data={}
-    for tag,selection,expr in [("qin","input","u"),("qout","output","u"),
+    for tag,selection,expr in [("incond","input","ht.ndflux"),("outcond","output","ht.ndflux"),
+                               ("inrise","input",f"u*(T-{upstream}[K])"),
+                               ("outrise","output",f"u*(T-{upstream}[K])"),
+                               ("qin","input","u"),("qout","output","u"),
                                ("contactarea","interface","1"),("hotarea","heater","1"),
                                ("tbase","heater","T"),("toutarea","output","T"),("tout","output","u*T")]:
         node=loaded.java.result().numerical().create(tag,"IntSurface")
@@ -126,8 +138,13 @@ def assemble(client,p,cfg,update,JInt):
         data[tag]=float(node.getReal()[0][0])
     data["outlet_bulk_k"]=data["tout"]/data["qout"]
     data["measured_re"]=data["qin"]/(w*h)*p["water"]["rho"]*p["dh_m"]/p["water"]["mu"]
-    update("EXTRACTED",integrals=data,measured_re=data["measured_re"],
+    capacity=p["water"]["rho"]*p["water"]["cp"]
+    net=flux*data["hotarea"]-data["incond"]-data["outcond"]-capacity*(data["outrise"]-data["inrise"])
+    update("EXTRACTED",integrals=data,inlet_kind=str(inlet.getType()),inlet_k=upstream,
+           net_heat_in_w=net,integrated_rise_k=data["outrise"]/data["qout"],
+           inlet_net_out_w=data["incond"]-capacity*data["inrise"],
+           measured_re=data["measured_re"],
            inlet_kg_s=data["qin"]*p["water"]["rho"],outlet_kg_s=data["qout"]*p["water"]["rho"],
            outlet_bulk_k=data["outlet_bulk_k"],outlet_area_k=data["toutarea"]/(w*h),
-           base_area_k=data["tbase"]/data["hotarea"],applied_w=data["hotarea"]*p["bottom_w_m2"],
+           base_area_k=data["tbase"]/data["hotarea"],applied_w=data["hotarea"]*flux,
            convergence="STATIONARY_RETURNED_NONEMPTY")

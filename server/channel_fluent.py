@@ -65,7 +65,14 @@ def run(session,p,cfg,update,path):
     if pairs!=["Coupled","Coupled"]:
         raise ValueError("not coupled")
     reports=s.solution.report_definitions
+    equations=s.solution.monitor.residual.equations
+    equations["energy"].absolute_criteria.set_state(1e-10)
     names=[]
+    for name,zone in [("qinlet","inlet"),("qoutlet","outlet"),("qheater","heater")]:
+        reports.flux[name]={}
+        reports.flux[name].report_type.set_state("flux-heattransfer")
+        reports.flux[name].boundaries.set_state([zone])
+        names.append(name)
     for name,surface,field in [("tin","inlet","temperature"),("tout","outlet","temperature"),
                                ("bulk","outlet","temperature"),("tbase","heater","temperature"),("pin","inlet","pressure")]:
         reports.surface[name]={}
@@ -84,7 +91,7 @@ def run(session,p,cfg,update,path):
         reports.flux[name].boundaries.set_state([zone])
         names.append(name)
     s.file.write_case(file_name=str(path.parent/"prepared.cas.h5"))
-    update("PREPARED",materials=materials,coupled=pairs,velocity=vel.value.get_state(),
+    update("PREPARED",energy_criterion=equations["energy"].absolute_criteria.get_state(),materials=materials,coupled=pairs,velocity=vel.value.get_state(),
            heater=heater.heat_flux.value.get_state(),inlet_k=entry.thermal.temperature.value.get_state())
     if not cfg["solve"]:
         return
@@ -100,7 +107,7 @@ def run(session,p,cfg,update,path):
     def value(key):
         return float(row[key][0])
     mass=value("minput")
-    update("REOPENED",reports=raw,measured_re=mass*p["dh_m"]/(p["width_m"]*p["height_m"]*p["water"]["mu"]),
+    update("REOPENED",net_heat_in_w=sum(value(n) for n in ("qinlet","qoutlet","qheater")),reports=raw,measured_re=mass*p["dh_m"]/(p["width_m"]*p["height_m"]*p["water"]["mu"]),
            inlet_kg_s=mass,outlet_kg_s=-value("moutput"),outlet_bulk_k=value("bulk"),
            outlet_area_k=value("tout"),base_area_k=value("tbase"),
            applied_w=value("heatarea")*s.setup.boundary_conditions.wall["heater"].thermal.heat_flux.value.get_state())
