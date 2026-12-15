@@ -53,6 +53,9 @@ def native(argv=None):
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
+    if args and args[0] == "channel":
+        from .channel import main as channel
+        return channel(args[1:])
     if args and args[0] == "model-review":
         from .model_review import main as review
         return review(args[1:])
@@ -62,7 +65,7 @@ def main(argv=None):
         print("Paper2Simu",__version__)
         return 0
     if not args or args in (["--help"], ["-h"]):
-        print("paper2simu native {check,identity,local,hosts,run} | model-review SNAPSHOT [--previous FILE] | serve, doctor, renew-window (optional MCP)")
+        print("paper2simu native {check,identity,local,hosts,run} | channel {comsol,fluent} MODEL OUTPUT [--solve] | model-review SNAPSHOT [--previous FILE] | serve, doctor, renew-window (optional MCP)")
         return 0
     try:
         from .main import main as fallback

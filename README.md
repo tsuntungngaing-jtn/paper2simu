@@ -1,5 +1,7 @@
 # Paper2Simu v0.7.0 — Evidence and native checkpoints
 
+[Native microchannel CHT / 双软件原生建模](docs/channel.md)
+
 [0.7.0 · Model review / 模型变更与故障定位](docs/model-review.md)
 
 [Release guide and limitations](docs/v070.md) · [Canonical skill](paper2simu/SKILL.md)
