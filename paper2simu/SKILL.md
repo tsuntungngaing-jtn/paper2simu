@@ -12,6 +12,12 @@ metadata:
 
 This is the canonical skill entrypoint. Root and ComsoFlent entries route here without additional acceptance policy. Preserve original attribution in NOTICE.md and LICENSE. This external agent harness is not an official solver product and does not install a Fluent connector.
 
+## T01 · 按无 Skill 时的原机方式连接
+
+普通已授权任务先复用同一设备、用户、项目上不用 Skill 时成功的连接和启动方式。保留原解释器、软件版本、启动参数、工作目录与已有许可环境。已有可复用会话先核对归属再连接。无原案时按已安装软件的正常方式连接。由厂商软件按需处理许可签出。不要新增许可验证代码、单独签出测试、项目证明文件、管理员签字或 MCP 注册作为普通连接前置条件。缺少可选诊断报告本身不阻塞连接。
+
+仅在原生报错、已有具体授权冲突或本次合同明确要求时处理相应问题。保留实际拒绝、独占、硬截止和原任务约束。连接不自动提交求解。见[原机连接和故障分流](../docs/v070.md#t01-和任务恢复)。
+
 ## 0.7.0 operational defaults
 
 For simulation or recovery read [native checkpoints and evidence](../docs/v070.md). Start T01 with the normal installed tools and known working route. Reuse original authorizations. Missing optional packs, diagnostics, MCP or development tooling do not block unrelated native work. Apply ownership, stop and authorization controls to the actual operation. Record Skill and running server builds separately.

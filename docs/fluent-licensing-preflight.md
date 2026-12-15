@@ -1,5 +1,7 @@
 # Fluent licensing and connection preflight
 
+Use this diagnostic after an applicable failure or when the endpoint specifically requires it. For routine authorized connections follow [T01](v070.md) and reuse the installed vendor environment without separate license probes.
+
 Operational guidance for LAB Fluent hosts (for example LAB7/LAB8) when using the official PyFluent MCP. This document does not install a Fluent connector and does not change paper-reproduction acceptance. Connection PASS/FAIL is separate from scientific PASS.
 
 ## Confirmed failure mode (handoff evidence, 2026-11-14)
