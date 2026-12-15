@@ -5,41 +5,14 @@ import math
 import os
 from pathlib import Path
 import sys
-import tempfile
 from threading import Lock, Timer
 import time
 
 from .case_clock import CaseClock
-from .isolated_batch import command_for, process_identity, read_json
+from .isolated_batch import atomic_write, command_for, process_identity, read_json
 
 POLL_SECONDS = .1
 STOP_CONFIRM_SECONDS = 2.0
-
-
-def atomic_write(path, value):
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
-    ) as stream:
-        temporary = Path(stream.name)
-        try:
-            json.dump(value, stream, ensure_ascii=False, allow_nan=False, indent=2)
-            stream.flush()
-            os.fsync(stream.fileno())
-        except BaseException:
-            stream.close()
-            temporary.unlink(missing_ok=True)
-            raise
-    try:
-        for attempt in range(100):
-            try:
-                os.replace(temporary, path)
-                return
-            except PermissionError:
-                if attempt == 99:
-                    raise
-                time.sleep(.005)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def supervise(

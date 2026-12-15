@@ -32,6 +32,9 @@ class Pipe:
 class WorkerBarrier(unittest.TestCase):
     def setup_worker(self):
         adapter = Mock()
+        from server.comsol_held_solve import HeldComsolSolve
+        adapter.state = "held"
+        adapter.solve_once.side_effect = HeldComsolSolve.solve_once.__get__(adapter)
         adapter.client.version = "6.4"
         adapter.client.java.getComsolVersion.return_value = "6.4.0-test"
         adapter.sequence.tag.return_value = "sol1"
@@ -48,12 +51,23 @@ class WorkerBarrier(unittest.TestCase):
             if msg.get("phase") == "call_started":
                 adapter.solve_once.assert_not_called()
                 order.append("start")
-        adapter.solve_once.side_effect = lambda: order.append("solve")
+        adapter.sequence.runAll.side_effect = lambda: order.append("solve")
         pipe = Pipe([{"action": "prepare"}, {"action": "solve", "nonce": nonce},
                      {"action": "release", "nonce": nonce}, {"action": "save"}, {"action": "exit"}], sent)
         serve(pipe, prepare_model=lambda req: adapter, save_model=lambda a: {"reopened_nonempty": True})
         self.assertEqual(order, ["ready", "start", "solve"])
         self.assertEqual(sum(m.get("phase") == "call_return" for m in pipe.sent), 1)
+
+    def test_short_native_interval_survives_coarse_windows_clock_ticks(self):
+        from unittest.mock import patch
+        from server.pc10_comsol_worker import measured_call
+        from server.persistent_native_clock import observed_duration
+        evidence = {}
+        with patch("time.time_ns", return_value=1000), patch("time.monotonic_ns", return_value=20), \
+                patch("time.perf_counter_ns", side_effect=[100, 150]):
+            with measured_call(evidence):
+                pass
+        self.assertEqual(observed_duration(evidence), 50)
 
     def test_wrong_release_never_solves(self):
         adapter = self.setup_worker()
@@ -65,14 +79,28 @@ class WorkerBarrier(unittest.TestCase):
 
     def test_failed_solve_retains_observed_return_time(self):
         adapter = self.setup_worker()
-        adapter.solve_once.side_effect = RuntimeError("native error")
+        adapter.sequence.runAll.side_effect = RuntimeError("native error")
         nonce = "a"*32
         pipe = Pipe([{"action": "prepare"}, {"action": "solve", "nonce": nonce},
                      {"action": "release", "nonce": nonce}])
         with self.assertRaises(RuntimeError):
             serve(pipe, prepare_model=lambda req: adapter)
         self.assertFalse(pipe.sent[-1]["ok"])
+        self.assertEqual(pipe.sent[-1]["phase"], "call_return")
+        self.assertEqual(pipe.sent[-1]["nonce"], nonce)
         self.assertGreaterEqual(pipe.sent[-1]["call_end_ns"], pipe.sent[-1]["call_start_ns"])
+
+    def test_refusal_before_vendor_call_has_no_return_interval(self):
+        adapter = self.setup_worker()
+        adapter.state = "failed"
+        nonce = "a"*32
+        pipe = Pipe([{"action": "prepare"}, {"action": "solve", "nonce": nonce},
+                     {"action": "release", "nonce": nonce}])
+        with self.assertRaisesRegex(RuntimeError, "one held model required"):
+            serve(pipe, prepare_model=lambda req: adapter)
+        adapter.sequence.runAll.assert_not_called()
+        self.assertIs(pipe.sent[-1]["ok"], False)
+        self.assertNotIn("call_end_ns", pipe.sent[-1])
 
 
 class PolicyTests(unittest.TestCase):
@@ -164,9 +192,12 @@ class ControlledWorker:
             if not self.job.exited.wait(3):
                 raise AssertionError("actual host deadline timer did not fire")
             raise EOFError("controlled stop")
-        if self.scope["case_id"] == "P044":
-            time.sleep(.01)
-        returned({"call_end_ns": time.time_ns(), "call_end_mono_ns": time.monotonic_ns()})
+        from server.pc10_comsol_worker import measured_call
+        observation = {}
+        with measured_call(observation):
+            if self.scope["case_id"] == "P044":
+                time.sleep(.01)
+        returned(observation)
 
     def save_and_close(self, record):
         from server.pc10_native_policy import sha_file
@@ -182,6 +213,19 @@ class ControlledWorker:
 
 
 class EntryIntegration(unittest.TestCase):
+    def test_retained_clock_duration_must_match_original_return_observation(self):
+        from server.review_authority import content_digest
+        contract = self.policy.data["clock_contract"]
+        observation = dict(phase="call_return", call_start_ns=40, call_end_ns=50,
+                           call_start_mono_ns=8, call_end_mono_ns=26)
+        verifier = self.policy.authority(contract)
+        for reported in (18, 10):
+            event = dict(operation_id="op", native_run_id="run", at_ns=50, call_start_ns=40,
+                         elapsed_mono_ns=reported, evidence_sha256=content_digest(observation))
+            self.policy.clock_receipt(contract, "end", event, observation)
+            payload = dict(contract_sha256=contract["contract_sha256"], phase="end", event=event)
+            self.assertEqual(verifier.verify("native_clock_event", payload), reported == 18)
+
     def setUp(self):
         import tempfile
         import time
@@ -517,7 +561,7 @@ class EntryIntegration(unittest.TestCase):
             import time
             arm({"phase":"ready"})
             started({"at_ns": time.time_ns()})
-            returned({"call_end_ns":time.time_ns(), "call_end_mono_ns":time.monotonic_ns()})
+            returned({"call_end_ns":time.time_ns(), "call_end_mono_ns":time.perf_counter_ns()})
         with patch.object(ControlledWorker, "solve_once", early):
             result = self.entry.run(self.policy)
         self.assertEqual(result["status"], "FIXTURE_NOT_COMPLETE")

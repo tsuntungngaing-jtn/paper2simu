@@ -6,6 +6,7 @@ internal numerical-solver boundary. Removing a model is not process exit.
 """
 import os
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 
 from .comsol_native_provider import TAG
@@ -49,12 +50,13 @@ class HeldComsolSolve:
         self.sequence = api.sol(str(tags[0]))
         self.state = "held"
 
-    def solve_once(self):
+    def solve_once(self, boundary=None):
         if self.state != "held":
             raise RuntimeError("one held model required")
         self.state = "running"
         try:
-            self.sequence.runAll()
+            with boundary if boundary is not None else nullcontext():
+                self.sequence.runAll()
         except BaseException:
             self.state = "failed"
             raise
