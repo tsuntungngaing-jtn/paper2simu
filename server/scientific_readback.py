@@ -26,7 +26,9 @@ def inlet(*, area_m2, volume_in_m3_s, rho_kg_m3, mu_pa_s, target_re,
 
 def balance(*, expected_faces, outward, source, accumulation):
     """Signed outward flux per boundary, positive source and storage increase."""
-    if not expected_faces or len(set(expected_faces))!=len(expected_faces):
+    if (not isinstance(expected_faces,list) or not expected_faces
+            or not all(isinstance(x,str) and x.strip() for x in expected_faces)
+            or not isinstance(outward,dict) or len(set(expected_faces))!=len(expected_faces)):
         raise ValueError("unique frozen boundary IDs required")
     if set(expected_faces)!=set(outward):
         raise ValueError("boundary coverage differs from frozen control volume")
@@ -40,6 +42,8 @@ def heat(*, area_m2, flux_w_m2, specified_power_w):
 
 
 def semantics(*, reference, observed):
+    if not isinstance(reference,dict) or not isinstance(observed,dict):
+        raise ValueError("metric objects required")
     keys = ("quantity","unit","selection","weighting","window","condition","definition")
     mismatch = [k for k in keys if not reference.get(k) or reference[k]!=observed.get(k)]
     return {"unresolved_or_different": mismatch}
@@ -47,10 +51,14 @@ def semantics(*, reference, observed):
 
 def diagnose(request):
     functions = dict(inlet=inlet,mass=balance,energy=balance,heat=heat,metric=semantics)
+    if not isinstance(request,dict):
+        return {"diagnostics":{"request":{"status":"NEEDS_EVIDENCE"}},"acceptance":"NOT_EVALUATED"}
     results = {}
     for key,entry in request.items():
         try:
-            results[key] = functions[key](**entry)
+            result = functions[key](**entry)
+            json.dumps(result,allow_nan=False)
+            results[key] = result
         except (KeyError,TypeError,ValueError,OverflowError) as exc:
             results[key] = {"status":"NEEDS_EVIDENCE","detail":str(exc)}
     return {"diagnostics":results,"acceptance":"NOT_EVALUATED"}

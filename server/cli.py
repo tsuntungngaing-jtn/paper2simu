@@ -34,11 +34,20 @@ def native(argv=None):
     selected = [h for h in hosts if h.name == args.host]
     if len(selected) != 1:
         parser.error("exactly one enrolled host is required; no solver was launched")
-    from .comsol_java import execute_java
     context = selected[0].load()(args.operation_id)
     if context["scope"]["operation_id"] != args.operation_id:
         parser.error("host returned a different operation")
-    print(json.dumps(execute_java(**context), allow_nan=False, indent=2))
+    scope = context["scope"]
+    route = (scope.get("solver"), scope.get("route"), scope.get("operation"))
+    if route == ("comsol", "comsol_java_api", "solve"):
+        from .comsol_java import execute_java
+        result = execute_java(**context)
+    elif route == ("fluent", "fluent_pyfluent", "solve"):
+        from .fluent_held_cht import execute_host_cht
+        result = execute_host_cht(**context)
+    else:
+        parser.error("unsupported native solver, route or operation")
+    print(json.dumps(result, allow_nan=False, indent=2))
     return 0
 
 

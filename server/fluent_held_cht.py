@@ -7,6 +7,7 @@ import hashlib
 from .review_authority import content_digest, require_verified
 import math
 import os
+from uuid import uuid4
 from copy import deepcopy
 from pathlib import Path
 
@@ -171,27 +172,47 @@ class HeldFluentCHT:
         """Separate admitted readback, never iterate or overwrite saved results."""
         if self.state!="closed":
             raise RuntimeError("checkpoint required")
-        for name,sha in self.receipt["pair"].items():
-            if _hash(self.root/name)!=sha:
-                raise ValueError("checkpoint changed")
-        fresh = open_fresh_owned()
-        if fresh is self.session:
-            raise ValueError("new session required")
-        self.session = fresh
+        self.receipt = {k: self.receipt[k] for k in
+                        ("route","prepared_sha256","pair","acceptance")}
+        self.receipt.update(attempt_id=uuid4().hex, extraction="NOT_RUN", reopened=False)
+        self.state = "reading"
         try:
-            fresh.settings.file.read_case_data(file_name=str(self.root/"result.cas.h5"))
-            self._settings(False)
-            self.receipt["reopened"] = True
-            reports = fresh.settings.solution.report_definitions
-            names = [name for group in self.recipe["reports"].values() for name in group]
-            self.receipt["raw_reports"] = reports.compute(report_defs=names)
-            self.receipt["extraction"] = "RETURNED_UNREVIEWED"
-        except Exception as exc:
-            self.receipt["readback_error"] = type(exc).__name__
+            for name,sha in self.receipt["pair"].items():
+                if _hash(self.root/name)!=sha:
+                    raise ValueError("checkpoint changed")
+            fresh = open_fresh_owned()
+            if fresh is self.session:
+                raise ValueError("new session required")
+            self.session = fresh
+            try:
+                fresh.settings.file.read_case_data(file_name=str(self.root/"result.cas.h5"))
+                self._settings(False)
+                self.receipt["reopened"] = True
+                reports = fresh.settings.solution.report_definitions
+                names = [name for group in self.recipe["reports"].values() for name in group]
+                raw = deepcopy(reports.compute(report_defs=names))
+                if raw is None:
+                    raise ValueError("no report data")
+            finally:
+                fresh.exit()
+            self.receipt.update(raw_reports=raw,extraction="RETURNED_UNREVIEWED")
+            return deepcopy(self.receipt)
+        except BaseException as exc:
+            self.receipt.pop("raw_reports", None)
+            self.receipt.update(extraction="FAILED",readback_error=type(exc).__name__)
             raise
         finally:
-            fresh.exit()
-        return deepcopy(self.receipt)
+            self.state = "closed"
+
+
+def execute_host_cht(*, bridge, scope, native_run_id, capability_receipt,
+                     recipe, open_owned, observe_mesh):
+    """Resolve only host-owned callbacks. Launch occurs inside the bridge."""
+    adapter = HeldFluentCHT(scope=scope,recipe=recipe,open_owned=open_owned,
+                            observe_mesh=observe_mesh)
+    terminal = execute_cht(bridge,scope,native_run_id=native_run_id,
+                           capability_receipt=capability_receipt,adapter=adapter)
+    return {"terminal":terminal,"checkpoint":adapter.receipt}
 
 
 def execute_cht(bridge, scope, *, native_run_id, capability_receipt, adapter):

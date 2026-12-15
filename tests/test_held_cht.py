@@ -93,3 +93,77 @@ class Held(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"build"):
             self.adapter.prepare_held()
         self.s.setup.models.energy.enabled.set_state.assert_not_called()
+
+    def test_three_attempts_no_leakage(self):
+        a = self.adapter
+        a.prepare_held()
+        a.solve_once()
+        a.save_and_close()
+        def fresh():
+            session = MagicMock()
+            session.settings.setup = self.s.setup
+            session.settings.solution.report_definitions = self.s.solution.report_definitions
+            return session
+        self.s.solution.report_definitions.compute.side_effect = [
+            {"mass":123},ValueError("bad expression"),{"mass":321}]
+        first = a.reopen(fresh)
+        with self.assertRaises(ValueError):
+            a.reopen(fresh)
+        failed = a.receipt
+        self.assertEqual(failed["extraction"],"FAILED")
+        self.assertNotIn("raw_reports",failed)
+        final = a.reopen(fresh)
+        self.assertEqual(len({r["attempt_id"] for r in [first,failed,final]}),3)
+        self.assertNotIn("readback_error",final)
+        self.assertEqual(final["raw_reports"],{"mass":321})
+        self.assertEqual(first["raw_reports"],{"mass":123})
+        (a.root/"result.dat.h5").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            a.reopen(fresh)
+        self.assertNotIn("raw_reports",a.receipt)
+        self.assertFalse(a.receipt["reopened"])
+
+    def test_cli_fluent_dispatch(self):
+        import contextlib, io, json
+        from unittest.mock import patch
+        from server.cli import main
+        bridge = MagicMock()
+        bridge.authority.verify.return_value = True
+        bridge.finalize.return_value = {"scientific_status":"NOT_RUN"}
+        host = MagicMock()
+        host.name = "site"
+        self.scope["operation_id"] = "op"
+        host.load.return_value.return_value = dict(scope=self.scope,bridge=bridge,
+            native_run_id="run",capability_receipt={},recipe=self.recipe,
+            open_owned=lambda:self.session,observe_mesh=self.observe)
+        output = io.StringIO()
+        with patch("server.cli.metadata.entry_points",return_value=[host]),contextlib.redirect_stdout(output):
+            main(["native","run","site","op"])
+        self.assertIn("pair",json.loads(output.getvalue())["checkpoint"])
+        bridge.reserve.assert_called_once()
+        bridge.before_native_solve.assert_called_once()
+        self.s.solution.run_calculation.iterate.assert_called_once()
+        bridge.finalize.assert_called_once()
+
+    def test_invalid_diagnostic_isolated(self):
+        import json
+        found = diagnose(dict(metric=dict(reference=None,observed={}),
+            mass=dict(expected_faces="ab",outward={"a":-1,"b":1},source=0,accumulation=0),
+            heat=dict(area_m2=1e308,flux_w_m2=10,specified_power_w=1),
+            energy=dict(expected_faces=["a"],outward={"a":0},source=0,accumulation=0)))
+        json.dumps(found,allow_nan=False)
+        for key in ("metric","mass","heat"):
+            self.assertEqual(found["diagnostics"][key]["status"],"NEEDS_EVIDENCE")
+        self.assertEqual(found["diagnostics"]["energy"]["residual"],0)
+
+    def test_distributed_skill_navigation(self):
+        import re
+        import posixpath
+        from scripts.release import public_files
+        files = dict(public_files())
+        for path in ("paper2simu/SKILL.md","paper2simu/procedures.md","docs/v070.md"):
+            for target in re.findall(r"\]\(([^)]+)\)",files[path].decode()):
+                if target.startswith(("https:","http:","#")):
+                    continue
+                link = posixpath.join(posixpath.dirname(path),target.split("#")[0])
+                self.assertIn(posixpath.normpath(link),files)
