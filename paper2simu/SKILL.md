@@ -18,6 +18,10 @@ For simulation or recovery read [native checkpoints and evidence](../docs/v070.m
 
 When an input, metric or implementation is ambiguous, use local textbook2skill references if available. Verify cited pages, conditions, counterexamples and version, carry unresolved conflicts forward. Recall only matching context. No knowledge evaluation experiments by default. Keep A04 the sole writer. After solve publish the native checkpoint before expressions. On extraction failure recover from the checkpoint without resubmitting. Preserve user-specific acceptance and record diagnostics separately.
 
+## Model changes and recovery
+
+For changed geometry, questionable boundary coverage, Re or power discrepancies, solver errors and postprocessing failures, consult [model review](../docs/model-review.md). Where a snapshot is available, use `python -m server.cli model-review FILE` and compare against the prior snapshot or receipt. Identify the smallest affected stage set. Preserve original evidence, current operation, budget and native checkpoint. Never schedule extra solver work from this diagnostic. No snapshot is required for ordinary T01 or native execution.
+
 ## Scope precedence
 
 Use the current user's task and its actual frozen contract. Preserve real grants, vetoes, original clocks, isolation and the sole writer. Historical PC10, six-QoI and four-hour examples apply only to their enrolled tasks. Never infer new budgets, mesh runs or a calibration from historical examples. In ordinary reproduction mark optional checks NOT_RUN when excluded. Load only the applicable sections of the [numbered procedures](procedures.md) for strict dispatch, scheduled work, research, incidents, native execution and trace. Existing mandatory controls for an active profile remain binding.

@@ -1,0 +1,17 @@
+{
+  "solver": "fluent",
+  "dimension": 3,
+  "geometry": {"id": "illustrative-channel"},
+  "selections": {
+    "heated_bottom": {"dimension": 2, "entities": [7, 9], "area_by_entity_m2": {"7": 0.0003, "9": 0.0007}},
+    "inlet": {"dimension": 2, "entities": [1]}
+  },
+  "boundaries": [
+    {"id":"q1","physics":"heat","selection":"heated_bottom","kind":"heat_flux","flux_w_m2":2000,"specified_power_w":2},
+    {"id":"in","physics":"flow","selection":"inlet","kind":"velocity"}
+  ],
+  "reports": {"Tmax": {"unit":"K","weighting":"maximum"}},
+  "diagnostics": {
+    "inlet":{"area_m2":1e-6,"volume_in_m3_s":4.5166e-7,"rho_kg_m3":1000,"mu_pa_s":0.001,"length_m":0.001,"target_re":600}
+  }
+}
