@@ -1,0 +1,80 @@
+{
+  "solver": "fluent",
+  "version": "24.2",
+  "base": {
+    "length_m": 0.006,
+    "width_m": 0.001,
+    "height_m": 0.0005,
+    "base_m": 0.00025,
+    "inlet_k": 298.15,
+    "re": 100,
+    "bottom_w_m2": 10000,
+    "water": {
+      "rho": 997,
+      "mu": 0.00089,
+      "cp": 3200,
+      "k": 0.6
+    },
+    "silicon": {
+      "rho": 2330,
+      "cp": 700,
+      "k": 148
+    },
+    "cells": [
+      36,
+      8,
+      6,
+      3
+    ],
+    "iterations": 120
+  },
+  "budget": 4,
+  "locked": [
+    "re",
+    "bottom_w_m2",
+    "inlet_k",
+    "water.mu",
+    "water.rho",
+    "water.k",
+    "silicon",
+    "cells",
+    "iterations",
+    "length_m",
+    "width_m",
+    "height_m",
+    "base_m"
+  ],
+  "variables": {
+    "water.cp": {
+      "origin": "tentative",
+      "evidence": "Synthetic inverse test only. Artificial coolant prior, not a water property reference.",
+      "unit": "J/(kg K)",
+      "bounds": [
+        3000,
+        4400
+      ]
+    }
+  },
+  "train": [
+    {
+      "id": "synthetic-100",
+      "re": 100,
+      "targets": {
+        "bulk_rise_k": {
+          "value": 0.215042202
+        }
+      }
+    }
+  ],
+  "holdout": [
+    {
+      "id": "synthetic-80",
+      "re": 80,
+      "targets": {
+        "bulk_rise_k": {
+          "value": 0.268802753
+        }
+      }
+    }
+  ]
+}
