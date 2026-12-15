@@ -27,6 +27,47 @@ class HeldSolveTests(unittest.TestCase):
                                      mph_sha256=hashlib.sha256(b"fixture").hexdigest(),
                                      study_tag="std1", output_root=self.root, result_path=self.output)
 
+
+    def test_checkpoint_survives_cleanup_failure(self):
+        self.adapter.prepare_held()
+        self.adapter.solve_once()
+        self.client.remove.side_effect = RuntimeError("worker cleanup failed")
+        with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
+            self.adapter.save_and_close()
+        self.assertEqual(self.output.read_bytes(), b"solved")
+        self.assertEqual(self.adapter.state, "checkpointed")
+
+
+    def test_bad_expression_preserves_other_observations(self):
+        import sys
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from server.pc10_comsol_worker import save_reopen
+
+        self.adapter.prepare_held()
+        self.adapter.solve_once()
+        q = dict(dataset_tag="dset1",solution_tag="sol1",unit="K",inner=1,outer=1)
+        self.adapter.qoi_readbacks = {"bad":dict(q,expression="undefined"),
+                                      "good":dict(q,expression="T")}
+        self.study.getSolverSequences.side_effect = None
+        self.study.getSolverSequences.return_value = ["sol1"]
+        dataset, solution = MagicMock(), MagicMock()
+        dataset.tag.return_value = "dset1"
+        dataset.properties.return_value = ["solution"]
+        dataset.property.return_value = "sol1"
+        solution.tag.return_value = "sol1"
+        solution.java.isEmpty.return_value = False
+        self.model.__truediv__.side_effect = lambda group: [dataset if group=="datasets" else solution]
+        self.model.evaluate.side_effect = [ValueError("undefined"),300.]
+        stub = SimpleNamespace(lock_input=lambda path:nullcontext())
+        with patch.dict(sys.modules,{"server.windows_job":stub}):
+            receipt = save_reopen(self.adapter)
+        self.assertIn("bad",receipt["qoi_readback_error"])
+        self.assertEqual(receipt["qoi_observations"],{"good":{"value":300.,"unit":"K"}})
+        self.assertEqual(self.output.read_bytes(),b"solved")
+        self.solver.runAll.assert_called_once()
+
     def test_normal(self):
         self.adapter.prepare_held()
         self.study.createAutoSequences.assert_called_once_with("sol")

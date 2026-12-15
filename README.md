@@ -1,4 +1,8 @@
-# Paper2Simu v0.6.6-dev — Native-First Execution Candidate
+# Paper2Simu v0.7.0 — Evidence and native checkpoints
+
+[Release guide and limitations](docs/v070.md) · [Canonical skill](paper2simu/SKILL.md)
+
+## Earlier milestones
 
 ## COMSOL without MCP
 
@@ -54,7 +58,7 @@ The source repository does not ship a stale generated release manifest: run the 
 
 # Paper2Simu — Paper-to-Simulation for COMSOL and Ansys Fluent
 
-**Current candidate version: v0.6.3. Commercial-solver verification of this release remains NOT_RUN.**
+**Historical candidate version: v0.6.3. Commercial-solver verification of this release remains NOT_RUN.**
 
 Paper2Simu unifies the evidence-first COMSOL Automatic pipeline (up to v0.7.6) and the ComsoFlent v0.1.0 MCP-routing preview. The project is no longer named ComsoFlent. The canonical repository is [paper2simu](https://github.com/tsuntungngaing-jtn/paper2simu). Legacy names in historical notes are attribution and compatibility references, not separate active products.
 

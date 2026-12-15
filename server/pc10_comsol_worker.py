@@ -116,8 +116,9 @@ def save_reopen(adapter):
                 import math
                 import numpy as np
                 from .comsol_native_provider import _one
-                try:
-                    for qid,q in adapter.qoi_readbacks.items():
+                errors = []
+                for qid,q in adapter.qoi_readbacks.items():
+                    try:
                         dataset = _one(model/"datasets",q["dataset_tag"])
                         solution = _one(model/"solutions",q["solution_tag"])
                         props = dataset.properties()
@@ -131,8 +132,9 @@ def save_reopen(adapter):
                         if value.size != 1 or value.dtype.kind not in "fiu" or not math.isfinite(float(value.item())):
                             raise ValueError("expected finite real scalar")
                         observations[qid] = {"value":float(value.item()),"unit":q["unit"]}
-                except Exception as exc:
-                    readback_error = str(exc)[:4096]
+                    except Exception as exc:
+                        errors.append(f"{qid}: {exc}"[:512])
+                readback_error = " | ".join(errors)[:4096] or None
         finally:
             adapter.client.remove(model)
         with adapter.target.open("rb") as f:

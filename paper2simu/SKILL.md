@@ -4,13 +4,19 @@ description: Reproduce engineering papers, build reusable article knowledge pack
 license: MIT
 metadata:
   display_name: Paper2Simu
-  version: "0.6.6"
+  version: "0.7.0"
   compatibility: "COMSOL Java API first, optional MCP fallback; Fluent native-first"
 ---
 
 # Paper2Simu — solver execution
 
 This is the canonical skill entrypoint. Root and ComsoFlent entries route here without additional acceptance policy. Preserve original attribution in NOTICE.md and LICENSE. This external agent harness is not an official solver product and does not install a Fluent connector.
+
+## 0.7.0 operational defaults
+
+For simulation or recovery read [native checkpoints and evidence](../docs/v070.md). Start T01 with the normal installed tools and known working route. Reuse original authorizations. Missing optional packs, diagnostics, MCP or development tooling do not block unrelated native work. Apply ownership, stop and authorization controls to the actual operation. Record Skill and running server builds separately.
+
+When an input, metric or implementation is ambiguous, use local textbook2skill references if available. Verify cited pages, conditions, counterexamples and version, carry unresolved conflicts forward. Recall only matching context. No knowledge evaluation experiments by default. Keep A04 the sole writer. After solve publish the native checkpoint before expressions. On extraction failure recover from the checkpoint without resubmitting. Preserve user-specific acceptance and record diagnostics separately.
 
 ## Select the instruction source
 

@@ -1,6 +1,6 @@
 [project]
 name = "paper2simu"
-version = "0.6.6"
+version = "0.7.0"
 description = "Research paper-to-simulation workflow for COMSOL and Ansys Fluent, with isolated MCP routing, evidence review, and native scientific validation; derivative of COMSOL Automatic by Mengzhu Guohe (Douyin)."
 authors = [{name = "Mengzhu Guohe (Douyin)"}]
 maintainers = [{name = "tsuntungngaing-jtn"}]
@@ -18,6 +18,7 @@ pdf-search = ["pymupdf>=1.24", "chromadb>=0.4", "sentence-transformers>=2.2"]
 figure-analysis = ["pillow>=10", "numpy>=1.24", "pymupdf>=1.24", "pytesseract>=0.3"]
 
 [project.scripts]
+paper2simu-evidence = "server.evidence_lookup:main"
 paper2simu-agent-progress = "scripts.agent_progress:main"
 paper2simu = "server.cli:main"
 paper2simu-native = "server.cli:native"

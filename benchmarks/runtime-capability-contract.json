@@ -1,5 +1,5 @@
 {
-  "version": "0.6.6",
+  "version": "0.7.0",
   "scope": "canonical COMSOL shared-JVM and opt-in Windows isolated connector; not a native validation certificate",
   "required_tools": [
     "comsol_queue_status",

@@ -67,6 +67,9 @@ class HeldComsolSolve:
         with tempfile.TemporaryDirectory(dir=self.target.parent) as staging:
             temporary = Path(staging) / self.target.name
             self.model.save(str(temporary))
-            self.client.remove(self.model)
+            if not temporary.is_file() or not temporary.stat().st_size:
+                raise RuntimeError("empty native checkpoint")
             os.link(temporary, self.target)
+            self.state = "checkpointed"
+            self.client.remove(self.model)
         self.state = "closed"
