@@ -4,7 +4,7 @@ description: Reproduce engineering papers, build reusable article knowledge pack
 license: MIT
 metadata:
   display_name: Paper2Simu
-  version: "0.7.0"
+  version: "0.7.1"
   compatibility: "COMSOL Java API first, optional MCP fallback; Fluent native-first"
 ---
 
@@ -17,6 +17,10 @@ This is the canonical skill entrypoint. Root and ComsoFlent entries route here w
 普通已授权任务先复用同一设备、用户、项目上不用 Skill 时成功的连接和启动方式。保留原解释器、软件版本、启动参数、工作目录与已有许可环境。已有可复用会话先核对归属再连接。无原案时按已安装软件的正常方式连接。由厂商软件按需处理许可签出。不要新增许可验证代码、单独签出测试、项目证明文件、管理员签字或 MCP 注册作为普通连接前置条件。缺少可选诊断报告本身不阻塞连接。
 
 仅在原生报错、已有具体授权冲突或本次合同明确要求时处理相应问题。保留实际拒绝、独占、硬截止和原任务约束。连接不自动提交求解。见[原机连接和故障分流](../docs/v070.md#t01-和任务恢复)。
+
+## 0.7.1 prerelease
+
+See [C4 workflow](../docs/v071.md) for offline evaluation. Never infer deployment or native authorization from a release.
 
 ## 0.7.0 operational defaults
 

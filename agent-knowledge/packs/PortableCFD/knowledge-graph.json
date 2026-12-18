@@ -1,0 +1,890 @@
+{
+  "nodes": [
+    {
+      "id": "PC9K1",
+      "title": "Darcy 与 Fanning 摩擦因子",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "PC9K1E"
+      ]
+    },
+    {
+      "id": "PC9K2",
+      "title": "压降与测压面",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "PC9K2E"
+      ]
+    },
+    {
+      "id": "PC9K3",
+      "title": "歧管分流与集管",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "PC9K3E"
+      ]
+    },
+    {
+      "id": "PC9K4",
+      "title": "混合杯温度",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "PC9K4E"
+      ]
+    },
+    {
+      "id": "COM610",
+      "title": "COMSOL 6.1 压力点约束",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "COM610E"
+      ]
+    },
+    {
+      "id": "COM611",
+      "title": "COMSOL 6.1 热入口",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "COM611E"
+      ]
+    },
+    {
+      "id": "COM612",
+      "title": "COMSOL 6.1 全耦合求解",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "COM612E"
+      ]
+    },
+    {
+      "id": "COM613",
+      "title": "COMSOL 6.1 表面积分",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "COM613E"
+      ]
+    },
+    {
+      "id": "COM630",
+      "title": "COMSOL 6.3 压力点约束",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "COM630E"
+      ]
+    },
+    {
+      "id": "COM631",
+      "title": "COMSOL 6.3 热入口",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "COM631E"
+      ]
+    },
+    {
+      "id": "COM632",
+      "title": "COMSOL 6.3 全耦合求解",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "COM632E"
+      ]
+    },
+    {
+      "id": "COM633",
+      "title": "COMSOL 6.3 表面积分",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "COM633E"
+      ]
+    },
+    {
+      "id": "retrieval",
+      "title": "OpenAI 检索阈值",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "retrievalE"
+      ]
+    },
+    {
+      "id": "evals",
+      "title": "OpenAI 评测设计",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "evalsE"
+      ]
+    },
+    {
+      "id": "function_calling",
+      "title": "OpenAI 工具调用",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "function_callingE"
+      ]
+    },
+    {
+      "id": "structured",
+      "title": "OpenAI 结构化输出",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "structuredE"
+      ]
+    },
+    {
+      "id": "pyfluent",
+      "title": "PyFluent 兼容性",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "pyfluentE"
+      ]
+    },
+    {
+      "id": "release",
+      "title": "PyFluent Python 依赖",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "releaseE"
+      ]
+    },
+    {
+      "id": "versions",
+      "title": "PyFluent 22.2 版本枚举",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "versionsE"
+      ]
+    },
+    {
+      "id": "reference",
+      "title": "textbook2skill 教材提取",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "referenceE"
+      ]
+    },
+    {
+      "id": "context",
+      "title": "Anthropic 上下文检索",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "contextE"
+      ]
+    },
+    {
+      "id": "tools",
+      "title": "Anthropic 工具设计",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "toolsE"
+      ]
+    },
+    {
+      "id": "242_reporting_sec_monitoring_solution",
+      "title": "Fluent 24.2 41.2. Monitoring and Reporting Solution Data",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "242_reporting_sec_monitoring_solutionE"
+      ]
+    },
+    {
+      "id": "242_reports_task_page",
+      "title": "Fluent 24.2 51.20. Reports Task Page",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "242_reports_task_pageE"
+      ]
+    },
+    {
+      "id": "settings_231",
+      "title": "PyFluent 23.1 flux_1_child",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "settings_231E"
+      ]
+    },
+    {
+      "id": "settings_242",
+      "title": "PyFluent 24.2 flux_1_child",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "settings_242E"
+      ]
+    },
+    {
+      "id": "Theory178",
+      "title": "近壁处理 y+ wall function",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "Theory178E"
+      ]
+    },
+    {
+      "id": "Theory205",
+      "title": "能量方程 热收支 式5.1",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "Theory205E"
+      ]
+    },
+    {
+      "id": "Theory1017",
+      "title": "表面质量加权平均 式26.16",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "Theory1017E"
+      ]
+    },
+    {
+      "id": "Command537",
+      "title": "通量报告 report/fluxes",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "Command537E"
+      ]
+    },
+    {
+      "id": "Command542",
+      "title": "表面平均 report/surface-integrals/mass-weighted-avg",
+      "type": "concept",
+      "status": "candidate",
+      "evidence_ids": [
+        "Command542E"
+      ]
+    },
+    {
+      "id": "Kand",
+      "title": "微通道压降 microchannel pressure drop",
+      "status": "candidate",
+      "type": "concept",
+      "evidence_ids": [
+        "KandE"
+      ]
+    },
+    {
+      "id": "Idel",
+      "title": "三通局阻 分合流 wye junction",
+      "status": "candidate",
+      "type": "concept",
+      "evidence_ids": [
+        "IdelE"
+      ]
+    },
+    {
+      "id": "London",
+      "title": "矩形通道 Poiseuille 矩形管 rectangular duct Nu",
+      "status": "candidate",
+      "type": "concept",
+      "evidence_ids": [
+        "LondonE"
+      ]
+    },
+    {
+      "id": "Roy",
+      "title": "解验证 solution verification 数值误差",
+      "status": "candidate",
+      "type": "concept",
+      "evidence_ids": [
+        "RoyE"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "link0",
+      "type": "related_to",
+      "status": "candidate",
+      "scope": "review_only",
+      "evidence_ids": [
+        "KandE",
+        "PC9K1E"
+      ],
+      "from": "Kand",
+      "to": "PC9K1"
+    },
+    {
+      "id": "link1",
+      "type": "related_to",
+      "status": "candidate",
+      "scope": "review_only",
+      "evidence_ids": [
+        "PC9K2E",
+        "KandE"
+      ],
+      "from": "PC9K2",
+      "to": "Kand"
+    },
+    {
+      "id": "link2",
+      "type": "related_to",
+      "status": "candidate",
+      "scope": "review_only",
+      "evidence_ids": [
+        "PC9K3E",
+        "IdelE"
+      ],
+      "from": "PC9K3",
+      "to": "Idel"
+    },
+    {
+      "id": "link3",
+      "type": "related_to",
+      "status": "candidate",
+      "scope": "review_only",
+      "evidence_ids": [
+        "PC9K4E",
+        "Theory1017E"
+      ],
+      "from": "PC9K4",
+      "to": "Theory1017"
+    },
+    {
+      "id": "link4",
+      "type": "related_to",
+      "status": "candidate",
+      "scope": "review_only",
+      "evidence_ids": [
+        "LondonE",
+        "PC9K1E"
+      ],
+      "from": "London",
+      "to": "PC9K1"
+    }
+  ],
+  "sources": [
+    {
+      "id": "PC9C",
+      "title": "Crane TP410M SI 1999 reprint 12/01",
+      "sha256": "ba76fc2b215235227614fd2a99c4d303ff73854bd27b8b8f332672dae744e972"
+    },
+    {
+      "id": "PC9B",
+      "title": "Bejan Convection Heat Transfer 4e 2013",
+      "sha256": "ce438c3f5e83f4c8be38a145def35f441a8ba7123c8c0d9aead91b596ad7a893"
+    },
+    {
+      "id": "PC9H",
+      "title": "Shah & Sekulic Fundamentals of Heat Exchanger Design 2003",
+      "sha256": "7c06c84df11564dac511e8f511bf8b5d772abd23b7c7db4a25052f6d0234964c"
+    },
+    {
+      "id": "COM610",
+      "title": "COMSOL 6.1 压力点约束",
+      "sha256": "0ac63b240cb11278eab3266c92b5aa764abc06f31dcf1c479d291aa91a63f7b0"
+    },
+    {
+      "id": "COM611",
+      "title": "COMSOL 6.1 热入口",
+      "sha256": "ce47e7388ddde352482ea931b24a4ea1a44e5d69a43bd77c22dc74863d7079b6"
+    },
+    {
+      "id": "COM612",
+      "title": "COMSOL 6.1 全耦合求解",
+      "sha256": "5d6e1e98d7aa6e3d375914ce35d0dc939a933abbac454a2b753158cf091cdfd6"
+    },
+    {
+      "id": "COM613",
+      "title": "COMSOL 6.1 表面积分",
+      "sha256": "905dd065cf51e53e5e2b3de61684f67071a493564dbcee0e26f06bbbbc3789e5"
+    },
+    {
+      "id": "COM630",
+      "title": "COMSOL 6.3 压力点约束",
+      "sha256": "7c62c4bc30647a99e5ef8bd41acb47d369a2ff5b665952cac9bfb52e6dbcc5d7"
+    },
+    {
+      "id": "COM631",
+      "title": "COMSOL 6.3 热入口",
+      "sha256": "63d1ff068cf3a981f65ec4aee516dde60d22da70cce5c42b5ead711eb0b4c464"
+    },
+    {
+      "id": "COM632",
+      "title": "COMSOL 6.3 全耦合求解",
+      "sha256": "cc83b9bea2429e138a2fbe593365c03f662ed6b5928ab9a68d859ee61b405dd9"
+    },
+    {
+      "id": "COM633",
+      "title": "COMSOL 6.3 表面积分",
+      "sha256": "b24bb4f9af926f0c538fdacf4a1e1bb796d58b86b1ed173dd20b04cbba5af904"
+    },
+    {
+      "id": "retrieval",
+      "title": "OpenAI 检索阈值",
+      "sha256": "12665cfbbba6d3152db573bc0c4c4ad6372d186e03f3405758e7f9dc46a169ca"
+    },
+    {
+      "id": "evals",
+      "title": "OpenAI 评测设计",
+      "sha256": "7054024c89dbcfc6ba1f0b32ff8d6f7556392adb975e0c53c35b216cab1c9895"
+    },
+    {
+      "id": "function_calling",
+      "title": "OpenAI 工具调用",
+      "sha256": "8cba59bb9ded138fa76a1c992fc7a6d2ec87d5d7bbf3799999a4c223acb98238"
+    },
+    {
+      "id": "structured",
+      "title": "OpenAI 结构化输出",
+      "sha256": "90def302e59467061fbeb425e45e390cc476ee8b55d81b84f36a350806234daa"
+    },
+    {
+      "id": "pyfluent",
+      "title": "PyFluent 兼容性",
+      "sha256": "e6e9505300ce8c04cb59230767a712619aad431ba76e01953c7a93d14eb116cf"
+    },
+    {
+      "id": "release",
+      "title": "PyFluent Python 依赖",
+      "sha256": "e00b00a048f6acfcfc8257a3ae86ad2550d7c61580095947d0f7f99f4507e463"
+    },
+    {
+      "id": "versions",
+      "title": "PyFluent 22.2 版本枚举",
+      "sha256": "5144483b33db6890c309acd86bb321eee446ce3b901cbf139fef75522e697909"
+    },
+    {
+      "id": "reference",
+      "title": "textbook2skill 教材提取",
+      "sha256": "cff0be62d4588d560db1eb44239a16cd2631f809ba8d8c50e54d9aab4bea2c23"
+    },
+    {
+      "id": "context",
+      "title": "Anthropic 上下文检索",
+      "sha256": "75c22408842e0762a7a1a66aebf0ec9eacf39a2762cc3b2e4f89cfa4f074c144"
+    },
+    {
+      "id": "tools",
+      "title": "Anthropic 工具设计",
+      "sha256": "53a19022f27a66441b57d29338879a6ac2cc4828bcda5d7c781c742f7b583141"
+    },
+    {
+      "id": "242_reporting_sec_monitoring_solution",
+      "title": "Fluent 24.2 41.2. Monitoring and Reporting Solution Data",
+      "sha256": "3c83b4c553ca39049cc0882124e55a3da950c747a59556df43530ce1bfc710c2"
+    },
+    {
+      "id": "242_reports_task_page",
+      "title": "Fluent 24.2 51.20. Reports Task Page",
+      "sha256": "f5b18fcce078f21c2a730107df5ee4e596e280d49cea7b0bcb6b937f769f775a"
+    },
+    {
+      "id": "settings_231",
+      "title": "PyFluent 23.1 flux_1_child",
+      "sha256": "3682563568abed51f8b164779e8001f48be2950ce589ca3091bcad437772284e"
+    },
+    {
+      "id": "settings_242",
+      "title": "PyFluent 24.2 flux_1_child",
+      "sha256": "43d45d82f5499a28df8365983128710f935d212a60e4f6bf17ea584898a7679e"
+    },
+    {
+      "id": "Theory",
+      "title": "Ansys_Fluent_Theory_Guide 2021 R2",
+      "sha256": "24f30682626b9f4fafa32ea74bf45907b60eb2d2945b37576a10b7b082fa2229"
+    },
+    {
+      "id": "Command",
+      "title": "Ansys_Fluent_Text_Command_List 2025 R2",
+      "sha256": "afa7d91494650da5f24d0ea876658b8f75592137e6d3d3ade40a5ad744f3f0ee"
+    },
+    {
+      "id": "Kand",
+      "title": "Kandlikar et al. Heat Transfer and Fluid Flow in Minichannels and Microchannels",
+      "sha256": "1aa20661abae4034fe898d106edf8b983f81bc140ec70e659d982d92627b7e32"
+    },
+    {
+      "id": "Idel",
+      "title": "Idelchik Handbook of Hydraulic Resistance 4th revised",
+      "sha256": "c23ce105a626be6d974eff5141f7186f773a96a1ec9d6b1badfdd03b5b73a417"
+    },
+    {
+      "id": "London",
+      "title": "Shah & London Laminar Flow Forced Convection in Ducts 1978",
+      "sha256": "47e8e561bf1634ab2b69e709f1aad2179b69902025c372cb847d851da88c23f7"
+    },
+    {
+      "id": "Roy",
+      "title": "Oberkampf & Roy Verification and Validation in Scientific Computing",
+      "sha256": "d5d4a2d46a146ae27601b3994d32b830b42efb7e471eee30c3d113bc729ac6de"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "PC9K1E",
+      "source_id": "PC9H",
+      "locator": "H PDF 473、476 式7.20，C PDF 13 式1-4",
+      "chapter": "H PDF 473、476 式7.20，C PDF 13 式1-4",
+      "keywords": "Darcy Fanning friction factor 摩擦因子 摩阻系数 沿程阻力系数",
+      "status": "candidate",
+      "summary": "同一截面平均速度 U 和直径 D 下，fD=4fF。恒密度充分发展圆管 Δp沿程=fD(L/D)ρU²/2，SI 制得 Pa。先从原式识别系数，再换算并保留原值。 若只报 f 未给定义，暂不换算。先扣除局阻、高程和动能变化。非圆管不能直接用圆管层流常数。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "PC9K2E",
+      "source_id": "PC9C",
+      "locator": "C PDF 12–13 式1-3、1-4，25 式2-2至2-4",
+      "chapter": "C PDF 12–13 式1-3、1-4，25 式2-2至2-4",
+      "keywords": "pressure drop pressure tap static pressure 测压截面 取压孔 压降 静压差 局部损失",
+      "status": "candidate",
+      "summary": "沿流向标 1、2，Δp静=p1−p2。稳态不可压、无轴功、截面速度均匀时，损失压=Δp静+ρ(U1²−U2²)/2+ρg(z1−z2)。局阻=KρU参²/2。 记录两面坐标、法向、基准、平均权重和时间窗。壁孔静压不能擅换总压或面积平均。非均匀流核动能修正。缺测点或 K 速度基准时不作对应比较。已解析阀件勿重复加 K。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "PC9K3E",
+      "source_id": "PC9H",
+      "locator": "H PDF 865 §12.1.3、876–884 §12.4",
+      "chapter": "H PDF 865 §12.1.3、876–884 §12.4",
+      "keywords": "manifold header maldistribution flow split 歧管分流 集管 流量不均 支路分配",
+      "status": "candidate",
+      "summary": "稳态无泄漏单入口时，各出口质量流率之和等于入口流率。单向时支路占比 wi=ṁi/ṁ入。求分配须联立集管各段连续方程和每支路局部供回压差与阻力关系。 记录支路编号、方向、流通面积、阻力和集管连接位置。缺拓扑或阻力只核守恒。回流单列，近零入口不算比例。只有共同两端压差且支路特性一致时才可按对称性均分。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "PC9K4E",
+      "source_id": "PC9B",
+      "locator": "B PDF 141–142 式3.38至3.42，H PDF 470–471",
+      "chapter": "B PDF 141–142 式3.38至3.42，H PDF 470–471",
+      "keywords": "bulk temperature mixing cup mixed mean 质量加权混合杯温度 截面平均温度 焓流",
+      "status": "candidate",
+      "summary": "恒比热单向流取法向沿流向，Tm=Σ(ρuₙA T)/Σ(ρuₙA)。变比热按质量通量平均比焓，再按物性和混合压力反求温度。 记录截面、方向、温标和物性。回流分开积分，不能擅用绝对通量。净流近零停止求净平均。相变须补相态信息。壁温、中心线温度及面积平均不能代替混合杯温度。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "COM610E",
+      "source_id": "COM610",
+      "locator": "CFDModuleUsersGuide PDF 143 Pressure Point Constraint",
+      "chapter": "CFDModuleUsersGuide PDF 143 Pressure Point Constraint",
+      "status": "candidate",
+      "keywords": "COMSOL 6.1 压力点约束 CFDModuleUsersGuide PDF 143 Pressure Point Constraint",
+      "summary": "当边界未确定压力水平时核查压力参考点。不能用该点代替压降两测面。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "COM611E",
+      "source_id": "COM611",
+      "locator": "HeatTransferModuleUsersGuide PDF 631 Inflow",
+      "chapter": "HeatTransferModuleUsersGuide PDF 631 Inflow",
+      "status": "candidate",
+      "keywords": "COMSOL 6.1 热入口 HeatTransferModuleUsersGuide PDF 631 Inflow",
+      "summary": "非固体域 Inflow 需核上游温度和绝对压力。勿套用水蒸气入口同名节点。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "COM612E",
+      "source_id": "COM612",
+      "locator": "COMSOL_ReferenceManual PDF 1626 Fully Coupled",
+      "chapter": "COMSOL_ReferenceManual PDF 1626 Fully Coupled",
+      "status": "candidate",
+      "keywords": "COMSOL 6.1 全耦合求解 COMSOL_ReferenceManual PDF 1626 Fully Coupled",
+      "summary": "检查全耦合求解器与变量尺度。调整前保存基线，再核守恒和目标量。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "COM613E",
+      "source_id": "COM613",
+      "locator": "COMSOL_ProgrammingReferenceManual PDF 756 IntVolume, IntSurface, IntLine",
+      "chapter": "COMSOL_ProgrammingReferenceManual PDF 756 IntVolume, IntSurface, IntLine",
+      "status": "candidate",
+      "keywords": "COMSOL 6.1 表面积分 COMSOL_ProgrammingReferenceManual PDF 756 IntVolume, IntSurface, IntLine",
+      "summary": "按几何维度选择 IntSurface、IntLine 或 IntVolume。记录数据集、选区和单位，积分不能直接当平均值。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "COM630E",
+      "source_id": "COM630",
+      "locator": "CFDModuleUsersGuide PDF 153 Pressure Point Constraint",
+      "chapter": "CFDModuleUsersGuide PDF 153 Pressure Point Constraint",
+      "status": "candidate",
+      "keywords": "COMSOL 6.3 压力点约束 CFDModuleUsersGuide PDF 153 Pressure Point Constraint",
+      "summary": "当边界未确定压力水平时核查压力参考点。不能用该点代替压降两测面。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "COM631E",
+      "source_id": "COM631",
+      "locator": "HeatTransferModuleUsersGuide PDF 675 Inflow",
+      "chapter": "HeatTransferModuleUsersGuide PDF 675 Inflow",
+      "status": "candidate",
+      "keywords": "COMSOL 6.3 热入口 HeatTransferModuleUsersGuide PDF 675 Inflow",
+      "summary": "非固体域 Inflow 需核上游温度和绝对压力。勿套用水蒸气入口同名节点。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "COM632E",
+      "source_id": "COM632",
+      "locator": "COMSOL_ReferenceManual PDF 1804 Fully Coupled",
+      "chapter": "COMSOL_ReferenceManual PDF 1804 Fully Coupled",
+      "status": "candidate",
+      "keywords": "COMSOL 6.3 全耦合求解 COMSOL_ReferenceManual PDF 1804 Fully Coupled",
+      "summary": "检查全耦合求解器与变量尺度。调整前保存基线，再核守恒和目标量。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "COM633E",
+      "source_id": "COM633",
+      "locator": "COMSOL_ProgrammingReferenceManual PDF 839 IntVolume, IntSurface, IntLine",
+      "chapter": "COMSOL_ProgrammingReferenceManual PDF 839 IntVolume, IntSurface, IntLine",
+      "status": "candidate",
+      "keywords": "COMSOL 6.3 表面积分 COMSOL_ProgrammingReferenceManual PDF 839 IntVolume, IntSurface, IntLine",
+      "summary": "按几何维度选择 IntSurface、IntLine 或 IntVolume。记录数据集、选区和单位，积分不能直接当平均值。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "retrievalE",
+      "source_id": "retrieval",
+      "locator": "ranking_options score_threshold",
+      "chapter": "ranking_options score_threshold",
+      "status": "candidate",
+      "keywords": "OpenAI 检索阈值 ranking_options score_threshold",
+      "summary": "先按版本过滤再排序。用无关问题校准阈值，低于阈值返回证据不足。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "evalsE",
+      "source_id": "evals",
+      "locator": "Evaluation best practices",
+      "chapter": "Evaluation best practices",
+      "status": "candidate",
+      "keywords": "OpenAI 评测设计 Evaluation best practices",
+      "summary": "分开测试召回和最终回答。冻结独立改写、反例和错版集，每次改索引回归。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "function_callingE",
+      "source_id": "function_calling",
+      "locator": "Function calling",
+      "chapter": "Function calling",
+      "status": "candidate",
+      "keywords": "OpenAI 工具调用 Function calling",
+      "summary": "校验工具名、参数和单位。应用侧执行前另查版本和权限，工具返回错误应保留。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "structuredE",
+      "source_id": "structured",
+      "locator": "Structured Outputs",
+      "chapter": "Structured Outputs",
+      "status": "candidate",
+      "keywords": "OpenAI 结构化输出 Structured Outputs",
+      "summary": "用 JSON Schema 固定版本、原页、单位、适用条件和未核原因。结构合规仍需对照原页。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "pyfluentE",
+      "source_id": "pyfluent",
+      "locator": "0.45.0 首页",
+      "chapter": "0.45.0 首页",
+      "status": "candidate",
+      "keywords": "PyFluent 兼容性 0.45.0 首页",
+      "summary": "早于 Fluent 2024 R2 的版本须回查 0.37 或更早客户端文档。不能直接套用最新版。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "releaseE",
+      "source_id": "release",
+      "locator": "0.37.0 requires_python",
+      "chapter": "0.37.0 requires_python",
+      "status": "candidate",
+      "keywords": "PyFluent Python 依赖 0.37.0 requires_python",
+      "summary": "发行元数据要求 Python >=3.10 且 <3.14。PC9 默认 3.8 不符合，实际项目解释器待核。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "versionsE",
+      "source_id": "versions",
+      "locator": "v0.37.0 FluentVersion.v222",
+      "chapter": "v0.37.0 FluentVersion.v222",
+      "status": "candidate",
+      "keywords": "PyFluent 22.2 版本枚举 v0.37.0 FluentVersion.v222",
+      "summary": "源码列出 v222 对应 22.2.0。枚举存在不证明连接、许可或每个接口可用。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "referenceE",
+      "source_id": "reference",
+      "locator": "README OCR",
+      "chapter": "README OCR",
+      "status": "candidate",
+      "keywords": "textbook2skill 教材提取 README OCR",
+      "summary": "可用于教材章节提取和对照评测。扫描件默认 MinerU OCR，涉及外部服务时先核授权。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "contextE",
+      "source_id": "context",
+      "locator": "Contextual BM25 摘要指纹",
+      "chapter": "Contextual BM25 摘要指纹",
+      "status": "candidate",
+      "keywords": "Anthropic 上下文检索 Contextual BM25 摘要指纹",
+      "summary": "给每段附来源、版本、章节和边界。对比关键词、向量和重排的错召回率。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "toolsE",
+      "source_id": "tools",
+      "locator": "Writing effective tools 摘要指纹",
+      "chapter": "Writing effective tools 摘要指纹",
+      "status": "candidate",
+      "keywords": "Anthropic 工具设计 Writing effective tools 摘要指纹",
+      "summary": "清楚区分读与写工具，限定返回字段，提供可操作错误信息，通过真实任务评测。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "242_reporting_sec_monitoring_solutionE",
+      "source_id": "242_reporting_sec_monitoring_solution",
+      "summary": "Fluent 24.2 41.2. Monitoring and Reporting Solution Data 分别留存残差、目标报告时间序列和停止条件。收敛不代替物理复核。",
+      "chapter": "41.2. Monitoring and Reporting Solution Data",
+      "locator": "41.2. Monitoring and Reporting Solution Data",
+      "keywords": "Fluent 24.2 41.2. Monitoring and Reporting Solution Data",
+      "status": "candidate",
+      "use": "verify_version"
+    },
+    {
+      "id": "242_reports_task_pageE",
+      "source_id": "242_reports_task_page",
+      "summary": "Fluent 24.2 51.20. Reports Task Page 核查通量报告、表面积分与选面，区分总量和平均值。",
+      "chapter": "51.20. Reports Task Page",
+      "locator": "51.20. Reports Task Page",
+      "keywords": "Fluent 24.2 51.20. Reports Task Page",
+      "status": "candidate",
+      "use": "verify_version"
+    },
+    {
+      "id": "settings_231E",
+      "source_id": "settings_231",
+      "summary": "PyFluent 23.1 flux_1_child 静态声明 ['report_type', 'geometry', 'physics', 'retain_instantaneous_values', 'phase', 'average_over', 'per_zone', 'old_props', 'zone_names', 'zone_ids']。提交前读取活动对象确认字段与选区，禁止跨版本替换。",
+      "chapter": "flux_1_child L32756",
+      "locator": "flux_1_child L32756",
+      "keywords": "PyFluent 23.1 flux_1_child",
+      "status": "candidate",
+      "use": "verify_version"
+    },
+    {
+      "id": "settings_242E",
+      "source_id": "settings_242",
+      "summary": "PyFluent 24.2 flux_1_child 静态声明 ['name', 'report_type', 'boundaries', 'per_zone', 'average_over', 'retain_instantaneous_values', 'phase', 'physics', 'geometry', 'output_parameter']。提交前读取活动对象确认字段与选区，禁止跨版本替换。",
+      "chapter": "flux_1_child L55157",
+      "locator": "flux_1_child L55157",
+      "keywords": "PyFluent 24.2 flux_1_child",
+      "status": "candidate",
+      "use": "verify_version"
+    },
+    {
+      "id": "Theory178E",
+      "source_id": "Theory",
+      "status": "candidate",
+      "locator": "2021 R2 PDF 178",
+      "chapter": "近壁处理 y+ wall function",
+      "keywords": "近壁处理 y+ wall function",
+      "summary": "2021 R2 仅供异版参考。先核湍流模型和近壁策略，再审查实际壁面分辨率。无统一阈值。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "Theory205E",
+      "source_id": "Theory",
+      "status": "candidate",
+      "locator": "2021 R2 PDF 205",
+      "chapter": "能量方程 热收支 式5.1",
+      "keywords": "能量方程 热收支 式5.1",
+      "summary": "2021 R2 仅供异版参考。列出能量输运、热源、功和积累项。核控制体与符号后才能对账。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "Theory1017E",
+      "source_id": "Theory",
+      "status": "candidate",
+      "locator": "2021 R2 PDF 1017",
+      "chapter": "表面质量加权平均 式26.16",
+      "keywords": "表面质量加权平均 式26.16",
+      "summary": "2021 R2 仅供异版参考。该版表面积分以绝对质量通量加权。有回流时与带符号的净焓流不同，不能直接替代。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "Command537E",
+      "source_id": "Command",
+      "status": "candidate",
+      "locator": "2025 R2 PDF 537",
+      "chapter": "通量报告 report/fluxes",
+      "keywords": "通量报告 report/fluxes",
+      "summary": "2025 R2 仅供异版参考。区分 heat-transfer、heat-transfer-sensible 和 mass-flow，先核面集合与量纲。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "Command542E",
+      "source_id": "Command",
+      "status": "candidate",
+      "locator": "2025 R2 PDF 542",
+      "chapter": "表面平均 report/surface-integrals/mass-weighted-avg",
+      "keywords": "表面平均 report/surface-integrals/mass-weighted-avg",
+      "summary": "2025 R2 仅供异版参考。该命令提供质量加权平均，非热量积分。不能推出其他版本的 PyFluent 字段。",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "KandE",
+      "source_id": "Kand",
+      "summary": "单相液体先区分集管、入口与通道本体。按壁面剪应力与平均速度动压之比定义的 f 属 Fanning 口径。不可直接把总压差代入充分发展式。",
+      "keywords": "微通道压降 microchannel pressure drop",
+      "chapter": "PDF 113–114 §3.2",
+      "locator": "PDF 113–114 §3.2",
+      "status": "candidate",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "IdelE",
+      "source_id": "Idel",
+      "summary": "分流与合流分开处理，记录支管截面积比、流量比、分支方向和参考动压。不能把同一个 K 套到所有支路。",
+      "keywords": "三通局阻 分合流 wye junction",
+      "chapter": "PDF 519–520 §7.1",
+      "locator": "PDF 519–520 §7.1",
+      "status": "candidate",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "LondonE",
+      "source_id": "London",
+      "summary": "表42按宽高比和 T、H1、H2 热边界区分 fRe 和 Nu。仅限四壁传热的充分发展层流。单侧加热、入口段和共轭变壁温不得直接套表。",
+      "keywords": "矩形通道 Poiseuille 矩形管 rectangular duct Nu",
+      "chapter": "PDF 206 Table 42",
+      "locator": "PDF 206 Table 42",
+      "status": "candidate",
+      "use": "verify_original_page"
+    },
+    {
+      "id": "RoyE",
+      "source_id": "Roy",
+      "summary": "先指定目标量和用途，再评估数值近似误差。分别留存迭代、网格与时间步敏感性，论文误差另列。",
+      "keywords": "解验证 solution verification 数值误差",
+      "chapter": "PDF 265 Ch.7",
+      "locator": "PDF 265 Ch.7",
+      "status": "candidate",
+      "use": "verify_original_page"
+    }
+  ]
+}

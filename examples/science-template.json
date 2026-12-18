@@ -1,0 +1,29 @@
+{
+  "length_m": 0.006,
+  "width_m": 0.001,
+  "height_m": 0.0005,
+  "base_m": {
+    "$input": "base_m"
+  },
+  "inlet_k": 298.15,
+  "re": 100,
+  "bottom_w_m2": 10000,
+  "water": {
+    "rho": 997,
+    "mu": 0.00089,
+    "cp": 4180,
+    "k": 0.6
+  },
+  "silicon": {
+    "rho": 2330,
+    "cp": 700,
+    "k": 148
+  },
+  "cells": [
+    36,
+    8,
+    6,
+    3
+  ],
+  "iterations": 120
+}

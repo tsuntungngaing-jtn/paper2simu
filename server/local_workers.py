@@ -1,0 +1,147 @@
+"""Fixed ordinary workers. No CLI command strings or plugin callbacks in case data."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from . import fluent_round as fr
+from .comsol_java import JavaWorker
+
+
+def command(mode):
+    root = str(Path(__file__).resolve().parents[1])
+    return [sys.executable, "-I", "-B", "-c",
+            "import sys;sys.path.insert(0,sys.argv[1]);"
+            "from server.local_workers import worker;worker(sys.argv[2])", root, mode]
+
+
+def release(plan, **identity):
+    fr.publish(Path("ready.json"), dict(pid=os.getpid(), **identity))
+    record = fr.wait_for(Path("release.json"))
+    if record["operation_id"] != plan["operation_id"] or time.time_ns() >= record["deadline_ns"]:
+        raise TimeoutError("missing or expired local release")
+    return record["deadline_ns"]
+
+
+def returned(start):
+    fr.publish(Path("returned.json"), dict(at_ns=time.time_ns(),
+                                         iterate_elapsed_ns=time.monotonic_ns()-start))
+
+
+class LocalJava(JavaWorker):
+    """Reuse R3's native protocol under the supervising process's entire Job."""
+    def claim(self, phase):
+        self.record(phase.upper())
+
+    def bind_child(self):
+        import win32job
+        return bool(win32job.IsProcessInJob(int(self.process._handle), None))
+
+    def now_ns(self):
+        return time.monotonic_ns()
+
+    def stop(self):
+        if self.process is not None and self.process.poll() is None:
+            self.process.kill()
+
+    def recheck(self):
+        if self.now_ns() >= self.scope["expires_ns"]:
+            raise TimeoutError("local case deadline")
+
+
+def comsol(plan):
+    from .local_research import discover, recipe_files
+    from .fluent_round import FOUR_HOURS_NS
+    # Preparation has its own guard. It does not consume the case's submission window.
+    scope = dict(operation_id=plan["operation_id"], output_root=str(Path.cwd()),
+                 expires_ns=time.monotonic_ns()+FOUR_HOURS_NS)
+    recipe = Path("NativeRecipe.java")
+    if fr._hash(recipe) != plan["case_sha256"]:
+        raise ValueError("recipe changed")
+    native = LocalJava(None,scope,Path.cwd().name,discover(plan.get("root")),1,
+                       recipe_files(recipe),None)
+    try:
+        native.prepare_held()
+        native.deadline.cancel()
+        native.deadline.join()
+        deadline = release(plan,java_pid=native.process.pid,folder=str(native.folder))
+        native.scope["expires_ns"] = time.monotonic_ns()+deadline-time.time_ns()
+        start = time.monotonic_ns()
+        native.solve_once()
+        returned(start)
+        from .round_events import elapsed
+        post_start = time.monotonic_ns()
+        native.save_and_close()
+        elapsed(Path.cwd(),"post-time.json",plan,post_start)
+        fr.wait_for(Path("settled.json"))
+    finally:
+        native.close_pipes()
+
+
+def fluent242(plan, mode):
+    import ansys.fluent.core as pf
+    from .windows_job import lock_input
+    root = Path.cwd()
+    output = root/"result.cas.h5"
+    session = pf.launch_fluent(product_version="24.2", mode="solver", dimension=3,
+        precision="double", processor_count=1, ui_mode="no_gui", cwd=str(root),
+        start_timeout=90, start_watchdog=False)
+    try:
+        settings = session.settings
+        version = str(session.get_fluent_version())
+        from .clinic_urf import ALIASES
+        if version not in ALIASES["24.2"]:
+            raise ValueError("unexpected Fluent version")
+        if mode == "reopen":
+            with lock_input(output), lock_input(root/"result.dat.h5"):
+                pair = fr._read_receipt(root/"saved.json")
+                if pair != {n:fr._hash(root/n) for n in ("result.cas.h5","result.dat.h5")}:
+                    raise ValueError("checkpoint changed")
+                post_start = time.monotonic_ns()
+                settings.file.read_case_data(file_name=str(output))
+                observation = []
+                before = fr.iteration_count(session, observation)
+                values = settings.solution.report_definitions.compute(report_defs=plan["reports"])
+                from .fluent_trace import extraction
+                extraction(root, plan, pair, values)
+                after = fr.iteration_count(session, observation)
+                delta = None if None in (before,after) else after-before
+                from .round_events import elapsed
+                elapsed(root,"post-time.json",plan,post_start)
+                fr.publish(root/"readback.json", dict(pid=os.getpid(),version=version,raw=values,
+                           counter_observations=observation, iterations_before=before,iterations_after=after,additional_iterations=delta))
+                fr.wait_for(root/"observed.json")
+            return
+        case = root/"current.cas.h5"
+        with lock_input(case):
+            if fr._hash(case) != plan["case_sha256"]:
+                raise ValueError("case changed")
+            settings.file.read_case(file_name=str(case))
+        from .clinic_urf import verify_loaded
+        urf=verify_loaded(session,plan,getattr(pf,"__version__",None))
+        settings.solution.initialization.hybrid_initialize()
+        release(plan,version=version,**urf)
+        from .round_events import iterate
+        iterate(session, plan, root)
+        settings.file.write_case_data(file_name=str(output))
+        fr.publish(root/"saved.json",{n:fr._hash(root/n) for n in ("result.cas.h5","result.dat.h5")})
+        fr.wait_for(root/"settled.json")
+    finally:
+        session.exit()
+    subprocess.run(command("reopen"),check=True)
+
+
+def worker(mode):
+    plan = fr.read(Path.cwd()/"plan.json")
+    try:
+        if plan["solver"] == "comsol":
+            comsol(plan)
+        elif plan["version"] == "24.2":
+            fluent242(plan,mode)
+        else:
+            fr.worker(mode)
+    except BaseException:
+        import traceback
+        Path(mode+"-error.log").write_text(traceback.format_exc(), encoding="utf8")
+        raise

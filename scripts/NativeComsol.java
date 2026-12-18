@@ -23,8 +23,23 @@ public final class NativeComsol {
 
     static String solver(Model model) {
         String[] tags = model.study(NativeRecipe.STUDY).getSolverSequences("SolverSequence");
-        if (tags.length != 1) throw new IllegalStateException("expected one attached solver");
-        return tags[0];
+        if (tags.length == 1) {
+            var seq = model.sol(tags[0]);
+            if (seq.isAttached() && NativeRecipe.STUDY.equals(seq.study())) return tags[0];
+            throw new IllegalStateException("solver not attached to requested study");
+        }
+        // 6.3 R3 may expose the attached sequence only through All.
+        if (tags.length == 0) {
+            String selected = null;
+            for (String tag : model.study(NativeRecipe.STUDY).getSolverSequences("All")) {
+                var seq = model.sol(tag);
+                if (!seq.isAttached() || !NativeRecipe.STUDY.equals(seq.study())) continue;
+                if (selected != null) throw new IllegalStateException("ambiguous attached solver");
+                selected = tag;
+            }
+            if (selected != null) return selected;
+        }
+        throw new IllegalStateException("expected one attached solver");
     }
 
     private static SortedMap<String,Double> read(Model model) {
@@ -58,6 +73,10 @@ public final class NativeComsol {
             m.sol(seq).runAll();
             event("RETURNED " + key);
             expect("SAVE " + key);
+            Path checkpoint = out.resolve("solved-before-results.mph");
+            if (Files.exists(checkpoint)) throw new IOException("refusing overwrite");
+            m.save(checkpoint.toString());
+            if (Files.size(checkpoint) == 0) throw new IOException("empty checkpoint");
             NativeRecipe.results(m);
             var first = read(m);
             Path mph = out.resolve("model.mph");
@@ -98,6 +117,16 @@ public final class NativeComsol {
         if (args.length == 1 && args[0].equals("check")) {
             System.out.println("COMSOL_NATIVE_LIFECYCLE_LINKED_NO_SESSION");
             return;
+        }
+        if (args.length == 1 && args[0].equals("connect")) {
+            try {
+                ModelUtil.initStandalone(false);
+                System.out.println("P2S_BUILD " + ModelUtil.getComsolVersion());
+            } catch (Throwable error) {
+                error.printStackTrace(System.err);
+                System.exit(1);
+            }
+            System.exit(0);
         }
         if (args.length != 1 || !args[0].equals("worker")) throw new IllegalArgumentException("worker required");
         System.setOut(System.err);

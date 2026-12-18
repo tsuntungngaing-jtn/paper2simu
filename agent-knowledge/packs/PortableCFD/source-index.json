@@ -1,0 +1,159 @@
+{
+  "sources": [
+    {
+      "id": "PC9C",
+      "title": "Crane TP410M SI 1999 reprint 12/01",
+      "sha256": "ba76fc2b215235227614fd2a99c4d303ff73854bd27b8b8f332672dae744e972"
+    },
+    {
+      "id": "PC9B",
+      "title": "Bejan Convection Heat Transfer 4e 2013",
+      "sha256": "ce438c3f5e83f4c8be38a145def35f441a8ba7123c8c0d9aead91b596ad7a893"
+    },
+    {
+      "id": "PC9H",
+      "title": "Shah & Sekulic Fundamentals of Heat Exchanger Design 2003",
+      "sha256": "7c06c84df11564dac511e8f511bf8b5d772abd23b7c7db4a25052f6d0234964c"
+    },
+    {
+      "id": "COM610",
+      "title": "COMSOL 6.1 压力点约束",
+      "sha256": "0ac63b240cb11278eab3266c92b5aa764abc06f31dcf1c479d291aa91a63f7b0"
+    },
+    {
+      "id": "COM611",
+      "title": "COMSOL 6.1 热入口",
+      "sha256": "ce47e7388ddde352482ea931b24a4ea1a44e5d69a43bd77c22dc74863d7079b6"
+    },
+    {
+      "id": "COM612",
+      "title": "COMSOL 6.1 全耦合求解",
+      "sha256": "5d6e1e98d7aa6e3d375914ce35d0dc939a933abbac454a2b753158cf091cdfd6"
+    },
+    {
+      "id": "COM613",
+      "title": "COMSOL 6.1 表面积分",
+      "sha256": "905dd065cf51e53e5e2b3de61684f67071a493564dbcee0e26f06bbbbc3789e5"
+    },
+    {
+      "id": "COM630",
+      "title": "COMSOL 6.3 压力点约束",
+      "sha256": "7c62c4bc30647a99e5ef8bd41acb47d369a2ff5b665952cac9bfb52e6dbcc5d7"
+    },
+    {
+      "id": "COM631",
+      "title": "COMSOL 6.3 热入口",
+      "sha256": "63d1ff068cf3a981f65ec4aee516dde60d22da70cce5c42b5ead711eb0b4c464"
+    },
+    {
+      "id": "COM632",
+      "title": "COMSOL 6.3 全耦合求解",
+      "sha256": "cc83b9bea2429e138a2fbe593365c03f662ed6b5928ab9a68d859ee61b405dd9"
+    },
+    {
+      "id": "COM633",
+      "title": "COMSOL 6.3 表面积分",
+      "sha256": "b24bb4f9af926f0c538fdacf4a1e1bb796d58b86b1ed173dd20b04cbba5af904"
+    },
+    {
+      "id": "retrieval",
+      "title": "OpenAI 检索阈值",
+      "sha256": "12665cfbbba6d3152db573bc0c4c4ad6372d186e03f3405758e7f9dc46a169ca"
+    },
+    {
+      "id": "evals",
+      "title": "OpenAI 评测设计",
+      "sha256": "7054024c89dbcfc6ba1f0b32ff8d6f7556392adb975e0c53c35b216cab1c9895"
+    },
+    {
+      "id": "function_calling",
+      "title": "OpenAI 工具调用",
+      "sha256": "8cba59bb9ded138fa76a1c992fc7a6d2ec87d5d7bbf3799999a4c223acb98238"
+    },
+    {
+      "id": "structured",
+      "title": "OpenAI 结构化输出",
+      "sha256": "90def302e59467061fbeb425e45e390cc476ee8b55d81b84f36a350806234daa"
+    },
+    {
+      "id": "pyfluent",
+      "title": "PyFluent 兼容性",
+      "sha256": "e6e9505300ce8c04cb59230767a712619aad431ba76e01953c7a93d14eb116cf"
+    },
+    {
+      "id": "release",
+      "title": "PyFluent Python 依赖",
+      "sha256": "e00b00a048f6acfcfc8257a3ae86ad2550d7c61580095947d0f7f99f4507e463"
+    },
+    {
+      "id": "versions",
+      "title": "PyFluent 22.2 版本枚举",
+      "sha256": "5144483b33db6890c309acd86bb321eee446ce3b901cbf139fef75522e697909"
+    },
+    {
+      "id": "reference",
+      "title": "textbook2skill 教材提取",
+      "sha256": "cff0be62d4588d560db1eb44239a16cd2631f809ba8d8c50e54d9aab4bea2c23"
+    },
+    {
+      "id": "context",
+      "title": "Anthropic 上下文检索",
+      "sha256": "75c22408842e0762a7a1a66aebf0ec9eacf39a2762cc3b2e4f89cfa4f074c144"
+    },
+    {
+      "id": "tools",
+      "title": "Anthropic 工具设计",
+      "sha256": "53a19022f27a66441b57d29338879a6ac2cc4828bcda5d7c781c742f7b583141"
+    },
+    {
+      "id": "242_reporting_sec_monitoring_solution",
+      "title": "Fluent 24.2 41.2. Monitoring and Reporting Solution Data",
+      "sha256": "3c83b4c553ca39049cc0882124e55a3da950c747a59556df43530ce1bfc710c2"
+    },
+    {
+      "id": "242_reports_task_page",
+      "title": "Fluent 24.2 51.20. Reports Task Page",
+      "sha256": "f5b18fcce078f21c2a730107df5ee4e596e280d49cea7b0bcb6b937f769f775a"
+    },
+    {
+      "id": "settings_231",
+      "title": "PyFluent 23.1 flux_1_child",
+      "sha256": "3682563568abed51f8b164779e8001f48be2950ce589ca3091bcad437772284e"
+    },
+    {
+      "id": "settings_242",
+      "title": "PyFluent 24.2 flux_1_child",
+      "sha256": "43d45d82f5499a28df8365983128710f935d212a60e4f6bf17ea584898a7679e"
+    },
+    {
+      "id": "Theory",
+      "title": "Ansys_Fluent_Theory_Guide 2021 R2",
+      "sha256": "24f30682626b9f4fafa32ea74bf45907b60eb2d2945b37576a10b7b082fa2229"
+    },
+    {
+      "id": "Command",
+      "title": "Ansys_Fluent_Text_Command_List 2025 R2",
+      "sha256": "afa7d91494650da5f24d0ea876658b8f75592137e6d3d3ade40a5ad744f3f0ee"
+    },
+    {
+      "id": "Kand",
+      "title": "Kandlikar et al. Heat Transfer and Fluid Flow in Minichannels and Microchannels",
+      "sha256": "1aa20661abae4034fe898d106edf8b983f81bc140ec70e659d982d92627b7e32"
+    },
+    {
+      "id": "Idel",
+      "title": "Idelchik Handbook of Hydraulic Resistance 4th revised",
+      "sha256": "c23ce105a626be6d974eff5141f7186f773a96a1ec9d6b1badfdd03b5b73a417"
+    },
+    {
+      "id": "London",
+      "title": "Shah & London Laminar Flow Forced Convection in Ducts 1978",
+      "sha256": "47e8e561bf1634ab2b69e709f1aad2179b69902025c372cb847d851da88c23f7"
+    },
+    {
+      "id": "Roy",
+      "title": "Oberkampf & Roy Verification and Validation in Scientific Computing",
+      "sha256": "d5d4a2d46a146ae27601b3994d32b830b42efb7e471eee30c3d113bc729ac6de"
+    }
+  ]
+}

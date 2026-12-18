@@ -1,0 +1,258 @@
+"""Explicit paired version experiments, anchored to an existing ordinary local ledger."""
+import hashlib
+import json
+import re
+import sqlite3
+import zipfile
+from contextlib import closing, contextmanager, nullcontext
+from contextvars import ContextVar
+from pathlib import Path
+
+from . import local_cases as local
+from . import science_workflow as science
+
+HOME = ".paper2simu-comparisons"
+_active = ContextVar("comparison", default=None)
+
+
+def _ledger(root):
+    return root / ".paper2simu-local" / "cases.sqlite3"
+
+
+def _original(root, plan):
+    file = _ledger(root)
+    if not file.is_file() or file.resolve() != file:
+        raise ValueError("original ledger unavailable")
+    with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        base = local.snapshot(db, plan)
+        if not base or not base.get("first_submit_ns") or not base.get("job_created"):
+            raise ValueError("missing original submitted Job")
+        if (not base.get("job_root_pid") or base.get("submissions") != 1 or
+                base.get("deadline_ns") != base["first_submit_ns"] + local.FOUR_HOURS_NS):
+            raise ValueError("inconsistent original Job or deadline")
+        rows = [base]
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='case_revisions'").fetchone():
+            rows += [json.loads(r[0]) for r in db.execute(
+                "SELECT data FROM case_revisions WHERE paper=? AND case_id=?",
+                local.identity(plan)[:2])]
+        for row in rows:
+            if (row.get("state") not in ("CLOSED", "FAILED", "TIMEOUT")
+                    or row.get("active_at_close") != 0 or not row.get("finished_ns")):
+                raise ValueError("paired Job active or ownership uncertain")
+    used = {r["input_sha256"] for r in rows}
+    for r in rows:
+        used.update((r.get("saved") or {}).values())
+        used.update(v for k,v in (r.get("readback") or {}).items() if k.endswith("_sha256"))
+    return base, used
+
+
+def _pair(plan):
+    return science.digest(list(local.identity(plan)[:2]))
+
+
+def _inside(root, name):
+    path = root / name
+    if (not path.is_file() or path.resolve() != path
+            or not path.resolve().is_relative_to(root)):
+        raise ValueError("expected local comparison input")
+    return path
+
+
+def _version(archive, expected):
+    if not archive.is_file() or local.fr._hash(archive) != expected:
+        raise ValueError("version archive digest mismatch")
+    root = Path(__file__).resolve().parents[1]
+    with zipfile.ZipFile(archive) as z:
+        names = {n[len("paper2simu/"):] for n in z.namelist()
+                 if n.startswith(("paper2simu/server/", "paper2simu/scripts/")) and n.endswith(".py")}
+        actual = {p.relative_to(root).as_posix() for d in ("server", "scripts")
+                  for p in (root/d).rglob("*.py")}
+        if len(set(z.namelist())) != len(z.namelist()) or not names or names != actual:
+            raise ValueError("different project code inventory")
+        code = {}
+        for name in names | {"paper2simu/SKILL.md", "RELEASE_MANIFEST.json"}:
+            if (root/name).read_bytes() != z.read("paper2simu/" + name):
+                raise ValueError("version package differs from active code: " + name)
+            if name != "RELEASE_MANIFEST.json":
+                code[name] = hashlib.sha256(z.read("paper2simu/" + name)).hexdigest()
+        return science.digest(code)
+
+
+def _records(home, plan):
+    return [science.read(p) for p in (home / "registry" / _pair(plan)).glob("*.json")]
+
+
+@contextmanager
+def _mutex(home, plan):
+    # Short operations on other physical points use different lock files.
+    locks = home.parent / ".paper2simu-local" / "pair-locks"
+    locks.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(locks / (_pair(plan) + ".sqlite"), timeout=0 if home.exists() else 10)) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        yield
+
+
+def _others(home, plan, current):
+    used = set()
+    for record in _records(home, plan):
+        if record["experiment_id"] == current:
+            continue
+        other = home / record["experiment_id"]
+        base, assets = _original(other, plan)
+        used.update(assets)
+        if base["input_sha256"] != record["built_sha256"]:
+            raise ValueError("registered experiment ledger changed")
+    return used
+
+
+def check_launch(root, plan):
+    """No direct ordinary launch in a reserved experiment directory."""
+    if HOME not in [part.casefold() for part in root.parts] and "experiment_id" not in plan:
+        return
+    current = _active.get()
+    if not current or current[:2] != (root, science.digest(plan)):
+        raise ValueError("use case_flow.py compare for a version experiment")
+    task, digest, selection, selection_hash = current[2:]
+    if science.digest(science.read(task)) != digest or science.digest(science.read(selection)) != selection_hash:
+        raise ValueError("comparison authority or task changed before submission")
+
+
+@contextmanager
+def revision_owner(root, plan, execute):
+    child = root.parent.name.casefold() == HOME
+    if not execute:
+        yield
+        return
+    if not child and ("experiment_id" in plan or HOME in [p.casefold() for p in root.parts]):
+        raise ValueError("experiment outside original comparison directory")
+    home = root.parent if child else root / HOME
+    with _mutex(home, plan):
+        if child:
+            experiment = plan.get("experiment_id")
+            rec = science.read(home/"registry"/_pair(plan)/(root.name + ".json"))
+            if (root.name != experiment or rec["experiment_id"] != experiment
+                    or rec["identity"] != list(local.identity(plan))):
+                raise ValueError("unregistered experiment revision")
+            base, used = _original(home.parent, plan)
+            if _parent_key(base) != rec["parent"]:
+                raise ValueError("different original Job")
+            if science.digest(science.read(home/"authorizations"/(experiment+".json"))) != rec["snapshot"]["selection_sha256"]:
+                raise ValueError("original version selection changed")
+            _version(Path(rec["archive"]), rec["version_sha256"])
+            with closing(sqlite3.connect(_ledger(root).as_uri()+"?mode=ro", uri=True)) as db:
+                own = local.snapshot(db, plan)
+            if not own or own["input_sha256"] != rec["built_sha256"]:
+                raise ValueError("different comparison baseline")
+        previous = _others(home, plan, root.name if child else None)
+        if child:
+            asset = _inside(root, plan["recipe" if plan["solver"] == "comsol" else "case"])
+            stamp = local.fr._hash(asset)
+            if (asset.stat().st_nlink != 1 or plan.get("origin") != "NEW_FROM_PAPER"
+                    or stamp != plan.get("case_sha256") or stamp in used or stamp in previous
+                    or stamp in plan.get("historical_case_hashes", [])):
+                raise ValueError("historical or unbound comparison revision")
+        yield
+
+
+def _parent_key(row):
+    return {k:row[k] for k in ("job_root_pid","job_created","input_sha256",
+                               "first_submit_ns","deadline_ns")}
+
+
+def compare(path, doc, plan, execute):
+    from .case_flow import source
+
+    root = path.parent
+    home = root.parent
+    exp = plan.get("experiment_id")
+    if (not isinstance(exp,str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,95}",exp)
+            or home.name != HOME or root.name != exp or HOME in home.parent.parts):
+        raise ValueError("expected original task/.paper2simu-comparisons/<experiment_id>")
+    rnd = doc["round_evidence"]
+    _inside(root, doc["plan"])
+    _inside(root, doc["paper_file"])
+    asset = _inside(root, plan["recipe" if plan["solver"]=="comsol" else "case"])
+    if asset.stat().st_nlink != 1:
+        raise ValueError("expected independent native input")
+    auth_file = _inside(home, "authorizations/" + exp + ".json")
+    if (root/rnd["selection"]).resolve() != auth_file:
+        raise ValueError("use the original project's experiment selection")
+    grant = science.read(auth_file)
+    snapshot = source(root, doc, plan)
+    key = list(local.identity(plan))
+    if (grant.get("independent_version_experiment") is not True
+            or not isinstance(rnd.get("round_id"),str) or not rnd["round_id"].strip()
+            or not isinstance(rnd.get("authorization_ref"),str) or not rnd["authorization_ref"].strip()
+            or grant.get("cases") is None
+            or science.digest(grant) != snapshot["selection_sha256"]
+            or grant.get("experiment_id") != exp
+            or grant.get("authorization_ref") != rnd["authorization_ref"]
+            or grant.get("pair_key") != key[:2]
+            or grant.get("version_sha256") != rnd.get("version_sha256")
+            or not grant.get("version_sha256")
+            or grant.get("metrics_sha256") != science.digest(doc["metrics"])
+            or grant.get("built_sha256") != snapshot["asset_sha256"]
+            or not doc.get("inputs") or not doc.get("physics")
+            or not all(doc["physics"].values()) or doc.get("environment_block")
+            or science.topology(doc.get("model",{}))
+            or any(not x.get("selected") for x in science.reconstruct(root, doc)[0].values())):
+        raise ValueError("independent version authority, pairing or paper build incomplete")
+    archive = (root/rnd["package"]).resolve(strict=True)
+    code_hash = _version(archive, grant["version_sha256"])
+    lock = home.parent / ".paper2simu-local" / "pair-locks" / (_pair(plan) + ".sqlite")
+    with (_mutex(home, plan) if execute or lock.exists() else nullcontext()):
+        parent, used = _original(home.parent, plan)
+        if (grant.get("parent") != _parent_key(parent) or snapshot["asset_sha256"] in used
+                or plan.get("case_sha256") != snapshot["asset_sha256"]):
+            raise ValueError("original Job mismatch or reused native asset")
+        binding = dict(code_sha256=code_hash, experiment_id=exp, identity=key, pair_key=key[:2],
+                       round_id=rnd["round_id"], version_sha256=grant["version_sha256"],
+                       parent=_parent_key(parent), built_sha256=snapshot["asset_sha256"],
+                       archive=str(archive), snapshot=snapshot,
+                       inputs_sha256=science.digest([doc["inputs"],doc["physics"],doc.get("model")]))
+        records = _records(home,plan)
+        existing = next((r for r in records if r["experiment_id"] == exp),None)
+        if existing and existing != binding:
+            raise ValueError("experiment already registered with different evidence")
+        if any(r["experiment_id"] != exp and (
+                r["code_sha256"] == code_hash or r["round_id"] == binding["round_id"] or r["version_sha256"] == binding["version_sha256"]
+                or r["built_sha256"] == binding["built_sha256"]) for r in records):
+            raise ValueError("duplicate paired round, version or native input")
+        result = dict(mode="compare",experiment_id=exp, pair_key=key[:2],operation_id=key[2],
+                      version_sha256=binding["version_sha256"],new_submissions=0,
+                      execution_performed=False,first_submit_ns=None,deadline_ns=None)
+        if existing:
+            if not _ledger(root).is_file():
+                raise ValueError("registered experiment missing ledger; do not resubmit")
+            (prior,) = local.run(root/doc["plan"],status=True)
+            if not prior.get("first_submit_ns") or prior.get("input_sha256") != binding["built_sha256"]:
+                raise ValueError("registration needs reconciliation; no automatic resubmit")
+            return dict(result,state="REPLAY",native_state=prior["state"],
+                        first_submit_ns=prior["first_submit_ns"],deadline_ns=prior["deadline_ns"])
+        if _ledger(root).exists() or any((root/".paper2simu-science").glob("*/submitted.json")):
+            raise ValueError("use a fresh experiment directory")
+        if binding["built_sha256"] in _others(home,plan,exp):
+            raise ValueError("historical input from another version")
+        if not execute:
+            return dict(result,state="COMPARISON_READY")
+        # The existing workflow validates the build before the durable reservation.
+        prepared, folder = science.run(path,False,True)
+        if prepared["binding"]["asset_sha256"] != binding["built_sha256"]:
+            raise ValueError("comparison asset changed")
+        registry = home / "registry" / _pair(plan)
+        registry.mkdir(parents=True,exist_ok=True)
+        with (registry/(exp+".json")).open("x",encoding="utf8") as f:
+            f.write(science.encode(binding))
+        token = _active.set((root, science.digest(plan), path, science.digest(doc),
+                             auth_file, snapshot["selection_sha256"]))
+        try:
+            report, folder = science.run(path,True,False)
+        finally:
+            _active.reset(token)
+        (row,) = local.run(root/doc["plan"],status=True)
+        submitted = int(bool(row.get("first_submit_ns")))
+        return dict(result,state=row["state"],native_state=row["state"],verdict=report["verdict"],
+                    report=str(folder/"report.md"),new_submissions=submitted,
+                    execution_performed=bool(submitted),first_submit_ns=row.get("first_submit_ns"),
+                    deadline_ns=row.get("deadline_ns"),events=report["native_events"])

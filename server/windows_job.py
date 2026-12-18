@@ -114,6 +114,16 @@ class OwnedJob:
     def active(self):
         return win32job.QueryInformationJobObject(self.job, win32job.JobObjectBasicAccountingInformation)['ActiveProcesses']
 
+    def member_pids(self):
+        """Best effort sampling of this job only. Active count remains authoritative."""
+        buf = ct.create_string_buffer(8+ct.sizeof(ct.c_size_t)*1024)
+        ok=ct.windll.kernel32.QueryInformationJobObject(
+            wt.HANDLE(int(self.job)),3,ct.byref(buf),len(buf),None)
+        if not ok:
+            return ()
+        count=wt.DWORD.from_buffer(buf,4).value
+        return tuple((ct.c_size_t*count).from_buffer(buf,8))
+
     def terminate(self):
         win32job.TerminateJobObject(self.job, 124)
 

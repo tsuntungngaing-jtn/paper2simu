@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from .a04_resource_gate import FIELDS, PEER, require_write
 from .execution_continuity import BASELINE, plan_continuity
-from .native_first import digest
+from .native_first import digest, matching_fluent_stop
 from .review_authority import ReviewAuthority, require_verified, content_digest
 from . import shared_guard
 from .native_solve_accounting import NS
@@ -77,7 +77,7 @@ class NativeExecutionBridge:
             raise PermissionError("baseline grant expired during verification")
         return {"binding_sha256": content_digest(binding), "binding": binding}
 
-    def reserve(self,scope,*,native_run_id,capability_receipt):
+    def reserve(self,scope,*,native_run_id,capability_receipt,round_launch=False,stage_inputs=None):
         if self._row is not None: raise ValueError("bridge already bound to original operation")
         gate=self._write_gate(scope)
         if scope["operation"] not in {"solve","replay"} or not isinstance(native_run_id,str) or not native_run_id.strip():
@@ -91,6 +91,10 @@ class NativeExecutionBridge:
                 or capability_receipt.get("budget_mode")!="NATIVE_SOLVE_TIME"
                 or not digest(capability_receipt.get("evidence_sha256"))):
             raise PermissionError("deployment-specific phase/owned-stop capability required")
+        if scope["solver"]=="fluent" and not matching_fluent_stop(
+                scope["route"], capability_receipt, scope["model_sha256"],
+                round_launch=round_launch and scope["operation"] == "solve"):
+            raise PermissionError("Fluent active-solve stop evidence must match the launch path")
         require_verified(self.authority,"native_solve_route_enrollment",{"scope":scope,"capability":capability_receipt})
         c=shared_guard.coordinator(self.runtime,required=True,enroll=True)
         if any(self.clock.path.is_relative_to(root) for root in c.roots()):
@@ -105,6 +109,9 @@ class NativeExecutionBridge:
             raise ValueError("clock belongs to another ledger or legacy wall-clock case")
         request={"scope":scope,"output_root":scope["output_root"],"case_id":scope["case_id"],
                  "native_run_id":native_run_id,"clock_path":str(self.clock.path),"grant_sha256":gate["binding_sha256"]}
+        if scope["solver"]=="fluent":
+            request.update(launch_sha256=capability_receipt["launch_sha256"],
+                           stop_evidence_sha256=capability_receipt["stop_receipt"]["evidence_sha256"])
         def admit(roots,jobs):
             receipts, legacy = shared_guard.admit_history(
                 self.runtime, c, roots, jobs, scope["operation_id"])
@@ -117,6 +124,9 @@ class NativeExecutionBridge:
                     raise ValueError("original case has incompatible clock/operation history")
             budget=self.runtime.submission_budget(0,coordinated_jobs=jobs,receipts=receipts,legacy_receipts=legacy)
             if not budget["can_submit"]: raise ValueError("operational submission budget blocked")
+        # Stage only private input bytes after scope checks, before consuming a claim.
+        if stage_inputs is not None:
+            stage_inputs()
         row=c.reserve(scope["operation_id"],request,scope["actor_id"],"native_solve",check_history=admit)
         if row["existing"]:
             raise ValueError("original operation already reserved; reconcile, never re-launch")

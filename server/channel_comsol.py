@@ -9,7 +9,11 @@ def build(p,cfg,update):
     try:
         client=mph.Client(port=server.port,version=cfg["version"])
         try:
-            assemble(client,p,cfg,update,JInt)
+            update("CONNECTED",version=str(client.version),build=str(client.java.getComsolVersion()))
+            if "compare" in cfg:
+                extract(client.load(str(Path("result.mph").resolve())),p,update)
+            else:
+                assemble(client,p,cfg,update,JInt)
         finally:
             client.disconnect()
     finally:
@@ -106,7 +110,10 @@ def assemble(client,p,cfg,update,JInt):
            coupling=[str(nitf.getString(k)) for k in ("Fluid_physics","Heat_physics")])
     if not cfg["solve"]:
         return
+    client.java.showProgress(str(Path("progress.log").resolve()))
+    update("STUDY_CALL_STARTED")
     m.study("std1").run()
+    update("STUDY_RETURNED")
     model.save(str(Path("result.mph").resolve()))
     update("SAVED")
     client.remove(model)
@@ -116,11 +123,12 @@ def assemble(client,p,cfg,update,JInt):
 
 def extract(loaded,p,update):
     w,h=p["width_m"],p["height_m"]
-    if loaded.java.sol("sol1").isEmpty():
+    sequences=list(loaded.java.study("std1").getSolverSequences("SolverSequence"))
+    if len(sequences)!=1 or loaded.java.sol(str(sequences[0])).isEmpty():
         raise RuntimeError("empty solution")
     import numpy as np
     t=np.asarray(loaded.evaluate("T",unit="K"))
-    update("REOPENED",temperature_k=[float(t.min()),float(t.max())])
+    update("REOPENED",study="std1",sequence=str(sequences[0]),temperature_k=[float(t.min()),float(t.max())])
     physics=loaded.java.component("comp1").physics("ht")
     inlet=physics.feature("tin")
     upstream=float(str(inlet.getString("Tustr")))

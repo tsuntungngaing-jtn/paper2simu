@@ -3,13 +3,49 @@ from collections import defaultdict
 
 
 def write_mesh(p,path):
+    if "cad" in p:
+        from .cad_route import generate
+        return generate(p,path)
     nx,ny,nf,ns=p["cells"]
     nz=nf+ns
     b=p["base_m"]
     def node(i,j,k):
         return 1+i+(nx+1)*(j+(ny+1)*k)
+    solid_end=nx*ny*ns
+    ids=None
+    if "program" in p:
+        from .geometry_program import volume
+        grid,layout,_=volume(**p["program"])
+        if layout!=p["layout"]:
+            raise ValueError("changed material layout")
+        solid_end=layout["solid_cells"]
+        ids=[]
+        low,high=0,solid_end
+        for water in grid.ravel(order="F"):
+            if water:
+                high+=1
+                ids.append(high)
+            else:
+                low+=1
+                ids.append(low)
+    elif "geometry" in p:
+        from .array_geometry import layout
+        xy,mask=layout(p)
+        solid_end+=nf*len(mask)
+        ids=[]
+        low,high=0,solid_end
+        for k in range(nz):
+            for j in range(ny):
+                for i in range(nx):
+                    if k<ns or (i,j) in mask:
+                        low+=1
+                        ids.append(low)
+                    else:
+                        high+=1
+                        ids.append(high)
     def cell(i,j,k):
-        return 1+i+nx*(j+ny*k)
+        index=i+nx*(j+ny*k)
+        return ids[index] if ids else index+1
     faces=defaultdict(list)
     for k in range(nz):
         for j in range(ny):
@@ -28,16 +64,21 @@ def write_mesh(p,path):
                             pts.reverse()
                         if end or pos==0:
                             other=0
-                            name="outer" if k>=ns else "baseouter"
-                            if axis==0 and k>=ns:
+                            name="outer" if c>solid_end else "baseouter"
+                            if "program" in p and c>solid_end:
+                                name=layout["faces"]["xyz"[axis]+"-+"[end]]
+                            elif axis==0 and c>solid_end:
                                 name="outlet" if end else "inlet"
                             if axis==2 and not end:
                                 name="heater"
                         else:
-                            other=c-stride
-                            name="baseint" if k<ns else "liquidint"
-                            if axis==2 and k==ns:
+                            other=ids[i+nx*(j+ny*k)-stride] if ids else c-stride
+                            name="baseint" if c<=solid_end else "liquidint"
+                            if (c<=solid_end)!=(other<=solid_end):
                                 name="contact"
+                                if c<=solid_end:
+                                    faces[name].append((*reversed(pts),other,c))
+                                    continue
                         faces[name].append((*pts,c,other))
     kinds={"inlet":(10,"velocity-inlet"),"outlet":(5,"pressure-outlet"),
            "baseint":(2,"interior"),"liquidint":(2,"interior"),"contact":(3,"wall")}
@@ -56,10 +97,14 @@ def write_mesh(p,path):
             z=b*k/ns if k<=ns else b+p["height_m"]*(k-ns)/nf
             for j in range(ny+1):
                 for i in range(nx+1):
-                    line(f'{p["length_m"]*i/nx} {p["width_m"]*j/ny} {z}')
+                    if "geometry" in p:
+                        px,py=xy(i,j)
+                        line(f'{px} {py} {z}')
+                    else:
+                        line(f'{p["length_m"]*i/nx} {p["width_m"]*j/ny} {z}')
         line('))')
-        line(f'(12 (2 1 {nx*ny*ns:x} 1 4))')
-        line(f'(12 (3 {nx*ny*ns+1:x} {nx*ny*nz:x} 1 4))')
+        line(f'(12 (2 1 {solid_end:x} 1 4))')
+        line(f'(12 (3 {solid_end+1:x} {nx*ny*nz:x} 1 4))')
         names=[(2,"solid","base"),(3,"fluid","liquid")]
         first=1
         for zone,(key,rows) in enumerate(faces.items(),4):
@@ -72,4 +117,5 @@ def write_mesh(p,path):
             first+=len(rows)
         for index,label,name in names:
             line(f'(45 ({index} {label} {name})())')
-    return dict(cells=nx*ny*nz,faces=count,nodes=n)
+    return dict(cells=nx*ny*nz,faces=count,nodes=n,**(
+        dict(layout=p["layout"],contact_faces=len(faces["contact"])) if ids else {}))

@@ -1,6 +1,6 @@
 [project]
 name = "paper2simu"
-version = "0.7.0"
+version = "0.7.1"
 description = "Research paper-to-simulation workflow for COMSOL and Ansys Fluent, with isolated MCP routing, evidence review, and native scientific validation; derivative of COMSOL Automatic by Mengzhu Guohe (Douyin)."
 authors = [{name = "Mengzhu Guohe (Douyin)"}]
 maintainers = [{name = "tsuntungngaing-jtn"}]
@@ -37,7 +37,8 @@ build-backend = "setuptools.build_meta"
 packages = ["server", "uncertainty", "rsi", "research_design", "scripts"]
 
 [tool.setuptools.package-data]
-scripts = ["EditableMph.java", "NativeComsol.java", "NativeRecipe.java"]
+scripts = ["EditableMph.java", "NativeComsol.java", "NativeRecipe.java", "StandaloneComsol.java"]
+server = ["water21.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

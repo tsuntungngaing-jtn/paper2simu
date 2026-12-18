@@ -65,7 +65,9 @@ class NativeBridgeTests(unittest.TestCase):
                     route=route,operation="solve",model_sha256=H,output_root=str(self.out),
                     actor_id="executor",session_id="session",plan_sha256=H,expires_ns=1000*NS,endpoint_id="endpoint")
     def capability(self,scope):
-        return dict(route=scope["route"],phase_barrier="VERIFIED",owned_stop="VERIFIED",
+        return dict(route=scope["route"],launch_sha256=H,
+                    stop_receipt=dict(route=scope["route"],model_sha256=scope["model_sha256"],launch_sha256=H,workload="ACTIVE_SOLVE",evidence_sha256=H),
+                    phase_barrier="VERIFIED",owned_stop="VERIFIED",
                     independent_watchdog="VERIFIED",budget_mode="NATIVE_SOLVE_TIME",evidence_sha256=H)
     def event(self,phase,scope,run):
         return dict(operation_id=scope["operation_id"],native_run_id=run,at_ns=self.now,evidence_sha256=H)
@@ -394,11 +396,29 @@ class NativeBridgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.c.bind_case("physical-case",self.root/"legacy",dict(started_at_unix=0,deadline_at_unix=100,
                 new_work_cutoff_unix=90,solve_limit_seconds=20,stall_seconds=30))
+    def test_reject_cross_route_before_reserving(self):
+        scope = dict(self.scope(),route="fluent_pyfluent")
+        cap = self.capability(scope)
+        cap["stop_receipt"]["route"]="fluent_journal_batch"
+        with self.assertRaisesRegex(PermissionError,"launch path"):
+            self.bridge.reserve(scope,native_run_id="run",capability_receipt=cap)
+        self.assertEqual(self.c.inspect(),[])
+        self.assertTrue(self.clock.status()["can_reserve"])
+
+    def test_fixture_model_cannot_release_paper_job(self):
+        scope = dict(self.scope(),route="fluent_pyfluent")
+        cap = self.capability(scope)
+        cap["stop_receipt"]["model_sha256"]="b"*64
+        with self.assertRaisesRegex(PermissionError,"launch path"):
+            self.bridge.reserve(scope,native_run_id="run",capability_receipt=cap)
+        self.assertEqual(self.c.inspect(),[])
+        self.assertTrue(self.clock.status()["can_reserve"])
+
     def test_native_clock_route_is_separate(self):
         scope=self.scope()
         request=dict(solver="fluent",operation="solve",original_job_state="VERIFIED_IDLE",
               independent_veto=False,writer="A04",clock_phase="OPEN",remaining_seconds=10,
-              require_hard_deadline=True,budget_mode="NATIVE_SOLVE_TIME",routes={scope["route"]:dict(
+              require_hard_deadline=True,budget_mode="NATIVE_SOLVE_TIME",routes={scope["route"]:dict(self.capability(scope),
               state="VERIFIED",operations=["solve"],evidence_sha256=H,hard_deadline="VERIFIED_ISOLATED")})
         self.assertEqual(plan_route(request)["status"],"BLOCKED")
         request["routes"][scope["route"]]["native_solve_clock"]="VERIFIED_PERSISTENT_PHASE_STOP"

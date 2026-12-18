@@ -1,0 +1,184 @@
+"""Ordinary R7 CLI with an expired historical point and synthetic Windows Jobs."""
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import test_case_revision as fx
+from server import case_flow, local_cases as local, science_workflow as wf
+from server import version_comparison as vc
+
+
+@unittest.skipUnless(os.name == "nt", "Windows synthetic Job")
+class Compare(unittest.TestCase):
+    def setUp(self):
+        r = self.r = fx.Revisions()
+        r.setUp()
+        self.addCleanup(r.doCleanups)
+        r.baseline(True)
+        r.adjust(-5)
+        self.root = r.f.root
+        self.home = self.root / vc.HOME
+        (self.home/"authorizations").mkdir(parents=True)
+        self.original = dict(r.base)
+        self.archive = self.root/"selected.zip"
+        source = Path(__file__).resolve().parents[1]
+        with zipfile.ZipFile(self.archive,"w") as z:
+            for d in ("server","scripts"):
+                for p in (source/d).rglob("*.py"):
+                    z.write(p,"paper2simu/"+p.relative_to(source).as_posix())
+            for name in ("paper2simu/SKILL.md","RELEASE_MANIFEST.json"):
+                z.write(source/name,"paper2simu/"+name)
+        if os.environ.get("P2S_TEST_ZIP"):
+            self.archive.write_bytes(Path(os.environ["P2S_TEST_ZIP"]).read_bytes())
+        self.prepare("r7-p008")
+
+    def prepare(self,exp):
+        d = self.folder = self.home/exp
+        d.mkdir()
+        self.task = d/"science.json"
+        self.plan = d/"plan.json"
+        self.auth = self.home/"authorizations"/(exp+".json")
+        (d/"paper.txt").write_text("Synthetic P008 drawing and table")
+        asset = self.asset = d/"recipe.java"
+        asset.write_bytes(b"fresh paper build "+exp.encode())
+        key = dict(paper="paper",case_id="P008",operation_id="p008")
+        plan = dict(key,experiment_id=exp,recipe=asset.name,origin="NEW_FROM_PAPER",
+                    case_sha256=local.fr._hash(asset),root="fixture-root")
+        self.plan.write_text(json.dumps(plan))
+        metric = dict(mean_temperature_K=dict(reference=300,definition="mean",unit="K",source="T1"))
+        ref = dict(round_id="R7",authorization_ref="explicit synthetic comparison only",
+                   built_sha256=local.fr._hash(asset),paper_sha256=local.fr._hash(d/"paper.txt"),
+                   version_sha256=local.fr._hash(self.archive))
+        grant = dict(ref,authorized=True,independent_version_experiment=True,experiment_id=exp,
+                     cases=[key],pair_key=["paper","p008"],metrics_sha256=wf.digest(metric),
+                     parent=vc._parent_key(self.original))
+        self.auth.write_text(json.dumps(grant))
+        doc = dict(key,plan="plan.json",paper_file="paper.txt",metrics=metric,
+                   round_evidence=dict(ref,case_source="p1",metrics_source="T1",
+                                       package=str(self.archive),selection="../authorizations/"+self.auth.name),
+                   inputs=dict(x=dict(options=[dict(kind="reported",value=1,source="p1")])),
+                   model=dict(required=["wall"],built=dict(wall="new")),physics=dict(wall="flux"))
+        self.task.write_text(json.dumps(doc))
+
+    def cli(self):
+        output=subprocess.run([sys.executable,"-I","-B","-X","utf8",
+            str(fx.fixtures.ROOT/"scripts/case_flow.py"),"compare",str(self.task)],
+            capture_output=True,text=True,encoding="utf8",timeout=15)
+        return output.returncode,json.loads(output.stdout)
+
+    def start(self):
+        with patch.object(local,"command",return_value=self.r.cmd) as launch:
+            result=case_flow.run("compare",self.task,True)
+            self.assertEqual(result["state"],"CLOSED",result)
+            self.assertEqual(result["new_submissions"],1)
+            self.assertEqual(result["deadline_ns"]-result["first_submit_ns"],local.FOUR_HOURS_NS)
+            self.assertGreater(result["first_submit_ns"],self.original["deadline_ns"])
+            launch.assert_called_once()
+        return result
+
+    def test_cli(self):
+        code,receipt=self.cli()
+        self.assertEqual(code,0,receipt)
+        self.assertIsNone(receipt["first_submit_ns"])
+        self.assertFalse(vc._ledger(self.folder).exists())
+        self.assertEqual(case_flow.run("revise",self.r.task,True)["state"],"EXPIRED")
+        with self.assertRaises(ValueError):
+            case_flow.run("new",self.r.task)
+        with self.assertRaises(ValueError):
+            local.run(self.plan)
+        first=self.start()
+        self.assertEqual(case_flow.run("resume",self.task)["deadline_ns"],first["deadline_ns"])
+        code,receipt=self.cli()
+        self.assertEqual(receipt["state"],"REPLAY")
+        self.assertEqual(receipt["new_submissions"],0)
+        self.assertEqual(receipt["deadline_ns"],first["deadline_ns"])
+        with sqlite3.connect(self.r.db) as db:
+            self.assertEqual(json.loads(db.execute("select data from cases").fetchone()[0]),self.original)
+        self.prepare("new-label")
+        with self.assertRaisesRegex(ValueError,"duplicate"):
+            case_flow.run("compare",self.task,True)
+
+    def test_bound(self):
+        original=wf.read(self.auth)
+        for k,v in dict(independent_version_experiment=False,authorized=False,
+                        parent={},pair_key=["paper","wrong"],metrics_sha256="bad",
+                        authorization_ref="different",built_sha256="bad",experiment_id="other").items():
+            with self.subTest(k=k),self.assertRaises(ValueError):
+                self.auth.write_text(json.dumps(dict(original,**{k:v})))
+                case_flow.run("compare",self.task)
+        self.auth.write_text(json.dumps(original))
+        self.archive.write_bytes(b"different")
+        self.assertEqual(self.cli()[0],2)
+
+    def test_old_input(self):
+        self.asset.write_bytes(b"test double only")
+        h=local.fr._hash(self.asset)
+        self.assertEqual(h,self.original["input_sha256"])
+        for path,k in [(self.task,"round_evidence"),(self.auth,None),(self.plan,None)]:
+            row=wf.read(path)
+            (row[k] if k else row)["case_sha256" if path==self.plan else "built_sha256"]=h
+            path.write_text(json.dumps(row))
+        with self.assertRaisesRegex(ValueError,"reused"):
+            case_flow.run("compare",self.task)
+
+    def test_owner(self):
+        with vc._mutex(self.home, local.selected(self.plan)[0]):
+            self.assertEqual(self.cli()[0],2)
+            with self.assertRaises(sqlite3.OperationalError):
+                case_flow.run("revise",self.r.task,True)
+        with sqlite3.connect(self.r.db) as db:
+            db.execute("update cases set data=?",(json.dumps(dict(self.original,state="SUBMITTED")),))
+        self.assertEqual(self.cli()[0],2)
+
+    def test_simultaneous(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        entered, done = threading.Event(), threading.Event()
+        def hold(*args):
+            entered.set()
+            if not done.wait(10):
+                raise RuntimeError("fixture timeout")
+            return self.r.cmd
+        with patch.object(local,"command",side_effect=hold) as launch, ThreadPoolExecutor(1) as pool:
+            first=pool.submit(case_flow.run,"compare",self.task,True)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.cli()[0],2)
+                with self.assertRaises(sqlite3.OperationalError):
+                    case_flow.run("compare",self.task,True)
+            finally:
+                done.set()
+            self.assertEqual(first.result()["new_submissions"],1)
+            launch.assert_called_once()
+
+    def test_revision(self):
+        first=self.start()
+        base=local.run(self.plan,True)[0]
+        proof=wf.read(self.r.proof)
+        fx.synthetic_stop(self.folder,base,proof)
+        new=self.folder/"child.java"
+        new.write_bytes(b"correction from paper")
+        task=self.folder/"child.json"
+        stamp=local.fr._hash(new)
+        (self.folder/"child-plan.json").write_text(json.dumps(
+            dict(wf.read(self.plan),recipe=new.name,case_sha256=stamp)))
+        task.write_text(json.dumps(dict(wf.read(self.task),plan="child-plan.json",
+            revision=dict(authorized=True,reason="synthetic correction",parent_sha256=base["input_sha256"],
+                          input_sha256=stamp,stop_receipt="proof.json"))))
+        with patch.object(local,"command",return_value=self.r.cmd) as launch:
+            r=case_flow.run("revise",task,True)
+            self.assertEqual(r["state"],"CLOSED",r)
+            self.assertEqual(r["deadline_ns"],first["deadline_ns"])
+            self.assertEqual(case_flow.run("revise",task,True)["new_submissions"],0)
+            launch.assert_called_once()
+        with patch("server.case_revision.time.time_ns",return_value=first["deadline_ns"]):
+            new.write_bytes(b"new point after deadline")
+            pl=self.folder/"child-plan.json"
+            pl.write_text(json.dumps(dict(wf.read(pl),case_sha256=local.fr._hash(new))))
+            self.assertEqual(case_flow.run("revise",task,True)["state"],"EXPIRED")

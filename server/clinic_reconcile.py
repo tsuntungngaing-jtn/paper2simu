@@ -1,0 +1,126 @@
+"""Read copied receipts only. Never follow persisted absolute paths, launch or change a ledger."""
+from pathlib import Path
+import json,time,sys,re
+from .clinic_approval import sha
+from . import fluent_round as fr
+
+def seal(row):
+    if not row.get("folder") or not row.get("submissions"):return
+    dest=Path(row["folder"])/"terminal-c2.json"
+    try:
+        if dest.exists():raise FileExistsError(str(dest))
+        fr.publish(dest,row)
+        row["terminal_sha256"]=sha(dest)
+    except OSError as e:
+        row.update(reconciliation="HOLD_WRITE",terminal_error=str(e),retry_authorized=False)
+        if row["state"]=="CLOSED":row["state"]="HOLD_WRITE"
+
+def inspect(row,folder):
+    folder=folder.resolve(strict=True)
+    out=dict(ledger_state=row.get("state"),execution_performed=False,retry_authorized=False,
+        deadline_elapsed=None,classification="HOLD_RECONCILE")
+    def need(v,why):
+        if not v:raise ValueError(why)
+    def file(name):
+        p=folder/name
+        need(p.resolve().parent==folder and not p.is_symlink(),"external asset")
+        return p
+    def read(name):return json.loads(file(name).read_bytes())
+    try:
+        end=row.get("deadline_ns")
+        if type(end) is int:out["deadline_elapsed"]=time.time_ns()>=end
+        if row.get("submissions")==0 and not row.get("first_submit_ns") and not row.get("job_root_pid") and row.get("state")=="FAILED":
+            out.update(classification="PRE_RELEASE_REVIEW",reason="no release recorded, verify preparation separately")
+            return out
+        need(row["submissions"]==1 and end-row["first_submit_ns"]==14400*10**9,"clock or release count")
+        guard=row["guard"]
+        need(re.fullmatch("[a-f0-9]{32}",guard["token"]),"guard identity")
+        gr=read("guard-"+guard["token"]+".json")
+        need(gr["deadline_ns"]==end and all(gr[k]==guard[k] for k in ("pid","token","end_tick")),"guard mismatch")
+        out["guard_reason"]=gr["reason"]
+        if gr["reason"] in ("OWNER_LOST","DEADLINE"):
+            out.update(classification="STOP_REQUEST_ONLY",termination_return=gr["terminated"])
+            return out
+        need(gr["reason"]=="DISARMED","guard error")
+        r=read("terminal-c2.json")
+        for k in ("paper","case_id","operation_id","solver","input_sha256","plan_sha256","job_root_pid",
+                  "job_created","first_submit_ns","deadline_ns","submissions","authorization_sha256","revision_of"):
+            need(r.get(k)==row.get(k),"changed "+k)
+        need(r["guard"]["receipt"]==gr and r["guard"]["job_root_pid"]==r["job_root_pid"] and
+             r["guard"]["deadline_ns"]==end and r["guard"]["state"]=="DISARMED","unbound guard")
+        need(r["state"]=="CLOSED" and r["exit_code"]==r["active_at_close"]==0 and
+             r["first_submit_ns"]<=r["finished_ns"]<=end,"terminal status")
+        if row.get("terminal_sha256"):
+            need(sha(file("terminal-c2.json"))==row["terminal_sha256"],"terminal digest")
+        need(read("release.json")==dict(operation_id=r["operation_id"],deadline_ns=end),"release")
+        need(read("ready.json")==r["ready"] and read("returned.json")==r["returned"],"worker receipts")
+        if r["solver"]=="comsol":
+            from .comsol_java import read_results
+            relative=Path(r["ready"]["folder"]).relative_to(Path(r["folder"]))
+            java=(folder/relative).resolve(strict=True)
+            need(java.is_relative_to(folder) and sha(file("NativeRecipe.java"))==r["input_sha256"],"Java input")
+            verified=read_results(java)
+            need(dict(verified,folder=r["ready"]["folder"])==r["readback"],"Java readback")
+            out.update(classification="JAVA_PAIR_REVIEW",independent_process="NOT_VERIFIED")
+            return out
+        need(r["solver"]=="fluent","unsupported solver")
+        need(sha(file("current.cas.h5"))==r["input_sha256"],"changed input")
+        need(r["saved"]==read("saved.json")=={n:sha(file(n)) for n in ("result.cas.h5","result.dat.h5")},"changed pair")
+        rb=r["readback"]
+        raw=read("readback.json")
+        need(raw and all(rb[k]==v for k,v in raw.items()) and raw["raw"] and
+             raw["pid"]==read("observed.json")["pid"] and raw["pid"] not in (r["ready"]["pid"],r["job_root_pid"]) and
+             rb["created_at"]>=r["job_created"],"independent reopen")
+        need(raw["iterations_before"]==raw["iterations_after"] and type(raw["iterations_before"]) is int
+             and raw["additional_iterations"]==0 and rb["iteration_evidence"]=="MEASURED_ZERO","unknown reopen count")
+        need(read("returned.json")==r["returned"] and read("ready.json")==r["ready"],"changed telemetry")
+        from .round_events import converged
+        need(r["returned"].get("iteration_source")!="session-v1","requires stream-specific audit")
+        need(converged(dict(r,folder=str(folder))),"no converged native evidence")
+        count=r["returned"]["iteration_delta"]
+        need(type(count) is int and count>0 and raw["iterations_before"]==read("iteration-output.json")["after"],"native count")
+        out.update(classification="MATCHED_RECEIPTS" if row.get("terminal_sha256") and row["state"]=="CLOSED"
+                   else "RECOVERABLE_EVIDENCE_REVIEW",actual_iterations=count)
+    except (ValueError,KeyError,OSError,TypeError,AttributeError) as exc:
+        out.update(reason=str(exc))
+    return out
+
+
+def snapshot(dbfile,paper,case,revision=None):
+    """Read exactly one selected record from a self-contained copied database."""
+    from contextlib import closing
+    import sqlite3
+    p=dbfile.resolve(strict=True)
+    if any(Path(str(p)+suffix).exists() for suffix in ("-wal","-journal","-shm")):
+        raise ValueError("need consistent standalone ledger export")
+    key=(paper.strip().casefold(),case.strip().casefold())
+    before=sha(p)
+    with closing(sqlite3.connect(p.as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        if revision:
+            rows=db.execute("SELECT data FROM case_revisions WHERE paper=? AND case_id=? AND input_sha256=?",(*key,revision)).fetchall()
+        else:
+            rows=db.execute("SELECT data FROM cases WHERE paper=? AND id=?",key).fetchall()
+    if len(rows)!=1 or sha(p)!=before:raise ValueError("ambiguous or changed snapshot")
+    r=json.loads(rows[0][0])
+    if (r["paper"].strip().casefold(),r["case_id"].strip().casefold())!=key or (revision and revision!=r["input_sha256"]):
+        raise ValueError("ledger identity mismatch")
+    return r
+
+if __name__=="__main__":
+    import argparse,sqlite3
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source",type=Path)
+    parser.add_argument("folder",type=Path)
+    parser.add_argument("--identity",nargs=2,metavar=("PAPER","CASE"))
+    parser.add_argument("--revision")
+    args=parser.parse_args()
+    try:
+        if args.revision and not args.identity:raise ValueError("revision requires ledger identity")
+        row=snapshot(args.source,*args.identity,args.revision) if args.identity else json.loads(args.source.read_bytes())
+        result=inspect(row,args.folder)
+    except (ValueError,KeyError,OSError,TypeError,AttributeError,sqlite3.Error) as exc:
+        result=dict(classification="HOLD_RECONCILE",reason=str(exc),execution_performed=False,retry_authorized=False)
+    print(json.dumps(result,indent=2))
+    sys.exit(0 if result["classification"]=="MATCHED_RECEIPTS" else 2)

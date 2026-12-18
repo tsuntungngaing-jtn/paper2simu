@@ -57,6 +57,8 @@ class HeldFluentCHT:
         self.observe_mesh = observe_mesh
         self.state = "new"
         self.receipt = {"route":self.route,"extraction":"NOT_RUN","acceptance":"NOT_EVALUATED"}
+        self.receipt["stages"] = dict(connection="NOT_RUN",build="NOT_RUN",submission="NOT_RUN",
+                                      stop="NOT_RUN",save="NOT_RUN",reopen="NOT_RUN")
         if scope["solver"]!="fluent" or scope["route"]!=self.route or scope["operation"]!="solve":
             raise ValueError("wrong Fluent scope")
         if not self.root.is_absolute() or self.root.resolve(strict=True)!=self.root:
@@ -125,6 +127,7 @@ class HeldFluentCHT:
         with mesh.open("rb") as source:
             verify_stream(source,self.mesh_hash)
             self.session = self.open_owned()
+            self.receipt["stages"]["connection"] = "SESSION_RETURNED"
             s = self.session.settings
             s.file.read_mesh(file_name=str(mesh))
             verify_stream(source,self.mesh_hash)
@@ -142,6 +145,7 @@ class HeldFluentCHT:
         path = self.root/"prepared.cas.h5"
         s.file.write_case(file_name=str(path))
         self.receipt["prepared_sha256"] = _hash(path)
+        self.receipt["stages"]["build"] = "PREPARED"
         self.state = "held"
 
     def solve_once(self):
@@ -152,7 +156,9 @@ class HeldFluentCHT:
         self.state = "running"
         solution = self.session.settings.solution
         solution.initialization.hybrid_initialize()
+        self.receipt["stages"]["submission"] = "CALL_STARTED"
         solution.run_calculation.iterate(iter_count=self.recipe["iterations"])
+        self.receipt["stages"]["submission"] = "ITERATE_RETURNED"
         self.state = "returned"
 
     def save_and_close(self):
@@ -163,8 +169,10 @@ class HeldFluentCHT:
         data = self.root/"result.dat.h5"
         if any(os.path.lexists(p) for p in (case,data)):
             raise FileExistsError("unexpected output")
+        self.receipt["stages"]["save"] = "CALL_STARTED"
         self.session.settings.file.write_case_data(file_name=str(case))
         self.receipt["pair"] = {p.name:_hash(p) for p in (case,data)}
+        self.receipt["stages"]["save"] = "PAIR_HASHED"
         self.session.exit()
         self.state = "closed"
 
@@ -173,7 +181,8 @@ class HeldFluentCHT:
         if self.state!="closed":
             raise RuntimeError("checkpoint required")
         self.receipt = {k: self.receipt[k] for k in
-                        ("route","prepared_sha256","pair","acceptance")}
+                        ("route","prepared_sha256","pair","acceptance","stages","launch_sha256") if k in self.receipt}
+        self.receipt["stages"]["reopen"] = "NOT_CONFIRMED"
         self.receipt.update(attempt_id=uuid4().hex, extraction="NOT_RUN", reopened=False)
         self.state = "reading"
         try:
@@ -188,6 +197,7 @@ class HeldFluentCHT:
                 fresh.settings.file.read_case_data(file_name=str(self.root/"result.cas.h5"))
                 self._settings(False)
                 self.receipt["reopened"] = True
+                self.receipt["stages"]["reopen"] = "FRESH_READ_RETURNED"
                 reports = fresh.settings.solution.report_definitions
                 names = [name for group in self.recipe["reports"].values() for name in group]
                 raw = deepcopy(reports.compute(report_defs=names))
@@ -210,6 +220,7 @@ def execute_host_cht(*, bridge, scope, native_run_id, capability_receipt,
     """Resolve only host-owned callbacks. Launch occurs inside the bridge."""
     adapter = HeldFluentCHT(scope=scope,recipe=recipe,open_owned=open_owned,
                             observe_mesh=observe_mesh)
+    adapter.receipt["launch_sha256"] = capability_receipt.get("launch_sha256")
     terminal = execute_cht(bridge,scope,native_run_id=native_run_id,
                            capability_receipt=capability_receipt,adapter=adapter)
     return {"terminal":terminal,"checkpoint":adapter.receipt}

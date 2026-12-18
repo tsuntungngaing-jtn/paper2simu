@@ -66,6 +66,8 @@ class Held(unittest.TestCase):
         a.prepare_held()
         iterate = self.s.solution.run_calculation.iterate
         iterate.assert_not_called()
+        self.assertEqual(a.receipt["stages"]["build"],"PREPARED")
+        self.assertEqual(a.receipt["stages"]["submission"],"NOT_RUN")
         a.solve_once()
         a.save_and_close()
         with self.assertRaises(RuntimeError):
@@ -79,7 +81,22 @@ class Held(unittest.TestCase):
         iterate.assert_called_once_with(iter_count=2)
         fresh.settings.solution.run_calculation.iterate.assert_not_called()
         fresh.exit.assert_called_once()
+        self.assertEqual(a.receipt["stages"], dict(connection="SESSION_RETURNED",
+            build="PREPARED",submission="ITERATE_RETURNED",stop="NOT_RUN",
+            save="PAIR_HASHED",reopen="FRESH_READ_RETURNED"))
         self.assertEqual((a.root/"result.dat.h5").read_bytes(),b"data")
+
+    def test_iteration_return_does_not_prove_save(self):
+        a=self.adapter
+        a.prepare_held()
+        a.solve_once()
+        self.s.file.write_case_data.side_effect=OSError("no storage")
+        with self.assertRaises(OSError):
+            a.save_and_close()
+        self.assertEqual(a.receipt["stages"]["submission"],"ITERATE_RETURNED")
+        self.assertNotIn("pair",a.receipt)
+        self.assertNotEqual(a.receipt["stages"]["save"],"PAIR_HASHED")
+        self.assertEqual(a.receipt["stages"]["reopen"],"NOT_RUN")
 
     def test_mismatched_coupling(self):
         self.observe.return_value["coupled_pairs"] = []

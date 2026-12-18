@@ -1,0 +1,345 @@
+{
+  "sources": [
+    {
+      "id": "S1",
+      "title": "Saltelli et al. Global Sensitivity Analysis: The Primer",
+      "edition": "supplied file, identified by SHA-256",
+      "locator": "PDF 123 / screen",
+      "sha256": "951503a977028bba63c8403c48560d3ea2f5de2c7cba3dbaf6297a70e76dc9c2",
+      "access": "local",
+      "rights": "private use, no redistribution of source"
+    },
+    {
+      "id": "S2",
+      "title": "Montgomery Design and Analysis of Experiments 8e",
+      "edition": "supplied file, identified by SHA-256",
+      "locator": "PDF 410 / factorial",
+      "sha256": "0e74fc909b5562d5355c71157c7e320c6cd1bdadd52ac96f2f44231977ffd5ed",
+      "access": "local",
+      "rights": "private use, no redistribution of source"
+    },
+    {
+      "id": "S3",
+      "title": "Deb Multi-Objective Optimization Using Evolutionary Algorithms: An Introduction",
+      "edition": "supplied file, identified by SHA-256",
+      "locator": "PDF 18 / pareto",
+      "sha256": "338f885154c3b10584b5fc99eb26facf9024afc29bee8c79f5335b6595abbb7e",
+      "access": "local",
+      "rights": "private use, no redistribution of source"
+    },
+    {
+      "id": "S4",
+      "title": "Response Surface Methodology",
+      "edition": "supplied file, identified by SHA-256",
+      "locator": "PDF 317 / peak",
+      "sha256": "d1a4ea0659f9679ce2efe779643ac67cfc68b53f81a30329da2076eb8ce70644",
+      "access": "local",
+      "rights": "private use, no redistribution of source"
+    },
+    {
+      "id": "S5",
+      "title": "Nocedal & Wright Numerical Optimization",
+      "edition": "supplied file, identified by SHA-256",
+      "locator": "PDF 565 / plateau",
+      "sha256": "6ee55b7f3fb579af7004a0f957a0a0c44013ad55411af4923db680d24c4d1c75",
+      "access": "local",
+      "rights": "private use, no redistribution of source"
+    },
+    {
+      "id": "S6",
+      "title": "Beck & Arnold Parameter Estimation in Engineering and Science",
+      "edition": "supplied file, identified by SHA-256",
+      "locator": "PDF 32 / identifiability",
+      "sha256": "34612ae71df0e7a2a092dbc9853ecd0e0a6ad654d58b26b5c836084b078012b6",
+      "access": "local",
+      "rights": "private use, no redistribution of source"
+    },
+    {
+      "id": "S7",
+      "title": "Rasmussen & Williams Gaussian Processes for Machine Learning",
+      "edition": "supplied file, identified by SHA-256",
+      "locator": "PDF 97 / gp",
+      "sha256": "20355ed64b3df27c4477850dd5fcff8bfc25f56dcde043dbd08d1e5d5582db25",
+      "access": "local",
+      "rights": "private use, no redistribution of source"
+    },
+    {
+      "id": "S8",
+      "title": "Gramacy Surrogates",
+      "edition": "supplied file, identified by SHA-256",
+      "locator": "PDF 289 / gp",
+      "sha256": "8df7aa332f4562fafdcc8e137e85d97a3d0453e359bf1e289a3b85c6af4ac137",
+      "access": "local",
+      "rights": "private use, no redistribution of source"
+    },
+    {
+      "id": "S9",
+      "title": "Frazier Bayesian Optimization Tutorial",
+      "edition": "supplied file, identified by SHA-256",
+      "locator": "PDF 7 / gp",
+      "sha256": "1393ca348578b8203f8d2eb65d1c50da685e5677d7e0b350294c6f83f9689f22",
+      "access": "local",
+      "rights": "private use, no redistribution of source"
+    },
+    {
+      "id": "S10",
+      "title": "Daulton et al. Noisy multi-objective BO",
+      "edition": "supplied file, identified by SHA-256",
+      "locator": "PDF 3 / ehvi",
+      "sha256": "450ba52762e5db96a3e6cad68706ebd0f24815be5e8b9c875429005b1b471ed6",
+      "access": "local",
+      "rights": "private use, no redistribution of source"
+    },
+    {
+      "id": "S11",
+      "title": "Self-RAG",
+      "edition": "supplied file, identified by SHA-256",
+      "locator": "PDF 9 / review",
+      "sha256": "d9eaa1398abac0df67a9d0933a5bf8b6d9d83d2e72da2a486073cd842dd52978",
+      "access": "local",
+      "rights": "private use, no redistribution of source"
+    },
+    {
+      "id": "S12",
+      "title": "TuRBO",
+      "edition": "supplied file, identified by SHA-256",
+      "locator": "PDF 4 / plateau",
+      "sha256": "9327fd2ca2c8c3504f362628788ae136592ae7e3383e95c82f455dc50cf98382",
+      "access": "local",
+      "rights": "private use, no redistribution of source"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "N1",
+      "type": "concept",
+      "title": "Saltelli et al. Global Sensitivity Analysis: The Primer",
+      "status": "candidate",
+      "evidence_ids": [
+        "E1"
+      ]
+    },
+    {
+      "id": "N2",
+      "type": "concept",
+      "title": "Montgomery Design and Analysis of Experiments 8e",
+      "status": "candidate",
+      "evidence_ids": [
+        "E2"
+      ]
+    },
+    {
+      "id": "N3",
+      "type": "concept",
+      "title": "Deb Multi-Objective Optimization Using Evolutionary Algorithms: An Introduction",
+      "status": "candidate",
+      "evidence_ids": [
+        "E3"
+      ]
+    },
+    {
+      "id": "N4",
+      "type": "concept",
+      "title": "Response Surface Methodology",
+      "status": "candidate",
+      "evidence_ids": [
+        "E4"
+      ]
+    },
+    {
+      "id": "N5",
+      "type": "concept",
+      "title": "Nocedal & Wright Numerical Optimization",
+      "status": "candidate",
+      "evidence_ids": [
+        "E5"
+      ]
+    },
+    {
+      "id": "N6",
+      "type": "concept",
+      "title": "Beck & Arnold Parameter Estimation in Engineering and Science",
+      "status": "candidate",
+      "evidence_ids": [
+        "E6"
+      ]
+    },
+    {
+      "id": "N7",
+      "type": "concept",
+      "title": "Rasmussen & Williams Gaussian Processes for Machine Learning",
+      "status": "candidate",
+      "evidence_ids": [
+        "E7"
+      ]
+    },
+    {
+      "id": "N8",
+      "type": "concept",
+      "title": "Gramacy Surrogates",
+      "status": "candidate",
+      "evidence_ids": [
+        "E8"
+      ]
+    },
+    {
+      "id": "N9",
+      "type": "concept",
+      "title": "Frazier Bayesian Optimization Tutorial",
+      "status": "candidate",
+      "evidence_ids": [
+        "E9"
+      ]
+    },
+    {
+      "id": "N10",
+      "type": "concept",
+      "title": "Daulton et al. Noisy multi-objective BO",
+      "status": "candidate",
+      "evidence_ids": [
+        "E10"
+      ]
+    },
+    {
+      "id": "N11",
+      "type": "concept",
+      "title": "Self-RAG",
+      "status": "candidate",
+      "evidence_ids": [
+        "E11"
+      ]
+    },
+    {
+      "id": "N12",
+      "type": "concept",
+      "title": "TuRBO",
+      "status": "candidate",
+      "evidence_ids": [
+        "E12"
+      ]
+    }
+  ],
+  "edges": [],
+  "evidence": [
+    {
+      "id": "E1",
+      "source_id": "S1",
+      "locator": "PDF 123 / screen",
+      "chapter": "screen",
+      "status": "candidate",
+      "summary": "Use absolute elementary effects to avoid cancellation of opposite responses.",
+      "page": "PDF 123 / screen",
+      "keywords": "screen optimization parameter sensitivity"
+    },
+    {
+      "id": "E2",
+      "source_id": "S2",
+      "locator": "PDF 410 / factorial",
+      "chapter": "factorial",
+      "status": "candidate",
+      "summary": "Factorial designs compare combinations of levels. Keep other factors fixed when attributing a response.",
+      "page": "PDF 410 / factorial",
+      "keywords": "factorial optimization parameter sensitivity"
+    },
+    {
+      "id": "E3",
+      "source_id": "S3",
+      "locator": "PDF 18 / pareto",
+      "chapter": "pareto",
+      "status": "candidate",
+      "summary": "Dominance depends on the objective comparison rule. Preserve trade-offs among feasible solutions.",
+      "page": "PDF 18 / pareto",
+      "keywords": "pareto optimization parameter sensitivity"
+    },
+    {
+      "id": "E4",
+      "source_id": "S4",
+      "locator": "PDF 317 / peak",
+      "chapter": "peak",
+      "status": "candidate",
+      "summary": "Stationary response estimates are uncertain. Check nearby observations before trusting an extremum.",
+      "page": "PDF 317 / peak",
+      "keywords": "peak optimization parameter sensitivity"
+    },
+    {
+      "id": "E5",
+      "source_id": "S5",
+      "locator": "PDF 565 / plateau",
+      "chapter": "plateau",
+      "status": "candidate",
+      "summary": "A trust region limits the step over which a local approximation is used.",
+      "page": "PDF 565 / plateau",
+      "keywords": "plateau optimization parameter sensitivity"
+    },
+    {
+      "id": "E6",
+      "source_id": "S6",
+      "locator": "PDF 32 / identifiability",
+      "chapter": "identifiability",
+      "status": "candidate",
+      "summary": "Check whether the observations distinguish the separate unknowns before assigning physical meaning.",
+      "page": "PDF 32 / identifiability",
+      "keywords": "identifiability optimization parameter sensitivity"
+    },
+    {
+      "id": "E7",
+      "source_id": "S7",
+      "locator": "PDF 97 / gp",
+      "chapter": "gp",
+      "status": "candidate",
+      "summary": "The covariance function encodes similarity between inputs in GP prediction.",
+      "page": "PDF 97 / gp",
+      "keywords": "gp optimization parameter sensitivity"
+    },
+    {
+      "id": "E8",
+      "source_id": "S8",
+      "locator": "PDF 289 / gp",
+      "chapter": "gp",
+      "status": "candidate",
+      "summary": "Expected improvement trades off plausible gain against uncertainty.",
+      "page": "PDF 289 / gp",
+      "keywords": "gp optimization parameter sensitivity"
+    },
+    {
+      "id": "E9",
+      "source_id": "S9",
+      "locator": "PDF 7 / gp",
+      "chapter": "gp",
+      "status": "candidate",
+      "summary": "Choose expensive observations by an acquisition function rather than the lowest predicted mean alone.",
+      "page": "PDF 7 / gp",
+      "keywords": "gp optimization parameter sensitivity"
+    },
+    {
+      "id": "E10",
+      "source_id": "S10",
+      "locator": "PDF 3 / ehvi",
+      "chapter": "ehvi",
+      "status": "candidate",
+      "summary": "Hypervolume improvement measures expansion beyond the currently dominated objective region.",
+      "page": "PDF 3 / ehvi",
+      "keywords": "ehvi optimization parameter sensitivity"
+    },
+    {
+      "id": "E11",
+      "source_id": "S11",
+      "locator": "PDF 9 / review",
+      "chapter": "review",
+      "status": "candidate",
+      "summary": "Assess retrieved evidence for utility. Retrieval alone does not guarantee stronger answers.",
+      "page": "PDF 9 / review",
+      "keywords": "review optimization parameter sensitivity"
+    },
+    {
+      "id": "E12",
+      "source_id": "S12",
+      "locator": "PDF 4 / plateau",
+      "chapter": "plateau",
+      "status": "candidate",
+      "summary": "Adapt local exploration to the history of successful and unsuccessful evaluations.",
+      "page": "PDF 4 / plateau",
+      "keywords": "plateau optimization parameter sensitivity"
+    }
+  ]
+}

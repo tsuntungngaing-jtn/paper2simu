@@ -4,15 +4,49 @@ import math
 from .channel_mesh import write_mesh
 
 
+def _v231(version):
+    return str(version) in ("23.1", "23.1.0", "231", "2023 R1", "2023R1")
+
+
+def _configure_zone(mat, region, name, properties, legacy, variable=False):
+    # In 23.1 the formula label may be absent. Never skip properties or zone readback.
+    if not legacy:
+        mat.chemical_formula.set_state({"silicon":"si","copper":"cu","water":"h2o"}[name])
+    for key,prop in dict(k="thermal_conductivity",rho="density",mu="viscosity",cp="specific_heat").items():
+        if key in properties:
+            setting=getattr(mat,prop)
+            if variable:
+                from .material_study import configure
+                configure(mat,key,setting)
+                continue
+            setting.value.set_state(properties[key])
+            if not math.isclose(setting.value.get_state(),properties[key],rel_tol=1e-8):
+                raise ValueError("material mismatch: "+prop)
+    material = region.material if legacy else region.general.material
+    material.set_state(name)
+    if material.get_state()!=name:
+        raise ValueError("wrong material")
+
+
 def build(p,cfg,update):
     import ansys.fluent.core as pyfluent
+    if "urf" in cfg:
+        from .clinic_urf import validate
+        validate(cfg)
     path=Path("channel.msh").resolve()
-    update("MESH_CREATED",mesh=write_mesh(p,path))
+    if "compare" not in cfg:
+        update("MESH_CREATED",mesh=write_mesh(p,path))
+    ui = "hidden_gui" if _v231(cfg["version"]) else "no_gui"
     session=pyfluent.launch_fluent(product_version=cfg["version"],mode="solver",
-        dimension=3,precision="double",processor_count=1,ui_mode="no_gui",
+        dimension=3,precision="double",processor_count=1,ui_mode=ui,
         cwd=str(path.parent),start_timeout=90,start_watchdog=False)
     try:
-        run(session,p,cfg,update,path)
+        update("CONNECTED",ui_mode=ui,route="fluent_pyfluent",api_version=getattr(pyfluent,"__version__",None),
+               observed_version=str(session.get_fluent_version()),cores=1,precision="double",start_watchdog=False)
+        if "compare" in cfg:
+            read_pair(session.settings,p,update,str(path.parent/"result.cas.h5"),"FRESH")
+        else:
+            run(session,p,cfg,update,path)
     finally:
         session.exit()
     if cfg["solve"]:
@@ -24,11 +58,24 @@ def build(p,cfg,update):
 
 def run(session,p,cfg,update,path):
     s=session.settings
+    update("READING_MESH")
     s.file.read_mesh(file_name=str(path))
     s.mesh.check()
     setup=s.setup
     setup.models.energy.enabled.set_state(True)
-    setup.models.viscous.model.set_state("laminar")
+    if p.get("viscous")=="realizable":
+        visc=setup.models.viscous
+        visc.model.set_state("k-epsilon")
+        visc.k_epsilon_model.set_state("realizable")
+        if visc.model.get_state()!="k-epsilon" or visc.k_epsilon_model.get_state()!="realizable":
+            raise ValueError("viscous model mismatch")
+        update("VISCOUS",viscous="realizable")
+    else:
+        setup.models.viscous.model.set_state("laminar")
+        if "program" in p:
+            if setup.models.viscous.model.get_state()!="laminar":
+                raise ValueError("viscous model mismatch")
+            update("VISCOUS",viscous="laminar")
     zones=setup.cell_zone_conditions
     bc=setup.boundary_conditions
     walls=bc.wall.get_object_names()
@@ -37,20 +84,16 @@ def run(session,p,cfg,update,path):
     update("IMPORTED",version=str(session.get_fluent_version()),walls=list(walls))
     materials={}
     for kind,zone,name in [("fluid","liquid","water"),("solid","base","silicon")]:
+        from .material_study import profile
+        code=profile(p)
+        slot=name
+        if code>=3 and kind=="solid":
+            name="copper"
         group=getattr(setup.materials,kind)
         group[name]={}
         mat=group[name]
-        mat.chemical_formula.set_state("si" if name=="silicon" else "h2o")
-        for key,prop in dict(k="thermal_conductivity",rho="density",mu="viscosity",cp="specific_heat").items():
-            if key in p[name]:
-                setting=getattr(mat,prop)
-                setting.value.set_state(p[name][key])
-                if not math.isclose(setting.value.get_state(),p[name][key],rel_tol=1e-8):
-                    raise ValueError("material mismatch: "+prop)
         region=getattr(zones,kind)[zone]
-        region.general.material.set_state(name)
-        if region.general.material.get_state()!=name:
-            raise ValueError("wrong material")
+        _configure_zone(mat, region, name, p[slot], _v231(cfg["version"]),kind=="fluid" and code in (2,4))
         materials[name]=mat.get_state()
         print(materials[name])
     entry=bc.velocity_inlet["inlet"]
@@ -59,6 +102,8 @@ def run(session,p,cfg,update,path):
     vel=momentum.velocity_magnitude if hasattr(momentum,"velocity_magnitude") else momentum.velocity
     vel.value.set_state(p["velocity_m_s"])
     entry.thermal.temperature.value.set_state(p["inlet_k"])
+    if not math.isclose(vel.value.get_state(),p["velocity_m_s"],rel_tol=1e-7):
+        raise ValueError("inlet speed readback mismatch")
     heater=bc.wall["heater"].thermal
     heater.heat_flux.value.set_state(p["bottom_w_m2"])
     pairs=[bc.wall[n].thermal.thermal_condition.get_state() for n in ("contact","contact-shadow")]
@@ -66,13 +111,28 @@ def run(session,p,cfg,update,path):
         raise ValueError("not coupled")
     reports=s.solution.report_definitions
     equations=s.solution.monitor.residual.equations
-    equations["energy"].absolute_criteria.set_state(1e-10)
-    names=[]
+    if p.get("program",{}).get("spec",{}).get("study_reports") is True:
+        # Paper studies retain the solver's residual criteria. Record them before solving.
+        update("STUDY_RESIDUALS",criteria=equations.get_state())
+        for name,kind,zone,field in (
+                ("pout","surface-areaavg","outlet","pressure"),
+                ("tmax","surface-facetmax","heater","temperature"),
+                ("tmin","surface-facetmin","heater","temperature")):
+            reports.surface[name]={}
+            item=reports.surface[name]
+            item.report_type.set_state(kind)
+            item.field.set_state(field)
+            item.surface_names.set_state([zone])
+        reports.volume["fluidvolume"]={}
+        volume=reports.volume["fluidvolume"]
+        volume.report_type.set_state("volume-zonevol")
+        volume.cell_zones.set_state(["liquid"])
+    else:
+        equations["energy"].absolute_criteria.set_state(1e-10)
     for name,zone in [("qinlet","inlet"),("qoutlet","outlet"),("qheater","heater")]:
         reports.flux[name]={}
         reports.flux[name].report_type.set_state("flux-heattransfer")
         reports.flux[name].boundaries.set_state([zone])
-        names.append(name)
     for name,surface,field in [("tin","inlet","temperature"),("tout","outlet","temperature"),
                                ("bulk","outlet","temperature"),("tbase","heater","temperature"),("pin","inlet","pressure")]:
         reports.surface[name]={}
@@ -80,27 +140,40 @@ def run(session,p,cfg,update,path):
         item.report_type.set_state("surface-massavg" if name=="bulk" else "surface-areaavg")
         item.field.set_state(field)
         item.surface_names.set_state([surface])
-        names.append(name)
     for name,zone in [("heatarea","heater"),("pairarea","contact")]:
         reports.surface[name]={}
         reports.surface[name].report_type.set_state("surface-area")
         reports.surface[name].surface_names.set_state([zone])
-        names.append(name)
     for name,zone in [("minput","inlet"),("moutput","outlet")]:
         reports.flux[name]={}
         reports.flux[name].boundaries.set_state([zone])
-        names.append(name)
+    if "urf" in cfg:
+        import ansys.fluent.core as api
+        from .clinic_urf import apply
+        apply(session,cfg,api.__version__,update)
     s.file.write_case(file_name=str(path.parent/"prepared.cas.h5"))
+    if "urf" in cfg:
+        from .clinic_urf import zero
+        update("URF_SAVED",urf_save_iteration=zero(session))
     update("PREPARED",energy_criterion=equations["energy"].absolute_criteria.get_state(),materials=materials,coupled=pairs,velocity=vel.value.get_state(),
            heater=heater.heat_flux.value.get_state(),inlet_k=entry.thermal.temperature.value.get_state())
     if not cfg["solve"]:
         return
     s.solution.initialization.hybrid_initialize()
+    update("ITERATE_CALL_STARTED")
     s.solution.run_calculation.iterate(iter_count=p["iterations"])
+    update("ITERATE_RETURNED",iterate_returned=True)
     case=str(path.parent/"result.cas.h5")
+    update("SAVE_CALL_STARTED")
     s.file.write_case_data(file_name=case)
-    update("SAVED")
+    update("SAVED",save_returned=True)
+    read_pair(s,p,update,case,"SAME")
+
+
+def read_pair(s,p,update,case,mode):
+    names=["qinlet","qoutlet","qheater","tin","tout","bulk","tbase","pin","heatarea","pairarea","minput","moutput"]
     s.file.read_case_data(file_name=case)
+    update("PAIR_RELOADED",reopen_session=mode,additional_iterations=0)
     raw=s.solution.report_definitions.compute(report_defs=names)
     print(raw)
     row={k:v for item in raw for k,v in item.items()}

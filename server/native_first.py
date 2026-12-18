@@ -33,6 +33,32 @@ def digest(value):
     return isinstance(value, str) and HEX.fullmatch(value) is not None
 
 
+def matching_fluent_stop(route, cap, model_sha256=None, *, round_launch=False):
+    """Compare host-bound observations. Only the enrolled authority verifies evidence."""
+    stop = cap.get("stop_receipt")
+    if (round_launch and route == "fluent_pyfluent" and isinstance(stop, dict)
+            and stop.get("coverage") == "SAME_HOST_BUILD_API_JOB"):
+        # Reuse the verified launch only. The current case remains bound separately.
+        import socket
+        path = cap.get("launch")
+        if (not isinstance(path, dict) or path.get("host") != socket.gethostname()
+                or path.get("build") != "23.1.0.10208" or path.get("api") != "PyFluent 0.37.0"
+                or path.get("cores") != 1 or path.get("ui") != "hidden_gui"
+                or path.get("precision") != "double" or path.get("isolation") != "Windows Job Object"
+                or path.get("start_watchdog") is not False or not digest(model_sha256)):
+            return False
+        from .review_authority import content_digest
+        if content_digest(path) != cap.get("launch_sha256"):
+            return False
+        model_sha256 = None
+    return (cap.get("route") == route and digest(cap.get("launch_sha256"))
+            and isinstance(stop, dict) and stop.get("route") == route
+            and stop.get("launch_sha256") == cap["launch_sha256"]
+            and (model_sha256 is None or (digest(model_sha256) and stop.get("model_sha256")==model_sha256))
+            and stop.get("workload") == "ACTIVE_SOLVE"
+            and digest(stop.get("evidence_sha256")))
+
+
 def matching_history(expected, observed):
     """Exact artifact identity only; does not certify physical correctness."""
     return (isinstance(expected, dict) and isinstance(observed, dict)
@@ -55,6 +81,8 @@ def plan_route(request):
               "execution_performed": False, "scientific_status": "NOT_RUN"}
     def blocked(reason):
         return dict(result, reason=reason)
+    if request.get("license_observation") in ("source_conflict", "suspect_configuration", "native_denial"):
+        return blocked("LICENSE_INCIDENT_UNRESOLVED")
     if request.get("original_job_state") not in {"VERIFIED_IDLE", "VERIFIED_NOT_SUBMITTED", "VERIFIED_TERMINAL_RELEASED"}:
         return blocked("ORIGINAL_JOB_UNRESOLVED")
     if request.get("independent_veto") is not False:
@@ -145,6 +173,12 @@ def plan_route(request):
         if hard and operation in {"solve", "replay"} and cap.get("hard_deadline") != "VERIFIED_ISOLATED":
             result["rejections"].append({"route": route, "reason": "HARD_DEADLINE_UNVERIFIED"})
             continue
+        if solver == "fluent" and hard and operation in {"solve", "replay"}:
+            if not matching_fluent_stop(route, cap, request.get("model_sha256"),
+                                        round_launch=operation == "solve" and request.get("current_round") == 1):
+                result["rejections"].append({"route":route, "reason":"FLUENT_STOP_PATH_UNVERIFIED"})
+                continue
+            result["launch_sha256"] = cap["launch_sha256"]
         return dict(result, route=route, status="CANDIDATE",
                     reason="MCP_FALLBACK" if family == "mcp" else "NATIVE_FIRST")
     return blocked("NO_ELIGIBLE_ROUTE")

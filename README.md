@@ -1,4 +1,6 @@
-# Paper2Simu v0.7.0 — Evidence and native checkpoints
+# Paper2Simu v0.7.1 — Evidence and native checkpoints
+
+[0.7.1 prerelease · C4 review and corrective workflow](docs/v071.md) · Offline evaluation only. No production deployment.
 
 [Native microchannel CHT / 双软件原生建模](docs/channel.md)
 

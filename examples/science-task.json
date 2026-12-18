@@ -1,0 +1,90 @@
+{
+  "paper": "教学示例 · 矩形冷板",
+  "case_id": "demo-Re100",
+  "comparison": "合成教学数据，不参与论文评分",
+  "template": "science-template.json",
+  "template_type": "channel",
+  "inventory": {
+    "figures": {
+      "F1": {
+        "evidence": "示例剖面"
+      }
+    },
+    "tables": {
+      "T1": {
+        "evidence": "示例参数表"
+      }
+    }
+  },
+  "inputs": {
+    "base_m": {
+      "unit": "m",
+      "positive": true,
+      "domain": "geometry",
+      "question": "冷板厚度与通道高度关系",
+      "options": [
+        {
+          "kind": "digitized",
+          "value": 0.00025,
+          "basis": "仅示范比例推断",
+          "source": "示例剖面 F1"
+        },
+        {
+          "kind": "assumption",
+          "source": "示例对照设计",
+          "basis": "仅供演示备选",
+          "value": 0.0003
+        }
+      ]
+    }
+  },
+  "model": {
+    "required": [
+      "入口",
+      "通道",
+      "出口",
+      "底板"
+    ],
+    "built": {
+      "入口": "草图"
+    },
+    "links": [],
+    "routes": [
+      [
+        "入口",
+        "出口"
+      ]
+    ]
+  },
+  "physics": {
+    "入口": "示例 Re100",
+    "加热": "示例 10000 W/m²"
+  },
+  "metrics": {
+    "bulk_rise_k": {
+      "reference": 2.5,
+      "unit": "K",
+      "source": "示例 T1",
+      "definition": "出口混合温度减入口温度"
+    }
+  },
+  "questions": {
+    "表达式": {
+      "domain": "solver",
+      "query": "COMSOL selection boundary"
+    }
+  },
+  "environment_block": "教学示例，仅做离线整理",
+  "notes": {
+    "S04": {
+      "problem": "底板尺寸只有图示比例",
+      "decision": "采用比例估计作为条件值",
+      "fallback": "明确尺寸出现后替代估计",
+      "unknown": "真实厚度未核实"
+    },
+    "S05": {
+      "problem": "仅有草图",
+      "decision": "补建通道与固体后再做原生交接"
+    }
+  }
+}

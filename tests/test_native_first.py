@@ -3,8 +3,10 @@ import unittest
 from server.native_first import plan_route, matching_history
 
 H = "a" * 64
-def cap(*ops, hard=True):
-    return {"state": "VERIFIED", "evidence_sha256": H, "operations": list(ops),
+def cap(*ops, hard=True, route="fluent_journal_batch"):
+    return {"route":route, "launch_sha256":H,
+            "stop_receipt":dict(route=route,launch_sha256=H,workload="ACTIVE_SOLVE",evidence_sha256=H),
+            "state": "VERIFIED", "evidence_sha256": H, "operations": list(ops),
             "hard_deadline": "VERIFIED_ISOLATED" if hard else "UNKNOWN"}
 
 def request(solver="fluent", operation="solve"):
@@ -26,7 +28,7 @@ class NativeFirstTests(unittest.TestCase):
 
     def test_mcp_fallback_and_deadline(self):
         r = request()
-        r["routes"] = {"fluent_journal_batch":cap("solve",hard=False), "fluent_mcp":cap("solve")}
+        r["routes"] = {"fluent_journal_batch":cap("solve",hard=False), "fluent_mcp":cap("solve",route="fluent_mcp")}
         self.assertEqual(plan_route(r)["reason"], "MCP_FALLBACK")
         r["routes"]["fluent_mcp"]["hard_deadline"] = "UNKNOWN"
         self.assertEqual(plan_route(r)["status"], "BLOCKED")
@@ -41,9 +43,22 @@ class NativeFirstTests(unittest.TestCase):
             p = dict(r, **{key:value})
             self.assertEqual(plan_route(p)["status"], "BLOCKED", key)
 
+    def test_stop_is_not_portable(self):
+        route = "fluent_pyfluent"
+        r = request()
+        c = cap("solve","build",route=route)
+        r["routes"] = {route:c}
+        self.assertEqual(plan_route(r)["launch_sha256"],H)
+        for change in (dict(route="fluent_journal_batch"),dict(launch_sha256="b"*64),
+                       dict(workload="EMPTY_SESSION"),dict(evidence_sha256=None)):
+            c["stop_receipt"].update(change)
+            self.assertEqual(plan_route(r)["status"],"BLOCKED")
+            self.assertEqual(plan_route(dict(r,operation="build"))["status"],"CANDIDATE")
+            c["stop_receipt"] = cap(route=route)["stop_receipt"]
+
     def test_switch(self):
         r = request()
-        r["routes"] = {"fluent_journal_batch":cap("solve"),"fluent_mcp":cap("solve")}
+        r["routes"] = {"fluent_journal_batch":cap("solve"),"fluent_mcp":cap("solve",route="fluent_mcp")}
         r["previous_route"] = "fluent_journal_batch"
         self.assertEqual(plan_route(r)["reason"], "ROUTE_SWITCH_REVIEW_REQUIRED")
         r["switch_review"] = "VERIFIED"
@@ -54,7 +69,7 @@ class NativeFirstTests(unittest.TestCase):
         h["solver_build"] = "observed build"
         r = request(operation="readback")
         r.update(allow_reuse=True, expected_history=h, observed_history=copy.deepcopy(h))
-        r["routes"] = {"fluent_saved_solution":cap("readback"),"fluent_pyfluent":cap("readback","replay")}
+        r["routes"] = {"fluent_saved_solution":cap("readback"),"fluent_pyfluent":cap("readback","replay",route="fluent_pyfluent")}
         self.assertEqual(plan_route(r)["route"], "fluent_saved_solution")
         r["observed_history"]["solution_sha256"] = "b"*64
         self.assertFalse(matching_history(h,r["observed_history"]))
