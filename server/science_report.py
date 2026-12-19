@@ -49,6 +49,9 @@ def table(columns, rows):
 
 
 def markdown(r, doc):
+    pairing = doc.get("comparison")
+    if not pairing or (isinstance(pairing, str) and not pairing.strip()):
+        pairing = "未指定，禁止推断两轮改善"
     parts = [
         f"# {text(r['paper'])} · {text(r['case'])} 复刻报告",
         f"**指标结论 {r['verdict']}**　原生状态 {r['native_state']}　累计提交 {r['submitted']}",
@@ -67,7 +70,7 @@ def markdown(r, doc):
             ),
         ),
         "## 工况配对",
-        text(doc.get("comparison", "未指定，禁止推断两轮改善")),
+        text(pairing),
         "## 参数依据及备选",
         table(
             ["参数", "单位", "优先方案及出处", "备选顺序", "排除原因", "条件性"],
@@ -156,6 +159,19 @@ def markdown(r, doc):
             ([j, k["domain"], k["action"]] for j, k in enumerate(r["queue"], 1)),
         ),
         "已尝试 " + text(r["attempts"]),
+        "## 逐轮科研取舍",
+        table(
+            ["轮次", "问题分析", "假设", "知识依据", "试算", "优化目标及约束", "取舍理由", "未验证项"],
+            (
+                [row.get(key) for key in (
+                    "round", "analysis", "hypothesis", "basis", "trial",
+                    "objective", "decision", "unknown",
+                )]
+                for row in (doc.get("research_rounds") or [])
+                if isinstance(row, dict)
+            ),
+        ) if isinstance(doc.get("research_rounds"), list) and doc["research_rounds"]
+        else "未提供逐轮记录",
         "## 分模块复盘",
     ]
     for s in r["stages"]:

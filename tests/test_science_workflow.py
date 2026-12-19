@@ -273,3 +273,24 @@ class Workflow(unittest.TestCase):
         result = self.go(False)
         self.assertEqual(result["inputs"]["x"]["selected"]["value"], 5)
         self.assertEqual(result["conditional"], ["x"])
+
+    def test_research_pairing_and_trial_decisions(self):
+        from server.science_report import markdown
+
+        report = dict(paper="p", case="c", verdict="UNKNOWN", native_state="NOT_RUN",
+                      submitted=0, conditional=[], model=[], next=[], stages=[],
+                      inputs={}, searches={}, metrics={}, queue=[], attempts={})
+        doc = dict(research_rounds=[
+            dict(round=1, analysis="sensitivity", hypothesis="mixing",
+                 basis="method A", trial="trial | A", objective="fixed input",
+                 decision="hold <A>", unknown="cause"),
+            dict(round=2, decision="recheck"),
+        ])
+        for blank in (None, "", {}, "  ", []):
+            with self.subTest(pairing=blank):
+                doc["comparison"] = blank
+                out = markdown(report, doc)
+                self.assertIn("未指定，禁止推断两轮改善", out)
+                self.assertIn("sensitivity | mixing | method A | trial &#124; A | fixed input | hold &lt;A&gt; | cause", out)
+                self.assertLess(out.index("hold"), out.index("recheck"))
+        self.assertIn("same point", markdown(report, dict(comparison="same point")))
