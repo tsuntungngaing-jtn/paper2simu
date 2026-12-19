@@ -1,9 +1,0 @@
-{
-  "base": "e361cf8e9430aad5b8c5d3c42782f95ce3b3759a",
-  "request": "Restore missing pairing warning for blank input and record research decisions per trial",
-  "frozen": "Everything except independently reviewed scientific report content, including execution, approval, tests and configuration",
-  "impact": "Show unknown pairing and trial rationale without changing solver or acceptance decisions",
-  "reviewed_sha256": {
-    "server/science_report.py": "4087a0a5d6e19ff67eb37420337c597d3493b702df666dffc46820eff43033dc"
-  }
-}
