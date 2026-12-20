@@ -8,6 +8,11 @@ def enabled(doc):
     return doc.get("improvement", {}).get("trial_policy") == VERSION
 
 
+def requested(doc):
+    return (doc.get("autonomy",{}).get("trial_policy")==VERSION
+            or doc.get("trial_policy")==VERSION or enabled(doc))
+
+
 def continuation(doc, report, execute):
     if not execute:
         return "READ_ONLY"

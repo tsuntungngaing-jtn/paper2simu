@@ -114,6 +114,20 @@ def test_loop(tmp_path,monkeypatch,request,legacy):
                                 [sys._base_executable,"-I","-c",DRILL])
             (root/"stop-drill").mkdir()
             (root/"stop-drill"/"stop.json").write_text("{}")
+            from server import improve_case, research_agent
+            calls=[]
+            def read_only(payload,until,**kw):
+                calls.append(payload["role"])
+                return dict.fromkeys(kw["schema"]["required"],"synthetic")
+            with monkeypatch.context() as patch:
+                patch.setattr(improve_case,"run",lambda path,execute:dict(state="DIAGNOSE",new_submissions=0))
+                patch.setattr(research_agent,"consult",read_only)
+                diagnostic=service.work("a")
+                assert diagnostic["clock"]=="RECONCILED_AFTER_BOOT"
+                assert diagnostic["correction"]["next_review"]["research"]["state"]=="REVIEWED"
+                assert calls==["propose","review"]
+                assert len(m.campaign.ledger_rows(t.task))==1
+                assert not list(root.glob("stop-drill-*"))
     pytest.importorskip("mcp")
     api=m.create(service)
     assert {tool.name for tool in asyncio.run(api.list_tools())}=={"workflow_run","workflow_status"}
@@ -155,6 +169,13 @@ def test_loop(tmp_path,monkeypatch,request,legacy):
     again=service.work("a")
     assert again["correction"]["new_submissions"]==0,again
     assert len(m.campaign.ledger_rows(t.task))==len(rows)
+    from server.next_review import archive
+    before={f:f.read_bytes() for f in root.rglob("*.json")}
+    archived=archive(t.task)
+    assert archived["jobs"]==[r["job_root_pid"] for r in rows]
+    assert archived["retained"]==result["correction"]["best"]["asset"]
+    assert not archived["execution_authorized"]
+    assert before=={f:f.read_bytes() for f in root.rglob("*.json")}
     t.recipe.write_bytes(b"changed")
     assert service.work("a")["reason"]=="CHANGED_INPUT"
 

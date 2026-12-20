@@ -232,6 +232,7 @@ def run(path, report, folder, doc, out, finish, execute):
             trial.pop("residuals",None)
             trial.pop("objective",None)
             error="REOPEN_NOT_VERIFIED"
+        trial["elapsed_s"]=max(0,row["finished_ns"]-row.get("started_ns",first))/1e9
         trial["method"] = "baseline" if row is base else pool[stamp][1]["domain"]
         trial["decision"] = "INVALID" if error else "REVERT"
         out["history"].append(trial)
@@ -270,7 +271,8 @@ def run(path, report, folder, doc, out, finish, execute):
         if limit!="until_deadline" and len(seen)>=limit:
             return finish("BUDGET_EXHAUSTED")
         budget = estimate+int(reserve*10**9)
-        if not replay and left<=budget:
+        out["comparable_trial_s"]=estimate/1e9
+        if not replay and left<=budget and (auto or not enabled(doc)):
             return finish("INSUFFICIENT_TIME")
         issues = [v["domain"] for v in trial.get("diagnosis",[])]
         if trial["events"]["termination"]=="LIMIT_UNCONFIRMED":
@@ -410,7 +412,16 @@ def run(path, report, folder, doc, out, finish, execute):
         options = [(item["domain"] not in issues, i, h) for h,(i,item,_) in pool.items() if h not in seen]
         if not options:
             return finish("EXHAUSTED")
-        _,_,target = min(options)
+        if not auto and enabled(doc):
+            from .next_review import rank_prepared
+            ranked=rank_prepared(cfg,pool,seen,out["history"],issues,left,budget,int(reserve*10**9))
+            if ranked is None:
+                return finish("INSUFFICIENT_TIME",reason="No remaining verified candidate fits the original clock")
+            _,_,budget,_,target=ranked
+            out["estimated_with_reserve_s"]=budget/1e9
+            out["trial_basis"]=cfg.get("trial_costs",{}).get(target)
+        else:
+            _,_,target = min(options)
         _,item,child = pool[target]
         out["proposal"] = item
         if not execute:

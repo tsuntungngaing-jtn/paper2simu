@@ -63,6 +63,16 @@ def run(path, execute=False, built=False, *, supplement=None):
     paper, case, op = local_cases.identity(doc)
     folder = root / ".paper2simu-science" / digest([paper, case])[:24]
     folder.mkdir(parents=True, exist_ok=True)
+    from .trial_policy import requested
+    if ((execute or built) and not owner and supplement is None and requested(doc)
+            and not doc.get("improvement") and not (folder/"submitted.json").exists()
+            and not (root/".paper2simu-local"/"cases.sqlite3").exists()):
+        from .campaign import compile_task
+        prepared=compile_task(path)
+        if prepared!=path:
+            result,location=run(prepared,execute,built)
+            result.setdefault("effective_task",str(prepared))
+            return result,location
     if (execute or built) and supplement is None and doc.get("paper_file"):
         from .uncertainty_plan import enabled
         if enabled() and not (root/doc["paper_file"]).resolve().is_relative_to(root):
@@ -475,6 +485,7 @@ def run(path, execute=False, built=False, *, supplement=None):
         **({"r4_plan":planning["key"],"review_sha256":review_sha} if planning else {}),
         "native_events": events,
         "deadline_ns":native.get("deadline_ns"),
+        "watch_end_tick":native.get("watch_end_tick"),
         "native_asset":native.get("input_sha256"),
         "binding": binding,
         "discovered": found,
@@ -549,6 +560,13 @@ def continue_authorized(path, report, execute):
     """Only a configured, authorized improvement task opts into native attempts."""
     if not execute or report["verdict"] not in ("REVIEW","FAILED"):
         return None
+    if report.get("effective_task") and Path(report["effective_task"]).resolve()!=Path(path).resolve():
+        target=Path(report["effective_task"]).resolve(strict=True)
+        from .campaign import compile_task
+        if (target.parent!=Path(path).resolve().parent or target!=compile_task(Path(path))
+                or digest(read(target))!=report["task_sha256"]):
+            raise ValueError("changed effective task")
+        path=target
     doc = read(path)
     from .trial_policy import continuation
     if continuation(doc,report,execute) != "ENTER_CORRECTION":
@@ -573,7 +591,7 @@ def continue_authorized(path, report, execute):
         ensure(path)
     from .improve_case import run as improve
     result = improve(path, True)
-    return {key: result.get(key) for key in ("state","new_submissions","best","reason","deadline_ns","agent_request","decisions","agent_calls")}
+    return {key: result.get(key) for key in ("state","new_submissions","best","reason","deadline_ns","agent_request","decisions","agent_calls","next_review","estimated_with_reserve_s","trial_basis")}
 
 
 def main(argv):

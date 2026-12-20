@@ -46,9 +46,9 @@ with p("prompt.txt").open("rb") as data:
 """
 
 
-def consult(payload, until, *, prompt=PROMPT, schema=SCHEMA, images=()):
+def consult(payload, until, *, prompt=PROMPT, schema=SCHEMA, images=(), watch_end_tick=None):
     try:
-        return _consult(payload,until,prompt=prompt,schema=schema,images=images)
+        return _consult(payload,until,prompt=prompt,schema=schema,images=images,watch_end_tick=watch_end_tick)
     except Exception as exc:
         # A Windows sharing failure during TemporaryDirectory cleanup can mask the
         # original research deadline. Keep both failures; never consume a late answer.
@@ -67,7 +67,7 @@ def consult(payload, until, *, prompt=PROMPT, schema=SCHEMA, images=()):
             exc.add_note(context)
         raise
 
-def _consult(payload, until, *, prompt=PROMPT, schema=SCHEMA, images=()):
+def _consult(payload, until, *, prompt=PROMPT, schema=SCHEMA, images=(), watch_end_tick=None):
     """Keep the agent and its children separate from the native Job and inside the deadline."""
     from .windows_job import OwnedJob
     from .case_revision import RemainingWatch
@@ -90,7 +90,10 @@ def _consult(payload, until, *, prompt=PROMPT, schema=SCHEMA, images=()):
             (path/("page%d.png"%i)).write_bytes(data)
         job = OwnedJob([sys.executable,"-I","-B","-c",WORKER,exe],tmp,before_create=lambda:None)
         try:
-            watch = RemainingWatch(job,dict(deadline_ns=until))
+            timer=dict(deadline_ns=until)
+            if watch_end_tick is not None:
+                timer["watch_end_tick"]=watch_end_tick
+            watch = RemainingWatch(job,timer)
             try:
                 if watch.remaining()<=0:
                     raise TimeoutError("no agent time")

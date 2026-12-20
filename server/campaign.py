@@ -16,9 +16,18 @@ def compile_task(path, policy=None):
     if policy is None and not (doc.get("revision",{}).get("authorized") is True
                                or doc.get("autonomy",{}).get("authorized") is True):
         return path
-    from .trial_policy import VERSION
-    adaptive = (doc.get("autonomy", {}).get("trial_policy") == VERSION
+    from .trial_policy import VERSION, requested
+    adaptive = (requested(doc)
                 and not doc.get("prepared_study") and not doc.get("calibration_plan"))
+    if adaptive:
+        # Resolve a split build back to its frozen task. Never retrofit a submitted case.
+        folder=path.parent/".paper2simu-science"/wf.digest(list(local_cases.identity(doc)[:2]))[:24]
+        if (folder/"submitted.json").exists() and not wf.read(folder/"submitted.json").get("trial_policy_sha256"):
+            return path
+        if doc.get("ordinary_recovery") and doc.get("improvement",{}).get("trial_policy")==VERSION:
+            return path
+        if doc.get("improvement") and not doc.get("autonomy",{}).get("trial_policy") and not doc.get("trial_policy"):
+            return path
     if not adaptive and not policy and not doc.get("prepared_study") and doc.get("improvement") and not doc.get("controls"):
         return path
     root=path.parent
@@ -70,8 +79,8 @@ def entries(path,spec):
 
 def one(path,execute,built,policy=None):
     # Split build / execute uses the same derived task as a combined first run.
-    from .trial_policy import VERSION
-    split = (execute or built) and wf.read(path).get("autonomy", {}).get("trial_policy") == VERSION
+    from .trial_policy import requested
+    split = (execute or built) and requested(wf.read(path))
     if (execute and built) or split:
         from .paper_study import bootstrap
         path=compile_task(bootstrap(path) if execute and built else path,policy)
@@ -85,6 +94,8 @@ def one(path,execute,built,policy=None):
         from .trial_policy import continuation
         follow=dict(state="DIAGNOSE",reason=continuation(wf.read(path),result,execute),
                     actions=result.get("next",[]))
+        from .next_review import attach
+        attach(folder,wf.read(path),result,follow,execute)
     return result,folder,follow,path
 
 

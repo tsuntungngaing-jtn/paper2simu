@@ -306,7 +306,10 @@ def run(owner):
                       termination=report["native_events"]["termination"])
         if (result["termination"] in ("UNKNOWN","LIMIT_UNCONFIRMED")
                 or (base["solver"]=="fluent" and result["termination"]!="CONVERGED")):
-            return dict(result,state="DIAGNOSE_CONVERGENCE")
+            from .next_review import attach
+            result.update(state="DIAGNOSE_CONVERGENCE")
+            attach(owner.folder,doc,report,result,True)
+            return result
         owner.parent=base["terminal_sha256"]
         if expired(base):
             return dict(result,state="EXPIRED")
@@ -330,20 +333,27 @@ def run(owner):
             result.update(clock="RECONCILED_AFTER_BOOT",end_tick=managed_job.ceiling(base))
         handoff=review(doc,report,dict(base,watch_end_tick=managed_job.ceiling(base)),True)
         if handoff["action"]!="REVIEW_TRIAL":
-            return dict(result,state=handoff["action"])
+            from .next_review import attach
+            result.update(state=handoff["action"])
+            attach(owner.folder,doc,report,result,True)
+            return result
         require(owner.boot is not None,"BOOT_EVIDENCE_UNAVAILABLE")
         if not owner.recovery:
             check_generation(base,owner.boot)
         ref=doc["revision"].get("stop_receipt")
         if not ref:
             return dict(result,state="STOP_RECEIPT_UNBOUND")
-        if owner.recovery:
-            require(ref=="stop-drill/stop.json","UNBOUND_REBOOT_DRILL")
-            require(owner.cfg.get("allow_stop_drill") is True,"STOP_DRILL_NOT_ENROLLED")
+        if owner.recovery or not managed_job.stop_path(owner.root,ref).is_file():
             from .improve_case import run as preview
             proposal=preview(task,False)
             if proposal["state"] not in ("PROPOSED","CORRECTION_PROPOSED"):
+                from .next_review import attach
+                proposal.pop("next_review",None)
+                attach(owner.folder,doc,report,proposal,True)
                 return dict(result,state=proposal["state"],correction=proposal)
+        if owner.recovery:
+            require(ref=="stop-drill/stop.json","UNBOUND_REBOOT_DRILL")
+            require(owner.cfg.get("allow_stop_drill") is True,"STOP_DRILL_NOT_ENROLLED")
         if not managed_job.stop_path(owner.root,ref).is_file():
             if not owner.cfg.get("allow_stop_drill") is True:
                 return dict(result,state="STOP_DRILL_NOT_ENROLLED")

@@ -63,3 +63,14 @@ correction_entry 只表示是否进入纠偏函数。最终以 improvement.json 
 ## 9. 研究依据
 
 参考用户提供的 2026 年综述 DOI 10.3390/s26082504、10.1007/s11831-026-10552-4，以及对比实验 10.1016/j.conengprac.2026.106914。多保真方法的收益依赖成本和响应关系，因此本次未强制增加低保真求解。借鉴 Karpathy autoresearch 的固定评价、保留和回退。工程阈值为本项目启发式设定，三篇论文均未验证本项目阈值。
+
+
+## Read-only review and shorter trials
+
+A raw task requests response-v1 under `autonomy.trial_policy`. The top-level `trial_policy` is also recognized. The compiled ordinary task needs an existing grant, `revision.authorized`, the improvement plan and the frozen policy digest. Use the effective task returned by the build. A policy name alone grants nothing. Never backfill a missing snapshot.
+
+For a prepared correction pool only, the optional `improvement.trial_costs` maps an existing candidate SHA-256 to `elapsed_s` from a comparable full run including save and reopen, its `source`, a `prediction` and a `falsifier`. Freeze this before first submission. These are declared estimates, not independent runtime verification. Without complete evidence use the historical conservative estimate. An eligible distinct domain is preferred after a rejection. The cost plus reserve must fit strictly within the remaining budget. No candidate, permission, model or budget is created by estimating cost.
+
+When time or valid changes run out, inspect `next_review` and the immutable next-review request. Compare signed deviations and conditional physical scales, then verify selections from saved results. Unconfirmed convergence precludes fitting the affected result. A read-only request can be dispatched to two separate research calls when the frozen policy, original grant, agent settings and clocks allow. The second call challenges the first. Neither call can submit a job or change a target. A pending or unavailable agent leaves the evidence request for follow-up. No automatic new project round is authorized.
+
+For a case directory with a sealed original ledger and independently verified results, run `python -m server.next_review TASK_JSON` on the original task. This reads frozen metrics, parent and revision receipts and stored quantities. It prints a diagnostic summary without creating workflow records or opening a solver. It does not recover missing fields from native files or prove the identity of pressure selections. Unverified or incompatible history must be reconciled separately.

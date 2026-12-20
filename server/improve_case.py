@@ -158,6 +158,8 @@ def run(path, execute=False, *, supplement=None):
             except (OSError,ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
                 out.pop("round_reviews",None)
                 out["review_error"]=str(exc)
+        from .next_review import attach
+        attach(folder,source_doc,report,out,execute)
         data = wf.encode(out)
         journal = folder / "improvements"
         journal.mkdir(exist_ok=True)
@@ -316,6 +318,7 @@ def run(path, execute=False, *, supplement=None):
                 return finish("REVISION_MISMATCH")
         trial, error = assess(doc, row, point)
         trial["method"] = method
+        trial["elapsed_s"]=max(0,row["finished_ns"]-row.get("started_ns",first))/1e9
         out["history"].append(trial)
         if error and (dynamic or row is base or row["state"]=="TIMEOUT" or row.get("submissions")!=1
                       or row.get("stop_requested_ns") is not None
@@ -351,6 +354,7 @@ def run(path, execute=False, *, supplement=None):
         if index < len(rows):
             row = rows[index]
             continue
+        out["comparable_trial_s"]=estimate/1e9
         remaining = managed_job.remaining(end)
         out["remaining_s"] = max(remaining, 0) / 1e9
         if remaining <= 0:
