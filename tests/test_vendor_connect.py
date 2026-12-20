@@ -12,6 +12,13 @@ from unittest.mock import MagicMock, patch
 from server import cli, standalone, vendor_connect as vc
 
 
+def setUpModule():
+    # _assigned returns None off the enrolled host. Never pass it as a hostname.
+    assignments = patch.multiple(vc, PC7="FIXTURE-A", PC8="FIXTURE-B", PC9="FIXTURE-C")
+    assignments.start()
+    unittest.addModuleCleanup(assignments.stop)
+
+
 class Entries(unittest.TestCase):
     def test_isolated_project_dispatch(self):
         script = Path(__file__).resolve().parents[1]/"scripts/project_cli.py"

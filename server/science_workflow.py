@@ -174,10 +174,18 @@ def run(path, execute=False, built=False, *, supplement=None):
         "metrics": metrics,
         "artifact": artifact,
     }
+    pair = "paired_nu" in doc
+    if pair:
+        from .paired_nu import validate
+        if not ready or not plan_path or (root / plan["case"]).resolve().parent != root:
+            raise ValueError("paired Nu requires a prepared local case")
+        binding["paired_nu"] = validate(doc, plan, root)
+        if asset_hash != plan["case_sha256"]:
+            raise ValueError("paired Nu input changed")
     from .trial_policy import enabled
     if enabled(doc):
         binding["trial_policy_sha256"] = digest(doc["improvement"])
-    undefined = undefined_metrics(metrics)
+    undefined = [] if pair else undefined_metrics(metrics)
     if "after_prepared" in doc.get("improvement",{}):
         from .adaptive_channel import contract
         binding["after_prepared"]=contract(root,doc)
@@ -374,8 +382,8 @@ def run(path, execute=False, built=False, *, supplement=None):
     check(
         "A01",
         "指标定义",
-        undefined if metrics else ["缺对标项"],
-        metrics,
+        undefined,
+        binding["paired_nu"] if pair else metrics,
         "补齐指定指标和统计口径",
     )
     check(
@@ -440,7 +448,7 @@ def run(path, execute=False, built=False, *, supplement=None):
     stage(
         "A07",
         "逐项评价",
-        "PASS" if passed else "RETRY" if closed else "NOT_RUN",
+        "PAIR_PENDING" if pair and closed else "PASS" if passed else "RETRY" if closed else "NOT_RUN",
         scores,
         "从已保存解核对提取" if closed and not passed else "",
     )
@@ -495,10 +503,14 @@ def run(path, execute=False, built=False, *, supplement=None):
         if changed
         else "POSTHOC"
         if posthoc and closed
+        else "PAIR_PENDING"
+        if pair and closed
         else "REVIEW"
         if closed
         else state
     )
+    if report["verdict"] == "PAIR_PENDING":
+        report["next"] = ["单案不可评分，待两案独立重开后使用 paired_nu 核验"]
     if report["verdict"] == "INPUT_CHANGED":
         report["next"] = ["保留原结果，恢复提交时的参数、原生文件及指标定义，禁止重投"]
     if closed and not posthoc and not changed and native.get("solver")=="fluent" and events["termination"]=="UNKNOWN" and "iteration_limit" in native.get("returned",{}):
@@ -509,6 +521,8 @@ def run(path, execute=False, built=False, *, supplement=None):
         folder=supplement.folder
     from .trial_policy import continuation
     report["correction_entry"] = continuation(doc,report,execute)
+    from .review_handoff import review
+    report["review_handoff"] = review(doc, report, native, execute)
     publish(folder, report, doc)
     if closed and not changed and supplement is None:
         try:

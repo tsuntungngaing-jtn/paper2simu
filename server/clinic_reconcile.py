@@ -16,6 +16,17 @@ def seal(row):
         if row["state"]=="CLOSED":row["state"]="HOLD_WRITE"
 
 def inspect(row,folder):
+    return _inspect(row, folder, original_pair=False)
+
+
+def inspect_pair_member(row, folder):
+    # Only for the original on-disk dataset, never for moved/copy reconciliation.
+    if folder.resolve(strict=True) != Path(row["folder"]).resolve(strict=True):
+        raise ValueError("wrong original dataset")
+    return _inspect(row, folder, original_pair=True)
+
+
+def _inspect(row,folder,*,original_pair):
     folder=folder.resolve(strict=True)
     out=dict(ledger_state=row.get("state"),execution_performed=False,retry_authorized=False,
         deadline_elapsed=None,classification="HOLD_RECONCILE")
@@ -75,10 +86,17 @@ def inspect(row,folder):
              and raw["additional_iterations"]==0 and rb["iteration_evidence"]=="MEASURED_ZERO","unknown reopen count")
         need(read("returned.json")==r["returned"] and read("ready.json")==r["ready"],"changed telemetry")
         from .round_events import converged
-        need(r["returned"].get("iteration_source")!="session-v1","requires stream-specific audit")
-        need(converged(dict(r,folder=str(folder))),"no converged native evidence")
-        count=r["returned"]["iteration_delta"]
-        need(type(count) is int and count>0 and raw["iterations_before"]==read("iteration-output.json")["after"],"native count")
+        if r["returned"].get("iteration_source")=="session-v1":
+            from .fluent_trace import verified
+            need(original_pair, "requires stream-specific audit")
+            count, done = verified(dict(r, folder=str(folder))) or (None, False)
+            need(done and row["stream_binding"] == r["stream_binding"], "unverified iteration stream")
+            after = count
+        else:
+            need(converged(dict(r,folder=str(folder))),"no converged native evidence")
+            count=r["returned"]["iteration_delta"]
+            after=read("iteration-output.json")["after"]
+        need(type(count) is int and count>0 and raw["iterations_before"]==after,"native count")
         out.update(classification="MATCHED_RECEIPTS" if row.get("terminal_sha256") and row["state"]=="CLOSED"
                    else "RECOVERABLE_EVIDENCE_REVIEW",actual_iterations=count)
     except (ValueError,KeyError,OSError,TypeError,AttributeError) as exc:

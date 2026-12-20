@@ -10,6 +10,7 @@ from server import duct231, fluent_round as fr
 def session_fixture():
     from types import SimpleNamespace
     session = MagicMock()
+    session.get_fluent_version.return_value = "23.1.0"
     settings = session.settings
     setup = settings.setup
     setup.models.viscous.model.return_value = 'laminar'
