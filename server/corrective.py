@@ -226,6 +226,11 @@ def run(path, report, folder, doc, out, finish, execute):
             out["best"] = None
             return finish("CHECKPOINT_CHANGED")
         trial, error = loop.assess(science,row,point)
+        from .trial_policy import enabled
+        if enabled(doc) and not error and trial["events"].get("reopen") != "VERIFIED":
+            trial.pop("residuals",None)
+            trial.pop("objective",None)
+            error="REOPEN_NOT_VERIFIED"
         trial["method"] = "baseline" if row is base else pool[stamp][1]["domain"]
         trial["decision"] = "INVALID" if error else "REVERT"
         out["history"].append(trial)
@@ -322,6 +327,12 @@ def run(path, report, folder, doc, out, finish, execute):
                            or cfg.get("research_agent") is True
                            or (report["binding"].get("approval_key") and doc.get("template_type")=="channel"
                                and cfg.get("research_agent",True) is True))
+            routing = note.get("response_policy", {})
+            if error=="REOPEN_NOT_VERIFIED":
+                return finish("DIAGNOSE",reason=error)
+            if routing.get("route")=="review_definition" and method=="DIAGNOSE":
+                out["diagnostic"]=routing
+                agent_route=False
             if agent_route and not selected_control and (execute or replay):
                 if not replay and (not req.get("stop_receipt") or not (root/req["stop_receipt"]).is_file()):
                     return finish("STOP_RECEIPT_UNAVAILABLE")
@@ -347,6 +358,14 @@ def run(path, report, folder, doc, out, finish, execute):
                 note["changed_fields"] = sorted(k for k in point if point[k]!=out["best"]["point"][k])
                 if note["changed_fields"]:
                     note["field"] = note["changed_fields"][0]
+            if enabled(doc):
+                # Replay uses the original finish timestamp, never a fresh clock.
+                note["trial_plan"] = dict(
+                    method=method, prior_asset=stamp, deadline_ns=end,
+                    remaining_at_checkpoint_ns=end-row["finished_ns"], estimated_ns=budget,
+                    prediction=routing.get("prediction", "Resolve observed discrepancy: "+method),
+                    falsifier=routing.get("falsifier", "Unresolved discrepancy or invalid reopened result"),
+                    next_check=routing.get("next_check"))
             note.update(contract=contract,point=point,method=method)
             record = folder/("decision-"+wf.digest(note)+".json")
             if replay and not record.is_file():
