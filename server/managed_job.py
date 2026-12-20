@@ -16,6 +16,34 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def recovery():
+    owner=binding.get()
+    return getattr(owner,"recovery",None)
+
+
+def ceiling(base):
+    record=recovery()
+    if record:
+        require(base["terminal_sha256"]==record["parent"] and
+                base["deadline_ns"]==record["deadline_ns"],"CHANGED_RECOVERY_PARENT")
+        return record["end_tick"]
+    return base["watch_end_tick"]
+
+
+def remaining(deadline):
+    left=deadline-time.time_ns()
+    clock=recovery()
+    return min(left,clock["end_tick"]-time.perf_counter_ns()) if clock else left
+
+
+def stop_path(root, ref):
+    record=recovery()
+    if record:
+        require(ref=="stop-drill/stop.json" and root==binding.get().root,"UNBOUND_REBOOT_DRILL")
+        return root/("stop-drill-"+files.content_digest(record))/"stop.json"
+    return root/ref
+
+
 def check_drill(task, base):
     """Protect the drill itself, including calls outside the stdio service."""
     owner=binding.get()
@@ -25,7 +53,7 @@ def check_drill(task, base):
             and base and owner.parent and owner.parent==base["terminal_sha256"],
             "STOP_DRILL_NOT_ENROLLED")
     owner.check(base,base)
-    require(time.time_ns()<base["deadline_ns"] and time.perf_counter_ns()<base["watch_end_tick"],
+    require(time.time_ns()<base["deadline_ns"] and time.perf_counter_ns()<ceiling(base),
             "EXPIRED")
 
 

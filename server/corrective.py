@@ -3,6 +3,7 @@ from pathlib import Path
 import time
 import os
 
+from . import managed_job
 from . import failed_diagnosis, local_cases as local, revision_assets, round_events
 from . import science_workflow as wf
 from .science_review import number
@@ -262,7 +263,7 @@ def run(path, report, folder, doc, out, finish, execute):
             continue
         if out["best"] and all(v["status"]=="PASS" for v in out["best"]["scores"].values()):
             return finish("CONDITIONAL_PASS")
-        left = end-time.time_ns()
+        left = managed_job.remaining(end)
         out["remaining_s"] = max(left,0)/1e9
         if not replay and left<=0:
             return finish("EXPIRED")
@@ -334,7 +335,7 @@ def run(path, report, folder, doc, out, finish, execute):
                 out["diagnostic"]=routing
                 agent_route=False
             if agent_route and not selected_control and (execute or replay):
-                if not replay and (not req.get("stop_receipt") or not (root/req["stop_receipt"]).is_file()):
+                if not replay and (not req.get("stop_receipt") or not managed_job.stop_path(root,req["stop_receipt"]).is_file()):
                     return finish("STOP_RECEIPT_UNAVAILABLE")
                 if wf.read(path)!=doc:
                     return finish("INPUT_CHANGED")
@@ -350,7 +351,7 @@ def run(path, report, folder, doc, out, finish, execute):
                         same_scores=scores==trial["scores"],scope="SAVED_READBACK_ONLY",
                         unresolved="Confirm sections, weights and window against source before another trial")
                 reread = reread or note["agent"].get("reread",False)
-                if not replay and time.time_ns()+budget>=end:
+                if not replay and managed_job.remaining(end)<=budget:
                     return finish("INSUFFICIENT_TIME")
             if controls and point and not selected_control:
                 point={**{k:trial["point"][k] for k in impl.initial(doc)},**point}
@@ -386,9 +387,9 @@ def run(path, report, folder, doc, out, finish, execute):
             if not replay:
                 if not execute:
                     return finish("CORRECTION_PROPOSED")
-                if not req.get("stop_receipt") or not (root/req["stop_receipt"]).is_file():
+                if not req.get("stop_receipt") or not managed_job.stop_path(root,req["stop_receipt"]).is_file():
                     return finish("STOP_RECEIPT_UNAVAILABLE")
-                if wf.read(path)!=doc or time.time_ns()+budget>=end:
+                if wf.read(path)!=doc or managed_job.remaining(end)<=budget:
                     return finish("INPUT_CHANGED" if wf.read(path)!=doc else "INSUFFICIENT_TIME")
                 revision_assets.immutable(lock,wf.encode({"contract":contract}).encode())
             try:
@@ -414,7 +415,7 @@ def run(path, report, folder, doc, out, finish, execute):
         out["proposal"] = item
         if not execute:
             return finish("CORRECTION_PROPOSED")
-        if not req.get("stop_receipt") or not (root/req["stop_receipt"]).is_file():
+        if not req.get("stop_receipt") or not managed_job.stop_path(root,req["stop_receipt"]).is_file():
             return finish("STOP_RECEIPT_UNAVAILABLE")
         if wf.read(path)!=doc:
             return finish("INPUT_CHANGED")
@@ -426,7 +427,7 @@ def run(path, report, folder, doc, out, finish, execute):
                        reason=req["reason"]+" / "+item["domain"]+" / "+item["source"])
         revision_assets.immutable(task,wf.encode(dict(doc,plan=sibling.name,revision=request)).encode())
         finish("REQUESTED")
-        if time.time_ns()+budget>=end:
+        if managed_job.remaining(end)<=budget:
             return finish("INSUFFICIENT_TIME")
         receipt = case_revision.run(sibling,True,task,
             correction=guard,contract=contract)

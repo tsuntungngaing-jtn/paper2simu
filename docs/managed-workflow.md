@@ -26,7 +26,13 @@ Call `workflow_run(operation_id, enrollment_sha256)` using the exact profile val
 
 ## Clock continuity
 
-On resume the service verifies the parent and all children before considering work. The original absolute deadline and monotonic ceiling can each end the case. The service checks the latest local System kernel startup event (Kernel-General 12) and, when recorded, its sealed record ID and timestamp. For older rows it checks that startup predates first submission and the monotonic clock has reached the original start. Missing evidence, a later boot, or an impossible clock sample holds continuation before any drill or trial. A restart cannot renew the budget. This change provides no cross-boot recovery. Status polling only describes the service request.
+An approved `workflow_run` request automatically reconciles the enrolled task. Polling cannot launch work. After a Windows restart the host must be available and invoke the same approved request. The service installs no startup hook and makes no changes to host permissions.
+
+For ordinary managed COMSOL, the service checks the sealed baseline and every revision, Job closure and guard receipts, independent JVM readback, solver route, operator, pinned inputs and original clock. An incomplete release or a job spanning kernel startup requires reconciliation. Only a previously closed parent can be resumed. This includes eligible original S09 profiles via the resume-only registration described above. The service never resubmits the baseline.
+
+- Within one boot both original deadlines still apply. Across boots the original absolute deadline remains first submission plus four hours, including downtime. The old monotonic reading stays in the parent ledger. A new boot-specific record limits the current monotonic budget to the earlier of the UTC remainder and the conservative remainder estimated from kernel startup plus system uptime. Repeated requests reuse that ceiling. Missing or inconsistent evidence holds work. An expired budget cannot be renewed.
+- The original task must permit a viable trial, response-v1 and the standard stop path. An approved `--drill` enrollment is required. The independent stop test runs in a separate boot-specific directory. The worker must demonstrate advancing steps, an observed guard cutoff, exit 124 and no remaining members. Recheck the protected drill evidence before releasing a revision. Old drill receipts and interrupted drills cannot authorize the new boot. R4 signatures bind the recovery clock and revision approval also binds the drill digest.
+- The service returns `clock=RECONCILED_AFTER_BOOT` for a reconciled review. Inspect the resulting scientific state and new submission count. No parameter authorization, geometry assumption or pressure definition is added by reconciling the clock. Fluent keeps its existing cross-boot hold.
 
 ## Paired Fluent results
 

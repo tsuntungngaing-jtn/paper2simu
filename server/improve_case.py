@@ -9,6 +9,7 @@ from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
+from . import managed_job
 from . import assumption_search as search
 from . import case_revision, local_cases, revision_assets, round_events
 from . import science_workflow as wf
@@ -350,7 +351,7 @@ def run(path, execute=False, *, supplement=None):
         if index < len(rows):
             row = rows[index]
             continue
-        remaining = end - time.time_ns()
+        remaining = managed_job.remaining(end)
         out["remaining_s"] = max(remaining, 0) / 1e9
         if remaining <= 0:
             return finish("EXPIRED")
@@ -384,7 +385,7 @@ def run(path, execute=False, *, supplement=None):
                     return finish("BUILD_REQUIRED", proposal=point, method=method)
                 if dynamic and execute:
                     req=doc["revision"]
-                    if not (root/req["stop_receipt"]).is_file():
+                    if not managed_job.stop_path(root,req["stop_receipt"]).is_file():
                         return finish("STOP_RECEIPT_UNAVAILABLE")
                     ac.clock(base)
                     until=min(end,time.time_ns()+base["watch_end_tick"]-time.perf_counter_ns())-estimate-int(reserve*10**9)
@@ -428,7 +429,7 @@ def run(path, execute=False, *, supplement=None):
             return finish("NO_REVISION_AUTHORITY")
         if req.get("parent_sha256", parent) != parent or req.get("input_sha256"):
             return finish("SPECIFIC_REVISION_ONLY")
-        if not req.get("stop_receipt") or not (root / req["stop_receipt"]).is_file():
+        if not req.get("stop_receipt") or not managed_job.stop_path(root,req["stop_receipt"]).is_file():
             return finish("STOP_RECEIPT_UNAVAILABLE", proposal=point)
         if (
             wf.read(path) != source_doc
@@ -474,7 +475,7 @@ def run(path, execute=False, *, supplement=None):
                 or local_cases.fr._hash(root / plan["case"]) != parent
             ):
                 return finish("INPUT_CHANGED")
-            if time.time_ns() + estimate + int(reserve * 10**9) >= end:
+            if managed_job.remaining(end) <= estimate + int(reserve * 10**9):
                 return finish("INSUFFICIENT_TIME")
         # Match case_revision.request before hashing the child, without mutating the baseline.
         child_plan = plan
@@ -504,7 +505,7 @@ def run(path, execute=False, *, supplement=None):
             folder / ("candidate-" + stamp + ".json"), wf.encode(info).encode()
         )
         finish("REQUESTED", pending=info)
-        if time.time_ns() + estimate + int(reserve * 10**9) >= end:
+        if managed_job.remaining(end) <= estimate + int(reserve * 10**9):
             return finish("INSUFFICIENT_TIME")
         try:
             if supplement is not None:supplement.alive()

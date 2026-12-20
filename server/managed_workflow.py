@@ -53,6 +53,56 @@ def check_generation(row, marker):
             "CLOCK_DISCONTINUITY")
 
 
+def uptime_ns():
+    import ctypes
+    read=ctypes.WinDLL("kernel32").GetTickCount64
+    read.restype=ctypes.c_ulonglong
+    return read()*1_000_000
+
+
+def reconcile_boot(owner, rows):
+    """Called under exclusive ownership after every parent/child receipt has passed audit."""
+    base=rows[0]
+    boot=owner.boot
+    start=boot["started_ns"]
+    if start<=base["first_submit_ns"]:
+        for row in rows:
+            check_generation(row,boot)
+        return
+    require(base["solver"]=="comsol","BOOT_CHANGED")
+    require(base["finished_ns"]<start and start<=time.time_ns(),"BOOT_OVERLAPS_JOB")
+    require(not base.get("workflow_boot") or base["workflow_boot"]["started_ns"]<=base["first_submit_ns"],
+            "INVALID_PARENT_BOOT")
+    path=owner.folder/("clock-"+wf.digest(boot)+".json")
+    require(path.resolve()==path,"UNSAFE_CLOCK_PATH")
+    scope=dict(boot=boot,parent=base["terminal_sha256"],owner=owner.key,
+               deadline_ns=base["deadline_ns"])
+    tick=time.perf_counter_ns()
+    now=time.time_ns()
+    # Startup is logged after kernel start. This conservative bound can only shorten a trial.
+    elapsed=uptime_ns()
+    require(start<=now and elapsed>=0,"CLOCK_DISCONTINUITY")
+    if max(now,start+elapsed)>=scope["deadline_ns"]:
+        raise TimeoutError("EXPIRED")
+    if path.exists():
+        record=wf.read(path)
+    else:
+        from .revision_assets import immutable
+        record=dict(scope,utc_ns=now,tick=tick,uptime=elapsed,end_tick=tick+scope["deadline_ns"]-max(now,start+elapsed))
+        immutable(path,wf.encode(record).encode())
+    require(record==dict(scope,utc_ns=record["utc_ns"],tick=record["tick"],
+                         uptime=record["uptime"],end_tick=record["tick"]+scope["deadline_ns"]-max(record["utc_ns"],start+record["uptime"]))
+            and start<=record["utc_ns"]<=now and 0<record["tick"]<=tick and 0<=record["uptime"]<=elapsed,
+            "CHANGED_RECOVERY_CLOCK")
+    for row in rows[1:]:
+        if row["finished_ns"]<start:
+            require(row.get("workflow_boot")!=boot,"CLOCK_DISCONTINUITY")
+        else:
+            require(row["revision_submit_ns"]>=start and row.get("workflow_boot")==boot
+                    and row.get("recovery_clock")==record,"UNBOUND_RECOVERED_JOB")
+    owner.recovery=record
+
+
 def audit(row, root):
     folder = Path(row["folder"]).resolve(strict=True)
     require(folder.parent == root / ".paper2simu-local" and row.get("terminal_sha256")
@@ -61,6 +111,7 @@ def audit(row, root):
     sealed = wf.read(folder / "terminal-c2.json")
     require(sha(folder / "terminal-c2.json") == row["terminal_sha256"] and
             row.get("workflow_boot")==sealed.get("workflow_boot") and
+            row.get("recovery_clock")==sealed.get("recovery_clock") and
             all(row.get(k) == v for k, v in sealed.items()), "CHANGED_TERMINAL")
     result = clinic_reconcile.inspect_pair_member(row, folder)
     if row["solver"] == "comsol":
@@ -81,12 +132,14 @@ class Enrollment:
         self.folder = root/".paper2simu-science"/wf.digest(list(self.identity[:2]))[:24]
         self.parent = None
         self.boot = None
+        self.recovery = None
 
     def check(self, row, base):
         require(lc.identity(row) == self.identity and row["solver"] == self.plan["solver"]
                 and row["first_submit_ns"] == base["first_submit_ns"]
                 and row["deadline_ns"] == base["deadline_ns"]
-                and row["watch_end_tick"] == base["watch_end_tick"]
+                and row["watch_end_tick"] == (row["recovery_clock"]["end_tick"]
+                    if row is not base and row.get("recovery_clock") else base["watch_end_tick"])
                 and row["deadline_ns"]-row["first_submit_ns"] == lc.FOUR_HOURS_NS,
                 "CHANGED_IDENTITY_OR_CLOCK")
         if row is base:
@@ -122,14 +175,18 @@ class Enrollment:
                 self.check(child,base)
         if base is not None:
             require(self.boot is not None,"BOOT_EVIDENCE_UNAVAILABLE")
-            check_generation(base,self.boot)
+            if self.recovery:
+                require(row["watch_end_tick"]==managed_job.ceiling(base),"CHANGED_RECOVERY_CLOCK")
+                row["recovery_clock"]=self.recovery
+            else:
+                check_generation(base,self.boot)
         if self.boot is not None:
             row["workflow_boot"]=self.boot
         row["workflow_owner"] = self.key
 
 
 def expired(row):
-    return time.time_ns() >= row["deadline_ns"] or time.perf_counter_ns() >= row["watch_end_tick"]
+    return time.time_ns() >= row["deadline_ns"] or time.perf_counter_ns() >= managed_job.ceiling(row)
 
 
 @contextmanager
@@ -215,7 +272,7 @@ def run(owner):
     if rows:
         for row in rows:
             owner.check(row,rows[0])
-        if expired(rows[0]):
+        if time.time_ns()>=rows[0]["deadline_ns"]:
             return dict(state="EXPIRED",deadline_ns=rows[0]["deadline_ns"])
     else:
         require(owner.cfg["action"]=="RUN_AND_REVIEW","ORIGINAL_LEDGER_REQUIRED")
@@ -226,10 +283,17 @@ def run(owner):
             raise
         # No additional baseline admission gate. Hold continuation if unavailable.
         owner.boot=None
-    for row in rows:
-        check_generation(row,owner.boot)
+    if rows:
+        try:
+            reconcile_boot(owner,rows)
+        except TimeoutError as exc:
+            if str(exc)!="EXPIRED":
+                raise
+            return dict(state="EXPIRED",deadline_ns=rows[0]["deadline_ns"])
     token=managed_job.binding.set(owner)
     try:
+        if rows and expired(rows[0]):
+            return dict(state="EXPIRED",deadline_ns=rows[0]["deadline_ns"])
         report, _=wf.run(task,execute=not rows,built=False)
         current=campaign.ledger_rows(task)
         result=dict(state=report["verdict"],native_state=report["native_state"],
@@ -262,15 +326,25 @@ def run(owner):
         if not trial_policy.enabled(doc):
             return dict(result,state="RESPONSE_POLICY_REQUIRED")
         from .review_handoff import review
-        handoff=review(doc,report,base,True)
+        if owner.recovery:
+            result.update(clock="RECONCILED_AFTER_BOOT",end_tick=managed_job.ceiling(base))
+        handoff=review(doc,report,dict(base,watch_end_tick=managed_job.ceiling(base)),True)
         if handoff["action"]!="REVIEW_TRIAL":
             return dict(result,state=handoff["action"])
         require(owner.boot is not None,"BOOT_EVIDENCE_UNAVAILABLE")
-        check_generation(base,owner.boot)
+        if not owner.recovery:
+            check_generation(base,owner.boot)
         ref=doc["revision"].get("stop_receipt")
         if not ref:
             return dict(result,state="STOP_RECEIPT_UNBOUND")
-        if not (owner.root/ref).is_file():
+        if owner.recovery:
+            require(ref=="stop-drill/stop.json","UNBOUND_REBOOT_DRILL")
+            require(owner.cfg.get("allow_stop_drill") is True,"STOP_DRILL_NOT_ENROLLED")
+            from .improve_case import run as preview
+            proposal=preview(task,False)
+            if proposal["state"] not in ("PROPOSED","CORRECTION_PROPOSED"):
+                return dict(result,state=proposal["state"],correction=proposal)
+        if not managed_job.stop_path(owner.root,ref).is_file():
             if not owner.cfg.get("allow_stop_drill") is True:
                 return dict(result,state="STOP_DRILL_NOT_ENROLLED")
             if ref!="stop-drill/stop.json":

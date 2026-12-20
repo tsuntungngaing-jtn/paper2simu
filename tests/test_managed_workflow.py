@@ -29,7 +29,7 @@ with patch('server.local_research.discover',return_value=Path.cwd()),patch(
     w.worker('independent')
 """
 
-@pytest.mark.parametrize("legacy",[False,True])
+@pytest.mark.parametrize("legacy",[False,True,"reboot"])
 def test_loop(tmp_path,monkeypatch,request,legacy):
     from server import java_study_stop
     from test_case_revision import synthetic_stop
@@ -90,7 +90,7 @@ def test_loop(tmp_path,monkeypatch,request,legacy):
         base,=m.campaign.ledger_rows(t.task)
         with monkeypatch.context() as patch:
             patch.setattr(m,"boot_marker",lambda:dict(record=42,started_ns=base["first_submit_ns"]+1))
-            assert service.work("a")==dict(state="HOLD_RECONCILE",reason="BOOT_CHANGED")
+            assert service.work("a")==dict(state="HOLD_RECONCILE",reason="BOOT_OVERLAPS_JOB")
             assert not (root/"stop-drill").exists()
         def unavailable():
             raise ValueError("BOOT_EVIDENCE_UNAVAILABLE")
@@ -105,6 +105,15 @@ def test_loop(tmp_path,monkeypatch,request,legacy):
             patch.setattr(m,"expired",lambda row:True)
             assert service.work("a")["state"]=="EXPIRED"
         assert len(m.campaign.ledger_rows(t.task))==1
+        if legacy=="reboot":
+            boot=dict(record=43,started_ns=base["finished_ns"]+1)
+            monkeypatch.setattr(m,"boot_marker",lambda:boot)
+            monkeypatch.setattr(m,"uptime_ns",lambda:10**8)
+            monkeypatch.setattr(java_study_stop,"ensure",original_ensure)
+            monkeypatch.setattr(m.lc,"command",lambda mode:cmd if mode=="independent" else
+                                [sys._base_executable,"-I","-c",DRILL])
+            (root/"stop-drill").mkdir()
+            (root/"stop-drill"/"stop.json").write_text("{}")
     pytest.importorskip("mcp")
     api=m.create(service)
     assert {tool.name for tool in asyncio.run(api.list_tools())}=={"workflow_run","workflow_status"}
@@ -115,6 +124,30 @@ def test_loop(tmp_path,monkeypatch,request,legacy):
     result=service.future.result()
     assert result["state"]=="CONDITIONAL_PASS",result
     rows=m.campaign.ledger_rows(t.task)
+    if legacy=="reboot":
+        assert result["clock"]=="RECONCILED_AFTER_BOOT"
+        assert all(row["watch_end_tick"]==result["end_tick"] for row in rows[1:])
+        assert all(row["workflow_boot"]==boot for row in rows[1:])
+        assert rows[0]==base
+        proof,=root.glob("stop-drill-*/stop.json")
+        assert m.wf.read(proof)["fixture"]["exit_code"]==124
+        with m.enrolled(file,key,"a") as owner:
+            owner.boot=boot
+            m.reconcile_boot(owner,rows)
+            token=m.managed_job.binding.set(owner)
+            try:
+                with monkeypatch.context() as patch:
+                    patch.setattr(java_study_stop,"_approval",lambda *args:lambda:"different")
+                    with pytest.raises(ValueError,match="changed stop authorization"):
+                        java_study_stop.verify_recovery_stop(proof,m.wf.read(proof),base)
+                native=proof.parent/"NativeRecipe.java"
+                original=native.read_bytes()
+                native.write_bytes(b"changed")
+                with pytest.raises(ValueError,match="changed drill evidence"):
+                    java_study_stop.verify_recovery_stop(proof,m.wf.read(proof),base)
+                native.write_bytes(original)
+            finally:
+                m.managed_job.binding.reset(token)
     assert len(rows)>1 and all(x["independent_pid"] for x in rows)
     assert result["parent_job"]==rows[0]["job_root_pid"]
     assert result["correction"]["best"]["point"]=={"r":0.6}
@@ -182,3 +215,46 @@ def test_boot_clock_separation(monkeypatch):
     clock.time_ns=lambda:103*hour
     clock.perf_counter_ns=lambda:71*hour
     assert m.expired(row)
+
+DRILL=r"""
+import json,os,pathlib,subprocess,sys,time
+p=pathlib.Path
+d=p.cwd()/"test-worker"
+d.mkdir()
+proc=subprocess.Popen([sys.executable,"-I","-c","import time;time.sleep(60)"])
+p("ready.tmp").write_text(json.dumps(dict(pid=os.getpid(),java_pid=proc.pid,folder=str(d))))
+p("ready.tmp").rename("ready.json")
+while not p("release.json").exists():time.sleep(.02)
+(d/"progress.log").write_text("1 0.01 1e-2 4\n7 0.02 1e-3 4\n")
+proc.wait()
+"""
+
+
+def test_reboot_preserves_ceiling_and_refuses_ambiguous_history(monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    hour=3600*10**9
+    base=dict(solver="comsol",first_submit_ns=hour,finished_ns=hour+1,
+              deadline_ns=5*hour,terminal_sha256="parent",watch_end_tick=71*hour)
+    boot=dict(record=2,started_ns=2*hour)
+    owner=SimpleNamespace(folder=tmp_path,key="key",boot=boot)
+    clock=SimpleNamespace(time_ns=lambda:4*hour,perf_counter_ns=lambda:2*hour)
+    monkeypatch.setattr(m,"time",clock)
+    monkeypatch.setattr(m,"uptime_ns",lambda:2*hour)
+    m.reconcile_boot(owner,[base])
+    assert owner.recovery["end_tick"]==3*hour
+    clock.perf_counter_ns=lambda:2*hour+100
+    m.reconcile_boot(owner,[base])
+    assert owner.recovery["end_tick"]==3*hour
+    clock.time_ns=lambda:4*hour-1
+    with pytest.raises(ValueError,match="CHANGED_RECOVERY_CLOCK"):
+        m.reconcile_boot(owner,[base])
+    clock.time_ns=lambda:4*hour
+    with pytest.raises(ValueError,match="UNBOUND_RECOVERED_JOB"):
+        m.reconcile_boot(owner,[base,dict(finished_ns=3*hour,revision_submit_ns=hour)])
+    monkeypatch.setattr(m,"uptime_ns",lambda:3*hour)
+    with pytest.raises(TimeoutError,match="EXPIRED"):
+        m.reconcile_boot(owner,[base])
+    folder=tmp_path/".paper2simu-local"/"revision-x"
+    folder.mkdir(parents=True)
+    with pytest.raises(ValueError,match="RECONCILE_ONLY"):
+        m.audit(dict(folder=str(folder),state="SUBMITTED",terminal_sha256="x"),tmp_path)

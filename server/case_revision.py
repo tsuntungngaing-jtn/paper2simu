@@ -9,6 +9,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from . import managed_job
 from . import local_cases as local
 from .science_review import checked_scores
 from .science_workflow import digest, read, undefined_metrics
@@ -136,11 +137,14 @@ def request(parent, task, plan, base, stamp):
         raise ValueError("revision reason or input binding mismatch")
     if req.get("authorized") is not True:
         raise ValueError("no authorized revision in task")
-    ref = parent / req.get("stop_receipt", "")
+    ref = managed_job.stop_path(parent,req.get("stop_receipt", ""))
     if not ref.is_file():
         raise ValueError("missing matching independent stop evidence")
     proof = read(ref)
     proof_hash = local.fr._hash(ref)
+    if managed_job.recovery():
+        from .java_study_stop import verify_recovery_stop
+        verify_recovery_stop(ref,proof,base)
     original = read(Path(base["folder"]) / "plan.json")
     expected = (
         original.get("version") or original.get("root") or "comsol-standalone-default"
@@ -352,7 +356,7 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
             row["parent_state"] = base["state"]
             row["parent_binding"] = correction[2]
         if base.get("watch_end_tick") is not None:
-            row["watch_end_tick"]=base["watch_end_tick"]
+            row["watch_end_tick"]=managed_job.ceiling(base)
             if time.perf_counter_ns()>=row["watch_end_tick"]:raise TimeoutError("original clock expired")
         from contextlib import nullcontext
         from . import clinic_approval as approvals, uncertainty_plan as r4
@@ -367,7 +371,9 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
                     raise ValueError("HOLD_APPROVAL changed revision")
                 return approvals.authorize(original,source.parent,research,"REVISION",asset,path,
                     dict(input=base["input_sha256"],deadline=deadline,revision_request=approvals.sha(Path(task)),
-                         snapshot=approvals.sha(source)))
+                         snapshot=approvals.sha(source),
+                         **({"recovery_clock":managed_job.recovery(),"stop":evidence["stop_sha256"]}
+                            if managed_job.recovery() else {})))
             from .c4_loop import wait_for
             proof=wait_for(check,source.parent,deadline,row.get("watch_end_tick"))
             scope=approvals.permit(path,proof,check)

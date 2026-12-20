@@ -6,6 +6,7 @@ import json
 import time
 from pathlib import Path
 
+from . import managed_job
 from . import local_cases
 from .science_inputs import coverage, lookup, reconstruct, render, scan, topology
 from .science_report import publish
@@ -560,7 +561,7 @@ def continue_authorized(path, report, execute):
             return result
     if doc.get("ordinary_recovery") and report["native_state"]=="CLOSED":
         plan,=local_cases.selected(path.parent/doc["plan"])
-        ref=path.parent/doc["revision"]["stop_receipt"]
+        ref=managed_job.stop_path(path.parent,doc["revision"]["stop_receipt"])
         if not ref.is_file() and not doc.get("improvement",{}).get("max_revisions")==0:
             if plan["solver"]=="comsol":
                 from .java_study_stop import ensure
