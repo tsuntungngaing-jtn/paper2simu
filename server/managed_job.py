@@ -17,6 +17,9 @@ def require(ok, reason):
 
 
 def check_open():
+    cancel=getattr(binding.get(),"cancel",None)
+    if cancel is not None and cancel.is_set() is True:
+        raise InterruptedError("OPERATION_STOP")
     closed=getattr(binding.get(),"closed",None)
     if closed is not None and closed.is_set() is True:
         raise InterruptedError("HOST_CLOSED")

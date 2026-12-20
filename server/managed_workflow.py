@@ -183,6 +183,7 @@ class Enrollment:
         if self.boot is not None:
             row["workflow_boot"]=self.boot
         row["workflow_owner"] = self.key
+        self.current_row=row
 
 
 def expired(row):
@@ -376,13 +377,46 @@ def run(owner):
 
 
 class Service:
-    def __init__(self,file,key):
+    def __init__(self,file,key,*,enable_stop=False):
         self.file=Path(file)
         self.key=key
         self.pool=ThreadPoolExecutor(max_workers=1)
         self.lock=threading.Lock()
         self.future=None
         self.closed=threading.Event()
+        self.cancel=threading.Event()
+        self.enable_stop=enable_stop
+        self.token=None
+
+    def stop(self,operation,key,token):
+        import secrets
+        with self.lock:
+            if (not self.token or key!=self.key or operation!=self.operation
+                    or not token.isascii() or not secrets.compare_digest(token,self.token)):
+                return dict(state="WRONG_IDENTITY")
+            if self.future.done():
+                return self.future.result() if self.cancel.is_set() else dict(state="ALREADY_FINISHED")
+            self.cancel.set()
+            return dict(state="STOP_REQUESTED")
+
+    def stopped(self,owner):
+        # Only report a witnessed interruption in this enrollment and request.
+        if owner is not None:
+            rows=campaign.ledger_rows(owner.task)
+            if rows:
+                row=rows[-1]
+                current=getattr(owner,"current_row",{})
+                if (row.get("workflow_owner")==self.key and row.get("state")=="FAILED"
+                        and row.get("job_root_pid")==current.get("job_root_pid")
+                        and row.get("job_created")==current.get("job_created")
+                        and row.get("folder")==current.get("folder")
+                        and row.get("error")=="OPERATION_STOP" and row.get("active_at_close")==0
+                        and row.get("terminal_sha256") and row.get("job_root_pid")):
+                    terminal=Path(row["folder"])/"terminal-c2.json"
+                    require(sha(terminal)==row["terminal_sha256"],"CHANGED_TERMINAL")
+                    return dict(state="OPERATION_STOPPED",active_at_close=0,
+                                terminal_sha256=row["terminal_sha256"],deadline_ns=row.get("deadline_ns"))
+        return dict(state="HOLD_RECONCILE",reason="STOP_WITHOUT_CONFIRMED_JOB_TERMINAL")
 
     def close(self):
         self.closed.set()
@@ -390,16 +424,27 @@ class Service:
             self.pool.shutdown(wait=False,cancel_futures=True)
 
     def work(self,operation):
+        owner=None
         try:
             with enrolled(self.file,self.key,operation) as owner, standalone.exclusive():
                 owner.closed=self.closed
+                owner.cancel=self.cancel
+                if self.cancel.is_set():
+                    return dict(state="STOPPED_BEFORE_RUN")
                 if self.closed.is_set():
                     return dict(state="HOST_CLOSED")
                 result=run(owner)
+                if self.cancel.is_set():
+                    return self.stopped(owner)
                 return dict(state="HOST_CLOSED") if self.closed.is_set() else result
         except Exception as exc:
             if self.closed.is_set():
                 return dict(state="HOST_CLOSED")
+            if self.cancel.is_set():
+                try:
+                    return self.stopped(owner)
+                except Exception:
+                    return dict(state="HOLD_RECONCILE",reason="STOP_EVIDENCE_UNAVAILABLE")
             pending=str(exc).startswith(("HOLD_APPROVAL pending ", "R4 REVIEW: missing "))
             return dict(state="HOLD_APPROVAL" if pending else "HOLD_RECONCILE",reason=str(exc)[:240])
 
@@ -409,12 +454,17 @@ class Service:
         with self.lock:
             if self.closed.is_set():
                 return dict(state="HOST_CLOSED")
+            if self.cancel.is_set():
+                return self.future.result() if self.future.done() else dict(state="STOP_REQUESTED")
             if self.future is None or (start and self.future.done()
                     and self.future.result()["state"]=="HOLD_APPROVAL"):
                 if not start:
                     return dict(state="NO_LOCAL_REQUEST")
+                import secrets
+                self.operation=operation
+                self.token=secrets.token_hex(32) if self.enable_stop else None
                 self.future=self.pool.submit(self.work,operation)
-                return dict(state="QUEUED_ONLY")
+                return dict(state="QUEUED_ONLY",**({"stop_token":self.token} if self.token else {}))
             return self.future.result() if self.future.done() else dict(state="IN_PROGRESS")
 
 
@@ -431,6 +481,12 @@ def create(service):
     def workflow_run(operation_id:str,enrollment_sha256:str)->dict:
         """Run or resume the enrolled ordinary case and its authorized follow-up."""
         return service.call(operation_id,enrollment_sha256,True)
+
+    if getattr(service,"enable_stop",False):
+        @api.tool()
+        def workflow_stop(operation_id:str,enrollment_sha256:str,stop_token:str)->dict:
+            """Explicitly cancel only this accepted request. Poll status for the terminal."""
+            return service.stop(operation_id,enrollment_sha256,stop_token)
 
     return api
 

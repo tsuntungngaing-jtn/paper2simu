@@ -51,6 +51,15 @@ def _inspect(row,folder,*,original_pair):
         out["guard_reason"]=gr["reason"]
         if gr["reason"] in ("OWNER_LOST","DEADLINE"):
             out.update(classification="STOP_REQUEST_ONLY",termination_return=gr["terminated"])
+            name="guard-"+guard["token"]+"-empty.json"
+            if gr["reason"]=="OWNER_LOST" and gr["terminated"] is True and file(name).exists():
+                proof=read(name)
+                need(all(proof[k]==gr[k] for k in ("reason","token","pid","deadline_ns","end_tick"))
+                     and proof["workflow_owner"]==row["workflow_owner"] and bool(row["workflow_owner"])
+                     and proof["job_root_pid"]==guard["job_root_pid"]==row["job_root_pid"]
+                     and type(proof["active_at_close"]) is int and proof["active_at_close"]==0
+                     and proof["empty_observed_ns"]>=gr["returned_ns"],"unbound empty observation")
+                out.update(classification="OWNER_LOST_JOB_EMPTY",active_at_close=0)
             return out
         need(gr["reason"]=="DISARMED","guard error")
         r=read("terminal-c2.json")

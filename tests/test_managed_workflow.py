@@ -29,7 +29,7 @@ with patch('server.local_research.discover',return_value=Path.cwd()),patch(
     w.worker('independent')
 """
 
-@pytest.mark.parametrize("legacy",[False,True,"reboot","close","closed_after_release"])
+@pytest.mark.parametrize("legacy",[False,True,"reboot","close","closed_after_release","explicit"])
 def test_loop(tmp_path,monkeypatch,request,legacy):
     from server import java_study_stop
     from test_case_revision import synthetic_stop
@@ -58,12 +58,12 @@ def test_loop(tmp_path,monkeypatch,request,legacy):
     m.wf.run(t.task,False,True)
     file=tmp_path/"host.json"
     key=m.prepare(t.task,file,drill=True)
-    service=m.Service(file,key)
-    if legacy in ("close","closed_after_release"):
+    service=m.Service(file,key,enable_stop=legacy=="explicit")
+    if legacy in ("close","closed_after_release","explicit"):
         import time
         marker=tmp_path/"running"
         child="from pathlib import Path;import sys,time;Path(sys.argv[1]).touch();time.sleep(60)"
-        if legacy=="closed_after_release":
+        if legacy!="close":
             child="""
 import json,os,time,sys
 from pathlib import Path
@@ -76,21 +76,37 @@ Path(sys.argv[1]).touch()
 time.sleep(60)
 """
         monkeypatch.setattr(m.lc,"command",lambda mode:[sys._base_executable,"-I","-c",child,str(marker)])
-        assert service.call("a",key,True)["state"]=="QUEUED_ONLY"
+        accepted=service.call("a",key,True)
+        assert accepted["state"]=="QUEUED_ONLY"
         try:
             for _ in range(500):
                 if marker.exists():
                     break
                 time.sleep(.01)
             assert marker.exists()
+            if legacy=="explicit":
+                token=accepted["stop_token"]
+                assert service.stop("a",key,"forged")["state"]=="WRONG_IDENTITY"
+                assert service.stop("b",key,token)["state"]=="WRONG_IDENTITY"
+                assert service.call("a",key,False)==dict(state="IN_PROGRESS")
+                api=m.create(service)
+                args=dict(operation_id="a",enrollment_sha256=key,stop_token=token)
+                assert "STOP_REQUESTED" in str(asyncio.run(api.call_tool("workflow_stop",args)))
+                result=service.future.result(timeout=10)
+                assert result["state"]=="OPERATION_STOPPED",result
+                assert service.stop("a",key,token)==service.call("a",key,False)==result
+                base,=m.campaign.ledger_rows(t.task)
+                assert base["active_at_close"]==0 and base["error"]=="OPERATION_STOP"
+                assert result["deadline_ns"]-base["first_submit_ns"]==m.lc.FOUR_HOURS_NS
+                return
         finally:
             service.close()
         assert service.future.result(timeout=10)["state"]=="HOST_CLOSED"
         assert service.call("a",key,True)["state"]=="HOST_CLOSED"
         base,=m.campaign.ledger_rows(t.task)
-        assert base["submissions"]==int(legacy=="closed_after_release")
+        assert base["submissions"]==int(legacy!="close")
         assert base["active_at_close"]==0
-        if legacy=="closed_after_release":
+        if legacy!="close":
             assert base["deadline_ns"]-base["first_submit_ns"]==m.lc.FOUR_HOURS_NS
             assert base["state"]=="FAILED" and "HOST_CLOSED" in base["error"]
         return

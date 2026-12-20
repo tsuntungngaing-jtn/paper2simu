@@ -28,7 +28,7 @@ Call `workflow_run(operation_id, enrollment_sha256)` using the exact profile val
 
 Use only the original four-hour clock per case, beginning at first actual submission. Research, proposals and independent review share that deadline after submission. Before submission they have no separate research countdown. Runtime estimates inform trial selection. They do not create additional case deadlines. Keep the independent safety guard and disposable stop test.
 
-End owned work when the conversation ends. Closing the dedicated stdio transport signals the service to stop its owned work and reject new requests. A persistent shared server cannot infer a chat ending from silence or a status poll. The host must deliver the shutdown signal. Do not arrange unattended continuation.
+End owned work when the conversation ends. Graceful shutdown of the dedicated stdio transport signals the service to stop its owned work and reject new requests. A persistent shared server cannot infer a chat ending from silence or a status poll. The host must deliver the shutdown signal. Do not arrange unattended continuation.
 
 ## Clock continuity
 
@@ -45,6 +45,14 @@ For ordinary managed COMSOL, the service checks the sealed baseline and every re
 Use the exact two-member example in `tests/test_paired_nu.py` and signed flow in `tests/test_pair_r4.py`. Both tasks must freeze the same contract and separate reviewed setup exports before submission. R4 checks each role, native selections and source. Prepare both profiles with reciprocal peers. Each authorized request runs only its own member. The second successful member evaluates the pair. A missing peer stays PAIR_PENDING. Recheck read-only with `python -m server.paired_nu H0_TASK SMOOTH_TASK`.
 
 The implemented definition covers Fig16a at U=1 m/s and Re=129.75. Compute each Nu with its own one-sided contact area, using heated-area mean Tw and fluid-volume mean Tf. Compare H0/smooth with 0.93 and require strict relative error below 15%. PAIR_SCORED reports a measurement. Inspect metric_status. It does not grant a cross-geometry revision or resolve pressure definitions. Other paper definitions require validated measurement support.
+
+## Explicit stop and loss of the supervising process
+
+Default registrations retain the two original tools. A trusted host may opt into a third tool with `P2S_SCOPED_STOP=1` at registration. Restrict access to the authorized caller. The accepted `workflow_run` reply carries a fresh bearer capability. Keep it private and exclude tool payloads from shared logs. On explicit user instruction or a trusted host action call `workflow_stop(operation_id, enrollment_sha256, stop_token)` on that same service. A status poll cannot recover the token. No PID, command, path or purported archive event is accepted. Poll `workflow_status` after STOP_REQUESTED. Cancellation takes effect at managed checkpoints. OPERATION_STOPPED requires the current interrupted Job, terminal digest and zero active members. STOPPED_BEFORE_RUN precedes execution. Reconcile uncertain outcomes without replay.
+
+The stdio server does not receive authenticated desktop thread lifecycle notifications. A trusted host would need to bind the originating thread to the accepted request and deliver the stop before tearing down transport. Ordinary turn completion, interruption and idle time provide no such authority. No session timer is used.
+
+If the supervisor dies while the independent guard survives, the guard terminates only its inherited Job and records a separate empty observation. Run `python -m server.clinic_reconcile ROW_COPY RUN_FOLDER_COPY` on trusted copies. OWNER_LOST_JOB_EMPTY describes process cleanup only and retains a non-success exit. It cannot establish an archive, scientific completion or permission to retry. If the host kills both processes, missing evidence remains unresolved. Exit code 1 alone proves no cleanup. Unmanaged launches are outside this interface.
 
 ## Rollback
 

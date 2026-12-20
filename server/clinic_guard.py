@@ -40,6 +40,25 @@ def child(args):
             f.flush()
             os.fsync(f.fileno())
         if ok is False:raise c.WinError(err)
+        if reason=="OWNER_LOST" and len(args)==10:
+            # Query the inherited Job itself. Preserve the request receipt even
+            # if the host kills this guard before emptiness can be witnessed.
+            class Accounting(c.Structure):
+                _fields_=[("times",c.c_longlong*4),("faults",c.c_uint32),
+                          ("total",c.c_uint32),("active",c.c_uint32),("terminated",c.c_uint32)]
+            info=Accounting()
+            while True:
+                if not k.QueryInformationJobObject(HANDLE(job),1,c.byref(info),c.sizeof(info),None):
+                    raise c.WinError(c.get_last_error())
+                if not info.active:
+                    break
+                time.sleep(.01)
+            with open("guard-"+token+"-empty.json","x",encoding="utf8") as f:
+                json.dump(dict(reason=reason,token=token,pid=os.getpid(),deadline_ns=deadline,
+                               end_tick=end,workflow_owner=args[8],job_root_pid=int(args[9]),
+                               active_at_close=0,empty_observed_ns=time.time_ns()),f)
+                f.flush()
+                os.fsync(f.fileno())
 
 if __name__=="__main__":
     child(sys.argv[1:])
@@ -57,14 +76,15 @@ class Guard:
         self.path=Path(row["folder"])/("guard-"+self.token+".json")
         me=win32api.GetCurrentProcess()
         copies=[]
+        scope=[row["workflow_owner"],str(job.pid)] if row.get("workflow_owner") else []
         try:
-            for h,rights in [(job.job,8),(me,win32con.SYNCHRONIZE),(self.stop,win32con.SYNCHRONIZE),(ready,2)]:
+            for h,rights in [(job.job,12 if scope else 8),(me,win32con.SYNCHRONIZE),(self.stop,win32con.SYNCHRONIZE),(ready,2)]:
                 copies.append(win32api.DuplicateHandle(me,h,me,rights,True,0))
             ids=list(map(int,copies))
             si=subprocess.STARTUPINFO()
             si.lpAttributeList={"handle_list":ids}
             self.p=subprocess.Popen([sys._base_executable,"-I","-S","-B",str(Path(__file__).resolve()),
-                *map(str,ids),str(row["deadline_ns"]),str(end),self.token,str(self.margin)],
+                *map(str,ids),str(row["deadline_ns"]),str(end),self.token,str(self.margin),*scope],
                 cwd=row["folder"],startupinfo=si,close_fds=True,creationflags=subprocess.CREATE_NO_WINDOW)
         finally:
             for h in copies:h.Close()
