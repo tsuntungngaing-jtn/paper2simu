@@ -35,6 +35,8 @@ def supervise(job, folder, fixture, base, limit, verify=None):
     watch = RemainingWatch(job,clock)
 
     def check():
+        from .managed_job import check_open
+        check_open()
         if watch.stopped or watch.remaining() <= 0:
             raise TimeoutError("stop drill expired before confirmed stop")
         if not job.active() or (folder / "returned.json").exists():

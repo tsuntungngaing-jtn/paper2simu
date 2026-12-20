@@ -8,10 +8,17 @@ class Checks(unittest.TestCase):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root=Path(tmp.name)
-    def run_case(self,online=True):
+    def run_case(self,online=True,deadline=None):
         note=dict(fields={},domains=["flow"],failures=[],scores=[],paper_matches=[],knowledge={},asset="test",submission_ns=1,unresolved=[])
-        a.respond(self.root,dict(improvement=dict(research_agent=online)),self.root,{},note,dict(history=[dict(point={})],best=None),None,"STOP",{},time.time_ns()+10**10,False)
+        a.respond(self.root,dict(improvement=dict(research_agent=online)),self.root,{},note,dict(history=[dict(point={})],best=None),None,"STOP",{},deadline or time.time_ns()+10**10,False)
         return note["agent"]
+    def test_original_clock_only(self):
+        end=time.time_ns()+3600*10**9
+        answer=dict(action="default",field="",value=0,query="specific",reason="test")
+        with patch.object(a,"consult",return_value=answer) as request,patch.object(a.science_inputs,"lookup",return_value={"hits":[]}):
+            self.run_case(deadline=end)
+        self.assertEqual(request.call_args.args[1],end)
+
     def test_outage(self):
         with patch.object(a,"consult",side_effect=OSError("offline")),self.assertRaises(RuntimeError):
             self.run_case()

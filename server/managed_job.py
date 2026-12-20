@@ -16,6 +16,12 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def check_open():
+    closed=getattr(binding.get(),"closed",None)
+    if closed is not None and closed.is_set() is True:
+        raise InterruptedError("HOST_CLOSED")
+
+
 def recovery():
     owner=binding.get()
     return getattr(owner,"recovery",None)

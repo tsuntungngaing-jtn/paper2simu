@@ -67,7 +67,7 @@ def test_revert_review_and_expiry(tmp_path,monkeypatch):
     calls=[]
     def fake(payload,until,**kw):
         calls.append(payload["role"])
-        assert until<=report["deadline_ns"]
+        assert until==report["deadline_ns"] and kw["watch_end_tick"]==report["watch_end_tick"]
         return dict.fromkeys(kw["schema"]["required"],"synthetic")
     monkeypatch.setattr(research_agent,"consult",fake)
     nr.attach(tmp_path,doc,report,out,True)

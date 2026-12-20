@@ -24,6 +24,12 @@ Use the host's approved stdio registration with the reviewed Python interpreter,
 
 Call `workflow_run(operation_id, enrollment_sha256)` using the exact profile values. Poll `workflow_status` with the same arguments. QUEUED_ONLY and IN_PROGRESS describe the service. NO_LOCAL_REQUEST is an empty process cache. Check the ledger before acting. After a missing signature is supplied, repeat workflow_run on HOLD_APPROVAL. On HOLD_RECONCILE inspect the underlying records. Never delete the ledger or restart a baseline to recover. Reopening the service with the same enrollment revalidates history. The ordinary improvement engine selects or requests evidence for a trial, checks remaining budget, submits through the existing revision transaction, reopens saved results and retains or rejects the change. Preserve the history and best valid result. A conditional fit remains calibration.
 
+## Stopping work
+
+Use only the original four-hour clock per case, beginning at first actual submission. Research, proposals and independent review share that deadline after submission. Before submission they have no separate research countdown. Runtime estimates inform trial selection. They do not create additional case deadlines. Keep the independent safety guard and disposable stop test.
+
+End owned work when the conversation ends. Closing the dedicated stdio transport signals the service to stop its owned work and reject new requests. A persistent shared server cannot infer a chat ending from silence or a status poll. The host must deliver the shutdown signal. Do not arrange unattended continuation.
+
 ## Clock continuity
 
 An approved `workflow_run` request automatically reconciles the enrolled task. Polling cannot launch work. After a Windows restart the host must be available and invoke the same approved request. The service installs no startup hook and makes no changes to host permissions.

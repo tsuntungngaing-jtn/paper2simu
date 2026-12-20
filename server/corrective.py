@@ -281,7 +281,7 @@ def run(path, report, folder, doc, out, finish, execute):
             issues.insert(0,"metric")
         guard = (path,wf.digest(doc),binding,list(seen))
         if auto:
-            policy = (folder,end-budget,replay) if (
+            policy = (folder,end,replay) if (
                 (resumed and len(seen)>=previous_cap) or cfg.get("policy")=="adaptive-22") else None
             # A recorded iteration-only retry stays immutable on replay.
             redirect = None
@@ -342,7 +342,7 @@ def run(path, report, folder, doc, out, finish, execute):
                 if wf.read(path)!=doc:
                     return finish("INPUT_CHANGED")
                 point,method = research_agent.respond(root,doc,folder,report,note,out,point,method,
-                                                       contract,end-budget,replay)
+                                                       contract,end,replay)
                 if "construction" in doc and method!="NUMERICAL_REBUILD":
                     from .program_author import resolved_point
                     point,method=resolved_point(doc,folder,report,note,out,point,method)

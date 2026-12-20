@@ -99,7 +99,7 @@ def analyze(root,doc,folder,decisions,gaps,incomplete,metrics):
         record["rows"].append(row)
         save()
         try:
-            a=agent.consult(payload,time.time_ns()+120_000_000_000,prompt=PROMPT,schema=SCHEMA)
+            a=agent.consult(payload,None,prompt=PROMPT,schema=SCHEMA)
             row["reply"]=a
             if not isinstance(a.get("query"),str) or not 0<len(a["query"].strip())<=512:raise ValueError("invalid query")
             follow=refs(root,doc,a["query"],issue["domain"])

@@ -294,6 +294,7 @@ def run(owner):
     try:
         if rows and expired(rows[0]):
             return dict(state="EXPIRED",deadline_ns=rows[0]["deadline_ns"])
+        managed_job.check_open()
         report, _=wf.run(task,execute=not rows,built=False)
         current=campaign.ledger_rows(task)
         result=dict(state=report["verdict"],native_state=report["native_state"],
@@ -364,6 +365,7 @@ def run(owner):
                 from . import java_study_stop, study_stop
                 drill=java_study_stop if owner.plan["solver"]=="comsol" else study_stop
                 drill.ensure(task)
+        managed_job.check_open()
         follow=wf.continue_authorized(task,report,True)
         for row in campaign.ledger_rows(task):
             if row["terminal_sha256"]!=owner.parent:
@@ -380,12 +382,24 @@ class Service:
         self.pool=ThreadPoolExecutor(max_workers=1)
         self.lock=threading.Lock()
         self.future=None
+        self.closed=threading.Event()
+
+    def close(self):
+        self.closed.set()
+        with self.lock:
+            self.pool.shutdown(wait=False,cancel_futures=True)
 
     def work(self,operation):
         try:
             with enrolled(self.file,self.key,operation) as owner, standalone.exclusive():
-                return run(owner)
+                owner.closed=self.closed
+                if self.closed.is_set():
+                    return dict(state="HOST_CLOSED")
+                result=run(owner)
+                return dict(state="HOST_CLOSED") if self.closed.is_set() else result
         except Exception as exc:
+            if self.closed.is_set():
+                return dict(state="HOST_CLOSED")
             pending=str(exc).startswith(("HOLD_APPROVAL pending ", "R4 REVIEW: missing "))
             return dict(state="HOLD_APPROVAL" if pending else "HOLD_RECONCILE",reason=str(exc)[:240])
 
@@ -393,6 +407,8 @@ class Service:
         if key!=self.key or wf.read(self.file)["operation_id"]!=operation:
             return dict(state="WRONG_IDENTITY")
         with self.lock:
+            if self.closed.is_set():
+                return dict(state="HOST_CLOSED")
             if self.future is None or (start and self.future.done()
                     and self.future.result()["state"]=="HOLD_APPROVAL"):
                 if not start:

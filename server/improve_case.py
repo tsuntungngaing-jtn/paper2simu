@@ -392,7 +392,7 @@ def run(path, execute=False, *, supplement=None):
                     if not managed_job.stop_path(root,req["stop_receipt"]).is_file():
                         return finish("STOP_RECEIPT_UNAVAILABLE")
                     ac.clock(base)
-                    until=min(end,time.time_ns()+base["watch_end_tick"]-time.perf_counter_ns())-estimate-int(reserve*10**9)
+                    until=min(end,time.time_ns()+base["watch_end_tick"]-time.perf_counter_ns())
                     point,method,source=ac.review(root,doc,report,folder,out["history"],out["best"],
                                                   point,method,contract,until,False)
                     ac.clock(base)

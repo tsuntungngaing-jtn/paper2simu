@@ -103,7 +103,7 @@ def prepare(root,folder,doc,values,execute):
     key=wf.digest(payload)
     target=folder/("construction-"+key)
     record=target/"accepted.json"
-    deadline=time.time_ns()+600_000_000_000
+    deadline=None
     authorized=execute and not (folder/"submitted.json").exists() and doc.get("improvement",{}).get("research_agent",True) is True
     if authorized:
         target.mkdir(exist_ok=True)
@@ -132,7 +132,7 @@ def prepare(root,folder,doc,values,execute):
     revision_assets.immutable(target/"evidence.json",wf.encode(payload).encode())
     history=[]
     seen=set()
-    while time.time_ns()<deadline:
+    while True:
         idx=len(history)
         file=target/("generation-%03d.json"%idx)
         if file.exists():
@@ -173,7 +173,6 @@ def prepare(root,folder,doc,values,execute):
                      attempt=idx+1,basis=answer["basis"],assumptions=answer["assumptions"])
         revision_assets.immutable(record,wf.encode(receipt).encode())
         return result
-    raise TimeoutError("model generation time exhausted")
 
 
 def revised(doc,report,baseline,values,point):

@@ -220,8 +220,10 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
         if "revision_of" in row:
             guard=Guard(job,row,watch.end)
             persist()
+        managed_job.check_open()
         job.resume()
         while True:
+            managed_job.check_open()
             active = job.active()
             if not active:
                 break
@@ -250,6 +252,7 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
                 if independent:
                     managed_job.arm(row, job, guard)
                 if watch.remaining()<=0:raise TimeoutError("late release")
+                managed_job.check_open()
                 fr.publish(folder/"release.json", dict(operation_id=row["operation_id"],
                                                        deadline_ns=row["deadline_ns"]))
                 row["release_published_ns"]=time.time_ns()

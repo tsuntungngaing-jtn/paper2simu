@@ -29,7 +29,7 @@ with patch('server.local_research.discover',return_value=Path.cwd()),patch(
     w.worker('independent')
 """
 
-@pytest.mark.parametrize("legacy",[False,True,"reboot"])
+@pytest.mark.parametrize("legacy",[False,True,"reboot","close","closed_after_release"])
 def test_loop(tmp_path,monkeypatch,request,legacy):
     from server import java_study_stop
     from test_case_revision import synthetic_stop
@@ -59,6 +59,41 @@ def test_loop(tmp_path,monkeypatch,request,legacy):
     file=tmp_path/"host.json"
     key=m.prepare(t.task,file,drill=True)
     service=m.Service(file,key)
+    if legacy in ("close","closed_after_release"):
+        import time
+        marker=tmp_path/"running"
+        child="from pathlib import Path;import sys,time;Path(sys.argv[1]).touch();time.sleep(60)"
+        if legacy=="closed_after_release":
+            child="""
+import json,os,time,sys
+from pathlib import Path
+import subprocess
+proc=subprocess.Popen([sys.executable,'-I','-c','import time;time.sleep(60)'])
+Path('ready.tmp').write_text(json.dumps(dict(pid=os.getpid(),java_pid=proc.pid,folder=str(Path.cwd()))))
+Path('ready.tmp').rename('ready.json')
+while not Path('release.json').exists():time.sleep(.01)
+Path(sys.argv[1]).touch()
+time.sleep(60)
+"""
+        monkeypatch.setattr(m.lc,"command",lambda mode:[sys._base_executable,"-I","-c",child,str(marker)])
+        assert service.call("a",key,True)["state"]=="QUEUED_ONLY"
+        try:
+            for _ in range(500):
+                if marker.exists():
+                    break
+                time.sleep(.01)
+            assert marker.exists()
+        finally:
+            service.close()
+        assert service.future.result(timeout=10)["state"]=="HOST_CLOSED"
+        assert service.call("a",key,True)["state"]=="HOST_CLOSED"
+        base,=m.campaign.ledger_rows(t.task)
+        assert base["submissions"]==int(legacy=="closed_after_release")
+        assert base["active_at_close"]==0
+        if legacy=="closed_after_release":
+            assert base["deadline_ns"]-base["first_submit_ns"]==m.lc.FOUR_HOURS_NS
+            assert base["state"]=="FAILED" and "HOST_CLOSED" in base["error"]
+        return
     if legacy:
         # Reproduce the previous owner's terminal schema at seal time in this fixture only.
         old=tmp_path/"original.json"
