@@ -194,3 +194,18 @@ def test_response_feedback_and_replay(java):
         assert result["best"]["events"]["reopen"]=="VERIFIED"
         assert wf.read(Path(result["decisions"][-1]))["response_policy"]["route"].startswith("bracket")
         assert invoke(t)["new_submissions"]==0 and launch.call_count==3
+
+
+def test_basin_native_fixture_replay(java):
+    t=java
+    configure(t,"Fig. 8\nHeat transfer in the duct")
+    t.doc["improvement"]["trial_policy"]="basin-v1"
+    t.baseline()
+    with patch.object(local,"command",return_value=t.cmd) as launch:
+        result=invoke(t)
+        records=[wf.read(Path(f)) for f in result["decisions"]]
+        assert records[0]["response_policy"]["route"]=="global_cover"
+        assert all(r["planning_budget"]["observed_ns"]>0 for r in records)
+        assert result["best"]["events"]["reopen"]=="VERIFIED"
+        n=launch.call_count
+        assert invoke(t)["new_submissions"]==0 and launch.call_count==n
