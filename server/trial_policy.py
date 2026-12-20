@@ -2,7 +2,7 @@
 from math import isfinite
 
 VERSION = "response-v1"
-VERSIONS = (VERSION, "basin-v1")
+VERSIONS = (VERSION, "basin-v1", "ai-basin-v1")
 
 
 def enabled(doc):

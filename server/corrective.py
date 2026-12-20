@@ -256,6 +256,13 @@ def run(path, report, folder, doc, out, finish, execute):
             trial["decision"] = "KEEP"
             out["best"] = trial
         trial["selected_after"] = out["best"]["asset"] if out["best"] else None
+        if auto and cfg.get("trial_policy")=="ai-basin-v1" and out.get("decisions"):
+            source = out["decisions"][-1]
+            prior = wf.read(Path(source))
+            trial["feedback"] = dict(record=source,selected=prior["point"],asset=stamp,
+                prediction=prior["trial_plan"].get("prediction"),falsifier=prior["trial_plan"].get("falsifier"),
+                observed=trial.get("residuals"),decision=trial["decision"],
+                termination=trial["events"]["termination"],reopen=trial["events"]["reopen"])
         estimate = max(estimate,row["finished_ns"]-row.get("started_ns",first))
         durations.append(max(1,row["finished_ns"]-row.get("started_ns",row.get("revision_submit_ns",first))))
         replay = len(seen)<len(rows)
@@ -273,7 +280,7 @@ def run(path, report, folder, doc, out, finish, execute):
         budget = estimate+int(reserve*10**9)
         if not replay and left<=budget:
             return finish("INSUFFICIENT_TIME")
-        if auto and cfg.get("trial_policy")=="basin-v1":
+        if auto and cfg.get("trial_policy") in ("basin-v1","ai-basin-v1"):
             from .basin_search import capacity
             # Bind the planning clock to the original prefix for deterministic replay.
             token = wf.digest([contract, stamp, seen])
@@ -359,7 +366,17 @@ def run(path, report, folder, doc, out, finish, execute):
             if routing.get("route")=="review_definition" and method=="DIAGNOSE":
                 out["diagnostic"]=routing
                 agent_route=False
-            if agent_route and not selected_control and (execute or replay):
+            from . import ai_basin, uncertainty_plan
+            hybrid = cfg.get("trial_policy")==ai_basin.VERSION
+            if hybrid:
+                triggers=ai_basin.events(out["history"],note,point,method)
+                if uncertainty_plan.enabled() or cfg.get("research_agent") is True:
+                    triggers.append("required_review")
+                note["ai_events"]=triggers
+                agent_route=bool(triggers)
+                if agent_route and cfg.get("research_agent",True) is not True:
+                    return finish("HOLD_AGENT_REVIEW",reason="AI policy requires an enabled reviewer")
+            if agent_route and (not selected_control or hybrid) and (execute or replay):
                 if not replay and (not req.get("stop_receipt") or not (root/req["stop_receipt"]).is_file()):
                     return finish("STOP_RECEIPT_UNAVAILABLE")
                 if wf.read(path)!=doc:
@@ -378,6 +395,10 @@ def run(path, report, folder, doc, out, finish, execute):
                 reread = reread or note["agent"].get("reread",False)
                 if not replay and time.time_ns()+budget>=end:
                     return finish("INSUFFICIENT_TIME")
+            elif hybrid and not agent_route and "construction" in doc and point and (execute or replay):
+                from .program_author import resolved_point
+                note["agent"]=dict(mode="PROGRAM_ONLY",applied=False)
+                point,method=resolved_point(doc,folder,report,note,out,point,method)
             if controls and point and not selected_control:
                 point={**{k:trial["point"][k] for k in impl.initial(doc)},**point}
             if "design" in note and point and out.get("best"):
@@ -392,6 +413,12 @@ def run(path, report, folder, doc, out, finish, execute):
                     prediction=routing.get("prediction", "Resolve observed discrepancy: "+method),
                     falsifier=routing.get("falsifier", "Unresolved discrepancy or invalid reopened result"),
                     next_check=routing.get("next_check"))
+            if hybrid:
+                decision=note.get("agent",{})
+                if decision.get("research_plan"):
+                    note["trial_plan"].update(decision["research_plan"])
+                note["selection"]=dict(method=method,point=point,review=decision.get("controller_decision"),
+                                       status="PLANNED" if point else "NO_SUBMISSION")
             note.update(contract=contract,point=point,method=method)
             record = folder/("decision-"+wf.digest(note)+".json")
             if replay and not record.is_file():

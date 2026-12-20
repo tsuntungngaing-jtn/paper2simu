@@ -209,3 +209,20 @@ def test_basin_native_fixture_replay(java):
         assert result["best"]["events"]["reopen"]=="VERIFIED"
         n=launch.call_count
         assert invoke(t)["new_submissions"]==0 and launch.call_count==n
+
+
+def test_hybrid_feedback(java):
+    from test_ai_basin import answer
+    t=java
+    configure(t,"Fig. 8\nHeat transfer in the duct")
+    t.doc["improvement"]["trial_policy"]="ai-basin-v1"
+    t.baseline()
+    with patch.object(local,"command",return_value=t.cmd) as launch, \
+         patch("server.research_agent.consult",return_value=answer()) as review:
+        result=invoke(t)
+        assert review.call_count>0
+        assert result["history"][-1]["feedback"]["reopen"]=="VERIFIED"
+        assert result["history"][1]["feedback"]["prediction"]=="lower gap"
+        calls=review.call_count,launch.call_count
+        assert invoke(t)["new_submissions"]==0
+        assert (review.call_count,launch.call_count)==calls

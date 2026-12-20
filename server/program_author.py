@@ -251,7 +251,7 @@ def resolved_point(doc,folder,report,note,out,point,method):
     choices=[point]
     if method in ("MC_EHVI","qNEHVI","space_filling","protected_minimax","zero_gain_expand"):
         choices.extend(a["point"] for a in note["design"]["alternatives"] if a["point"]!=point)
-    if method!="SOURCE_CORRECTION" and out["best"] and not note["unresolved"]:
+    if "ai_events" not in note and method!="SOURCE_CORRECTION" and out["best"] and not note["unresolved"]:
         for k,f in note["fields"].items():
             if f["action"]!="ASSUMPTION" or k not in spec["parameters"] or k=="property_case":
                 continue

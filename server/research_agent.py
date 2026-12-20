@@ -159,6 +159,12 @@ def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,
             data["decision"]="No unused proposal. Diagnose signed errors and compare last change to best. Give a falsifiable reason for a new trial on scope.axis only, or default to stop. Never change fixed inputs or propose excluded values."
         data["changes"]=[dict(point=t["point"],signed=t["residuals"],decision=t["decision"],
                               observed=t.get("observed")) for t in out["history"][-5:]]
+    from . import ai_basin
+    hybrid = "ai_events" in note
+    if hybrid:
+        allow=bool(allow and note.get("response_policy") and not note.get("implementation") and method!="NUMERICAL_REBUILD")
+        data.update(ai_review=ai_basin.context(note,out),allow_search=allow,
+                    metric_definitions=doc.get("metrics",{}))
     old_key = wf.digest([contract,note["asset"],note["submission_ns"],data])
     from .round_review import brief
     rows=out["history"]
@@ -167,6 +173,8 @@ def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,
     from . import uncertainty_plan as r4
     scoped=bool(r4.enabled() and outcome_report.get("binding",{}).get("approval_key")
                 and doc.get("template_type")=="channel" and not doc.get("construction"))
+    if scoped and hybrid and data["ai_review"]["optimizer"]:
+        data["ai_review"]["optimizer"]={k:v for k,v in data["ai_review"]["optimizer"].items() if k!="options"}
     if scoped:
         data["decision_protocol"]="C4"
         data["metric_definitions"]=doc.get("metrics",{})
@@ -178,7 +186,7 @@ def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,
 
     key = wf.digest([contract,note["asset"],note["submission_ns"],data])
     cache = folder/("agent-"+key+".json")
-    legacy=replay and not cache.exists() and (folder/("agent-"+old_key+".json")).is_file()
+    legacy=not hybrid and replay and not cache.exists() and (folder/("agent-"+old_key+".json")).is_file()
     if legacy:
         key=old_key
         cache=folder/("agent-"+key+".json")
@@ -198,7 +206,15 @@ def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,
             if doc["improvement"].get("research_agent",True) is not True:
                 raise OSError("offline task")
             deadline=min(until,time.time_ns()+120_000_000_000)
-            if r4.enabled():
+            if hybrid:
+                answer=dict(consult(data,deadline,prompt=PROMPT+ai_basin.PROMPT,
+                                    schema=ai_basin.schema(SCHEMA)))
+                record["controller_decision"]=answer.pop("controller_decision",None)
+                record["research_plan"]={k:answer.pop(k,None) for k in ai_basin.DETAILS}
+                record["answer"]=answer
+                validate_answer(answer)
+                ai_basin.validate(record)
+            elif r4.enabled():
                 ask=PROMPT+" Compare prior prediction to actual evidence and selected asset, state what changed, whether the previous hypothesis held, and the next discriminating check in reason. Do not treat a suggestion as execution. "
                 if scoped:
                     choices=["USE_PROPOSAL","CHECK_MEASUREMENT","HOLD","ALTERNATIVE"]
@@ -242,7 +258,24 @@ def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,
     note["agent"] = dict(record,followup=follow,applied=False)
     out.setdefault("agent_calls",[]).append(dict(file=str(cache),mode=record["mode"],
         query=reply["query"],hits=len(follow["hits"]),replay=replay))
-    if scoped:
+    if hybrid:
+        ai_basin.validate(record)
+        choice=record["controller_decision"]
+        if choice in ("EXPLORE","REFINE"):
+            option=note.get("response_policy",{}).get("options",{}).get(choice)
+            if scoped or not allow or not option:
+                return None,"HOLD_AGENT_REVIEW"
+            changed=sorted(k for k,v in option.items() if out["best"]["point"].get(k)!=v)
+            if not changed or any(fields.get(k,{}).get("action")!="ASSUMPTION" for k in changed):
+                return None,"HOLD_AGENT_REVIEW"
+            note.update(field=changed[0],changed_fields=changed)
+            note["agent"]["applied"]=True
+            return option,"AI_"+choice
+        if choice=="REMODEL":
+            return None,"MODEL_REVIEW_REQUIRED"
+        if choice=="USE_PROPOSAL" and not point:
+            return None,"HOLD_AGENT_REVIEW"
+    if scoped or hybrid:
         disposition=record.get("controller_decision")
         if disposition=="CHECK_MEASUREMENT":return None,"REEXTRACT_REQUIRED"
         if not ((disposition=="USE_PROPOSAL" and reply["action"]=="default" and not reply["field"] and reply["value"]==0)
@@ -272,14 +305,18 @@ def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,
         if ok:
             candidate = dict(out["best"]["point"],**{k:v})
             ok = not any(t["point"]==candidate for t in out["history"])
+        if ok and hybrid:
+            ok=ai_basin.distinct(k,v,out["history"],candidate,doc["improvement"])
         if ok:
             note["field"] = k
+            if hybrid:
+                note["changed_fields"]=[k]
             if "design" in note:
                 note["changed_fields"] = [k]
             note["agent"]["applied"] = True
             return candidate,"AGENT_TRIAL"
         note["agent"]["excluded"] = "invalid, locked, out-of-range or previously evaluated"
-    if scoped and record.get("controller_decision")=="ALTERNATIVE":
+    if (scoped or hybrid) and record.get("controller_decision")=="ALTERNATIVE":
         return None,"HOLD_AGENT_REVIEW"
     if not point and note["unresolved"]:
         if reread(root,doc,report=outcome_report,note=note):
