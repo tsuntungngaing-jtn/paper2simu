@@ -1,0 +1,148 @@
+"""Offline only. Real Windows Job, MCP SDK and SQLite, two synthetic child processes."""
+from pathlib import Path
+import asyncio,json,sys
+import pytest
+import test_improve_case as fx
+from server import managed_workflow as m
+
+READER="""import os,pathlib
+assert input()=='READ'
+pathlib.Path('independent.tsv').write_text(str(os.getpid())+'\\nmean_temperature_K\\t300\\n')
+"""
+CHILD=fx.fx.BOOT+"""
+from server import managed_job
+import subprocess
+v=float(Path("NativeRecipe.java").read_text().split("*/")[1].split(";")[0])
+temp=str(220-200*v)
+sys.argv[2]=sys.argv[2].replace("300,300",temp+","+temp)
+sys.argv[3]=sys.argv[3].replace("300",temp)
+original=subprocess.Popen
+reopen=managed_job.reopen
+def reader(cmd,**kwargs):
+    return original([sys._base_executable,'-I','-c',sys.argv[3]],**kwargs)
+def fake_reopen(native):
+    with patch('scripts.check_comsol_java.tools',return_value=Path.cwd()),patch('subprocess.Popen',side_effect=reader):
+        reopen(native)
+with patch('server.local_research.discover',return_value=Path.cwd()),patch(
+        'server.comsol_java.compile_worker',return_value=[sys.executable,'-I','-B','-u','-c',sys.argv[2],'ok']),patch(
+        'server.managed_job.compile_reader',return_value=None),patch('server.managed_job.reopen',side_effect=fake_reopen):
+    w.worker('independent')
+"""
+
+@pytest.mark.parametrize("legacy",[False,True])
+def test_loop(tmp_path,monkeypatch,request,legacy):
+    from server import java_study_stop
+    from test_case_revision import synthetic_stop
+    t=fx.Loop()
+    t.setUp()
+    request.addfinalizer(t.doCleanups)
+    root=t.f.root
+    t.doc["improvement"]["trial_policy"]="response-v1"
+    t.doc["ordinary_recovery"]=not legacy
+    t.doc["revision"]["stop_receipt"]="stop-drill/stop.json"
+    t.task.write_text(json.dumps(t.doc))
+    t.f.write(dict(case_id="A",recipe="recipe.java",root=str(root)))
+    t.proof["route"]=str(root)
+    original_ensure=java_study_stop.ensure
+    def drill(path):
+        base,=m.lc.run(t.f.path,status=True)
+        folder=root/"stop-drill"
+        folder.mkdir()
+        synthetic_stop(folder,base,t.proof)
+        (folder/"proof.json").rename(folder/"stop.json")
+    monkeypatch.setattr(java_study_stop,"ensure",drill)
+    monkeypatch.setattr(m.standalone,"discover",lambda path:root)
+    monkeypatch.setattr(m.standalone,"version",lambda path:(6,3,0,0))
+    cmd=[sys.executable,"-I","-B","-c",CHILD,str(fx.fx.ROOT),fx.fx.JAVA,READER]
+    monkeypatch.setattr(m.lc,"command",lambda mode:cmd)
+    m.wf.run(t.task,False,True)
+    file=tmp_path/"host.json"
+    key=m.prepare(t.task,file,drill=True)
+    service=m.Service(file,key)
+    if legacy:
+        # Reproduce the previous owner's terminal schema at seal time in this fixture only.
+        old=tmp_path/"original.json"
+        old.write_text(json.dumps(dict(m.wf.read(file),approved_action="S09_ONLY",
+                       comsol_root=str(root),base_artifacts={})))
+        supervise=m.lc.supervise
+        def previous(job,folder,row,persist):
+            supervise(job,folder,row,persist)
+            row.pop("workflow_owner")
+            row["s09_profile"]=m.sha(old)
+        with monkeypatch.context() as patch:
+            patch.setattr(m.lc,"supervise",previous)
+            with m.enrolled(file,key,"a") as owner:
+                token=m.managed_job.binding.set(owner)
+                try:
+                    baseline,_=m.wf.run(t.task,True,False)
+                    assert baseline["verdict"]=="REVIEW"
+                finally:
+                    m.managed_job.binding.reset(token)
+        assert service.work("a")["reason"]=="WRONG_ORIGINAL_OWNER"
+        with pytest.raises(ValueError,match="STOP_DRILL_NOT_ENROLLED"):
+            original_ensure(t.task)
+        assert not (root/"stop-drill").exists()
+        file=tmp_path/"resume.json"
+        key=m.prepare(t.task,file,original=old,drill=True)
+        service=m.Service(file,key)
+        disabled=tmp_path/"no-drill.json"
+        disabled_key=m.prepare(t.task,disabled,original=old)
+        assert m.Service(disabled,disabled_key).work("a")["state"]=="STOP_DRILL_NOT_ENROLLED"
+        with monkeypatch.context() as patch:
+            patch.setattr(m,"expired",lambda row:True)
+            assert service.work("a")["state"]=="EXPIRED"
+        assert len(m.campaign.ledger_rows(t.task))==1
+    pytest.importorskip("mcp")
+    api=m.create(service)
+    assert {tool.name for tool in asyncio.run(api.list_tools())}=={"workflow_run","workflow_status"}
+    assert service.call("wrong",key,True)["state"]=="WRONG_IDENTITY"
+    args=dict(operation_id="a",enrollment_sha256=key)
+    assert "QUEUED_ONLY" in str(asyncio.run(api.call_tool("workflow_run",args)))
+    assert service.call("a",key,True)["state"]!="QUEUED_ONLY"
+    result=service.future.result()
+    assert result["state"]=="CONDITIONAL_PASS",result
+    rows=m.campaign.ledger_rows(t.task)
+    assert len(rows)>1 and all(x["independent_pid"] for x in rows)
+    assert result["parent_job"]==rows[0]["job_root_pid"]
+    assert result["correction"]["best"]["point"]=={"r":0.6}
+    assert len({x["deadline_ns"] for x in rows})==1
+    again=service.work("a")
+    assert again["correction"]["new_submissions"]==0,again
+    assert len(m.campaign.ledger_rows(t.task))==len(rows)
+    t.recipe.write_bytes(b"changed")
+    assert service.work("a")["reason"]=="CHANGED_INPUT"
+
+def test_pending_is_poll_only_until_an_explicit_request(tmp_path,monkeypatch):
+    file=tmp_path/"host.json"
+    file.write_text(json.dumps(dict(operation_id="a")))
+    service=m.Service(file,m.sha(file))
+    states=iter(["HOLD_APPROVAL","REVIEW"])
+    monkeypatch.setattr(service,"work",lambda op:dict(state=next(states)))
+    for expected in ("HOLD_APPROVAL","REVIEW"):
+        assert service.call("a",service.key,True)["state"]=="QUEUED_ONLY"
+        service.future.result()
+        assert service.call("a",service.key,False)["state"]==expected
+    assert service.call("a",service.key,True)["state"]=="REVIEW"
+
+
+def test_reader_must_belong_to_same_job(tmp_path):
+    from types import SimpleNamespace
+    (tmp_path/"reader-ready.json").write_text(json.dumps(dict(pid=33)))
+    row=dict(ready=dict(java_pid=22),deadline_ns=10**20)
+    job=SimpleNamespace(pid=11,member_pids=lambda:[11,22])
+    with pytest.raises(ValueError,match="READER_OUTSIDE_JOB"):
+        m.managed_job.admit_reader(row,tmp_path,job,SimpleNamespace(verify=lambda:None))
+    assert not (tmp_path/"reader-member.json").exists()
+
+
+def test_reader_evidence_must_match_every_quantity(tmp_path):
+    folder=tmp_path/"reader"
+    folder.mkdir()
+    row=dict(folder=str(tmp_path),ready=dict(folder=str(folder),java_pid=22),
+             job_root_pid=11,independent_pid=33,
+             readback=dict(quantities=dict(a=dict(computed=1),b=dict(computed=2))))
+    data=folder/"independent.tsv"
+    for bad in ("22\na\t1\nb\t2", "33\na\t1", "33\na\t1\nb\t3", "33\na\t1\na\t1"):
+        data.write_text(bad)
+        with pytest.raises(ValueError):
+            m.managed_job.verify_reader(row)

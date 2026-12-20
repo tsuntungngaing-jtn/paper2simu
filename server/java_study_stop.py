@@ -87,6 +87,8 @@ def ensure(path):
         if (root/req["stop_receipt"]).is_file():
             return  # case_revision.request independently validates at each submission
         base, children = history(root, plan)
+        from .managed_job import check_drill
+        check_drill(path, base)
         if (not base or base["state"]!="CLOSED" or base["submissions"] != 1 or children
                 or base["active_at_close"] != 0 or base["exit_code"] != 0
                 or base["plan_sha256"] != lc.fr.content_digest(plan)
@@ -99,20 +101,44 @@ def ensure(path):
         from .windows_job import OwnedJob
         parent = {k:base[k] for k in KEYS}
         folder = root/"stop-drill"
+        from contextlib import nullcontext
+        from . import clinic_approval as approvals, uncertainty_plan as r4
+        permit = nullcontext()
+        fixture = _fixture()
+        if r4.enabled() or base.get("authorization_sha256"):
+            from .science_workflow import digest
+            directory = root/".paper2simu-science"/digest(list(lc.identity(plan)[:2]))[:24]
+            pin = directory/"submitted.json"
+            original = read(pin)
+            if (not r4.enabled() or not original.get("approval_key")
+                    or approvals.sha(path) != original.get("approved_task_sha256")
+                    or approvals.sha(pin) != base.get("science_snapshot_sha256")):
+                raise ValueError("HOLD_APPROVAL signed baseline needed")
+            research = read(directory/("r4-"+original["approval_key"]+".json"))
+            def signed():
+                return approvals.authorize(path,directory,research,"STOP_DRILL",root/plan["recipe"],source,
+                    dict(input=base["input_sha256"],deadline=base["deadline_ns"],snapshot=approvals.sha(pin),
+                         fixture_sha256=hashlib.sha256(fixture.encode()).hexdigest()))
+            permit = approvals.permit(source,signed(),signed)
         folder.mkdir()
         tag = "test-only-"+uuid.uuid4().hex
         lc.fr.publish(folder/"parent.json", dict(parent, fixture=tag, started=time.time_ns()))
-        (folder/"fixture.java").write_text(_fixture(), encoding="utf8")
+        (folder/"fixture.java").write_text(fixture,newline="", encoding="utf8")
         test = dict(solver="comsol", paper="fixture-only", case_id=tag, operation_id=tag,
                     recipe="fixture.java", root=plan.get("root"))
         stamp = lc.stage(folder, folder, test)
+        if stamp != hashlib.sha256(fixture.encode()).hexdigest():
+            raise ValueError("changed Java stop fixture")
         row = dict(operation_id=tag, solver="comsol", case_sha256=stamp,
                    submissions=0, deadline_ns=limit)
+        if "watch_end_tick" in base:
+            row["watch_end_tick"] = base["watch_end_tick"]
         job = OwnedJob(lc.command("solve"), str(folder), before_create=lambda:None)
         try:
             row.update(job_root_pid=job.pid, job_created=job.created_at)
             try:
-                lc.supervise(job, folder, row, lambda:None, watch_factory=_FixtureWatch)
+                with permit:
+                    lc.supervise(job, folder, row, lambda:None, watch_factory=_FixtureWatch)
             except TimeoutError as exc:
                 if not row.get("stop_requested_ns") or not row.get("submissions"):
                     raise ValueError("no independent iteration stop") from exc

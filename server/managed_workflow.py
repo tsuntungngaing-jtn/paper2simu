@@ -1,0 +1,343 @@
+"""Opt-in stdio host for one enrolled ordinary workflow. No caller-supplied files or commands."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
+import os
+from pathlib import Path
+import socket
+import threading
+import time
+
+from . import campaign, clinic_reconcile, local_cases as lc, managed_job, standalone
+from . import science_workflow as wf, trial_policy, uncertainty_plan
+from .clinic_approval import sha
+from .managed_job import require
+from .windows_job import lock_input
+
+
+def account():
+    import win32api, win32con, win32security as sec
+    token = sec.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    try:
+        return sec.ConvertSidToStringSid(sec.GetTokenInformation(token, sec.TokenUser)[0])
+    finally:
+        token.Close()
+
+
+def audit(row, root):
+    folder = Path(row["folder"]).resolve(strict=True)
+    require(folder.parent == root / ".paper2simu-local" and row.get("terminal_sha256")
+            and row["state"] == "CLOSED" and row["exit_code"] == row["active_at_close"] == 0,
+            "RECONCILE_ONLY")
+    sealed = wf.read(folder / "terminal-c2.json")
+    require(sha(folder / "terminal-c2.json") == row["terminal_sha256"] and
+            all(row.get(k) == v for k, v in sealed.items()), "CHANGED_TERMINAL")
+    result = clinic_reconcile.inspect_pair_member(row, folder)
+    if row["solver"] == "comsol":
+        require(result["classification"] == "JAVA_PAIR_REVIEW"
+                and managed_job.verify_reader(row) == row["independent_sha256"]
+                and wf.read(folder/"reader-member.json") == wf.read(folder/"reader-ready.json")
+                == dict(pid=row["independent_pid"]), "UNVERIFIED_JAVA_REOPEN")
+    else:
+        require(result["classification"] == "MATCHED_RECEIPTS",
+                result.get("reason", "UNVERIFIED_FLUENT"))
+
+
+class Enrollment:
+    def __init__(self, cfg, key, root, task, plan):
+        self.cfg, self.key, self.root = cfg, key, root
+        self.task, self.plan = task, plan
+        self.identity = lc.identity(plan)
+        self.folder = root/".paper2simu-science"/wf.digest(list(self.identity[:2]))[:24]
+        self.parent = None
+
+    def check(self, row, base):
+        require(lc.identity(row) == self.identity and row["solver"] == self.plan["solver"]
+                and row["first_submit_ns"] == base["first_submit_ns"]
+                and row["deadline_ns"] == base["deadline_ns"]
+                and row["watch_end_tick"] == base["watch_end_tick"]
+                and row["deadline_ns"]-row["first_submit_ns"] == lc.FOUR_HOURS_NS,
+                "CHANGED_IDENTITY_OR_CLOCK")
+        if row is base:
+            require(row["plan_sha256"] == lc.fr.content_digest(self.plan)
+                    and row["input_sha256"] == self.asset_hash
+                    and row["science_snapshot_sha256"] == sha(self.folder/"submitted.json"),
+                    "CHANGED_PARENT")
+            if self.cfg["action"] == "RESUME_ONLY":
+                require(row["terminal_sha256"] == self.cfg["parent_terminal_sha256"]
+                        and row.get("s09_profile") == self.legacy, "WRONG_ORIGINAL_OWNER")
+            else:
+                require(row.get("workflow_owner") == self.key, "WRONG_ORIGINAL_OWNER")
+        else:
+            require(row["workflow_owner"] == self.key and row["revision_of"] == base["input_sha256"]
+                    and row["evidence"]["parent_job"] == [base["job_root_pid"],base["job_created"]],
+                    "WRONG_REVISION_PARENT")
+        audit(row,self.root)
+
+    def claim(self, row, plan, parent, *, base=None, history=()):
+        # Called again inside the original revision transaction before any worker launch.
+        require(parent == self.root and lc.identity(plan) == self.identity
+                and self.cfg["sid"] == account() and plan["solver"] == self.plan["solver"],
+                "WRONG_EXECUTOR_OR_CASE")
+        if base is None:
+            require(self.cfg["action"] == "RUN_AND_REVIEW" and self.parent is None
+                    and row["input_sha256"] == self.asset_hash
+                    and row["plan_sha256"] == lc.fr.content_digest(self.plan)
+                    and row.get("science_snapshot_sha256"), "NOT_A_NEW_BASELINE")
+        else:
+            require(self.parent == base["terminal_sha256"] and not expired(base), "EXPIRED_OR_CHANGED")
+            self.check(base,base)
+            for child in history:
+                self.check(child,base)
+        row["workflow_owner"] = self.key
+
+
+def expired(row):
+    return time.time_ns() >= row["deadline_ns"] or time.perf_counter_ns() >= row["watch_end_tick"]
+
+
+@contextmanager
+def enrolled(file, key, operation):
+    with ExitStack() as locks:
+        def pin(path, expected):
+            require(path.resolve(strict=True)==path and path.is_file(), "UNSAFE_PATH")
+            locks.enter_context(lock_input(path))
+            require(sha(path)==expected, "CHANGED_INPUT")
+
+        require(not standalone.managed(os.environ), "ORIGINAL_ROUTE_REQUIRED")
+        pin(file,key)
+        cfg=wf.read(file)
+        require(cfg["host"].casefold()==socket.gethostname().casefold() and cfg["sid"]==account()
+                and cfg["operation_id"]==operation and cfg["action"] in ("RUN_AND_REVIEW","RESUME_ONLY")
+                and cfg["r4"] is uncertainty_plan.enabled(), "WRONG_SCOPE")
+        root=Path(cfg["root"])
+        require(root.is_absolute() and root.resolve(strict=True)==root and root.drive.endswith(":")
+                and not file.is_relative_to(root), "WRONG_ROOT")
+        files={}
+        for name, stamp in cfg["artifacts"].items():
+            path=root/name
+            require(not Path(name).anchor and ".." not in Path(name).parts
+                    and path not in files and path.is_relative_to(root), "ARTIFACT_PATH")
+            pin(path,stamp)
+            files[path]=stamp
+        task=root/cfg["task"]
+        require(task in files and task.parent==root, "UNBOUND_TASK")
+        doc=wf.read(task)
+        plan_path=root/doc["plan"]
+        require(plan_path in files and plan_path.parent==root and not doc.get("environment_block")
+                and not doc.get("tasks") and not doc.get("revision",{}).get("input_sha256"),
+                "UNBOUND_PLAN")
+        if doc.get("revision",{}).get("stop_receipt"):
+            proof=root/doc["revision"]["stop_receipt"]
+            require(proof.resolve().is_relative_to(root), "UNSAFE_STOP_PATH")
+        lc.selected(task)
+        plan,=lc.selected(plan_path)
+        owner=Enrollment(cfg,key,root,task,plan)
+        require(owner.identity==lc.identity(doc)==lc.identity(cfg) and plan["solver"] in ("comsol","fluent"),
+                "IDENTITY")
+        asset=root/plan["recipe" if plan["solver"]=="comsol" else "case"]
+        owner.asset_hash=files[asset]
+        for field in ("paper_file","template","calibration_plan"):
+            if doc.get(field):
+                require(root/doc[field] in files, "UNBOUND_SOURCE")
+        build=owner.folder/"build.json"
+        require(build in files, "BUILD_REQUIRED")
+        record=wf.read(build)
+        require(record["asset_sha256"]==owner.asset_hash and record["operation"]==owner.identity[2]
+                and record["plan"]==str(plan_path) and owner.folder/record["artifact"] in files,
+                "CHANGED_BUILD")
+        if trial_policy.enabled(doc):
+            require(record["trial_policy_sha256"]==wf.digest(doc["improvement"]),"CHANGED_POLICY")
+        if "paired_nu" in doc:
+            require(root/"nu-setup.json" in files, "UNBOUND_SETUP")
+        if plan["solver"]=="comsol":
+            install=standalone.discover(plan.get("root"))
+            require(str(install)==cfg["solver_root"] and list(standalone.version(install))==cfg["version"],
+                    "CHANGED_INSTALLATION")
+        else:
+            require(plan["version"]==cfg["version"], "CHANGED_ROUTE")
+        if cfg["action"]=="RESUME_ONLY":
+            prior=Path(cfg["original_enrollment"])
+            owner.legacy=cfg["original_sha256"]
+            pin(prior,owner.legacy)
+            original=wf.read(prior)
+            require(all(original[k]==cfg[k] for k in ("sid","host","root","operation_id","task"))
+                    and lc.identity(original)==owner.identity and original["approved_action"]=="S09_ONLY"
+                    and original["comsol_root"]==cfg["solver_root"], "CHANGED_ORIGINAL_SCOPE")
+            for name,stamp in {**original["artifacts"],**original.get("additional_pins",{})}.items():
+                require(files.get(root/name)==stamp,"CHANGED_ORIGINAL_INPUT")
+            for name,stamp in original["base_artifacts"].items():
+                require(not Path(name).anchor and ".." not in Path(name).parts, "BASE_PATH")
+                pin(Path(original["base_root"])/name,stamp)
+        yield owner
+
+
+def run(owner):
+    task=owner.task
+    doc=wf.read(task)
+    rows=campaign.ledger_rows(task)
+    if rows:
+        for row in rows:
+            owner.check(row,rows[0])
+        if expired(rows[0]):
+            return dict(state="EXPIRED",deadline_ns=rows[0]["deadline_ns"])
+    else:
+        require(owner.cfg["action"]=="RUN_AND_REVIEW","ORIGINAL_LEDGER_REQUIRED")
+    token=managed_job.binding.set(owner)
+    try:
+        report, _=wf.run(task,execute=not rows,built=False)
+        current=campaign.ledger_rows(task)
+        result=dict(state=report["verdict"],native_state=report["native_state"],
+                    baseline_verdict=report["verdict"],deadline_ns=report.get("deadline_ns"))
+        if not current or report["native_state"]!="CLOSED":
+            return result
+        base=current[0]
+        owner.check(base,base)
+        result.update(parent_terminal_sha256=base["terminal_sha256"],parent_job=base["job_root_pid"],
+                      termination=report["native_events"]["termination"])
+        if (result["termination"] in ("UNKNOWN","LIMIT_UNCONFIRMED")
+                or (base["solver"]=="fluent" and result["termination"]!="CONVERGED")):
+            return dict(result,state="DIAGNOSE_CONVERGENCE")
+        owner.parent=base["terminal_sha256"]
+        if expired(base):
+            return dict(result,state="EXPIRED")
+        if report["verdict"]=="PAIR_PENDING" and owner.cfg.get("peer_task"):
+            from .paired_nu import compare
+            tasks=[task, Path(owner.cfg["peer_task"])]
+            if owner.plan["nu_role"]=="smooth":
+                tasks.reverse()
+            try:
+                score=compare(*tasks)
+            except (ValueError,OSError,KeyError,TypeError) as exc:
+                return dict(result,reason=str(exc)[:180])
+            return dict(result,state="PAIR_SCORED",comparison=score)
+        entry=trial_policy.continuation(doc,report,True)
+        if entry!="ENTER_CORRECTION":
+            return dict(result,correction_entry=entry)
+        if not trial_policy.enabled(doc):
+            return dict(result,state="RESPONSE_POLICY_REQUIRED")
+        from .review_handoff import review
+        handoff=review(doc,report,base,True)
+        if handoff["action"]!="REVIEW_TRIAL":
+            return dict(result,state=handoff["action"])
+        ref=doc["revision"].get("stop_receipt")
+        if not ref:
+            return dict(result,state="STOP_RECEIPT_UNBOUND")
+        if not (owner.root/ref).is_file():
+            if not owner.cfg.get("allow_stop_drill") is True:
+                return dict(result,state="STOP_DRILL_NOT_ENROLLED")
+            if ref!="stop-drill/stop.json":
+                return dict(result,state="STOP_RECEIPT_UNAVAILABLE")
+            if not doc.get("ordinary_recovery"):
+                # The host explicitly enrolled this standard drill. Never alter the task.
+                from . import java_study_stop, study_stop
+                drill=java_study_stop if owner.plan["solver"]=="comsol" else study_stop
+                drill.ensure(task)
+        follow=wf.continue_authorized(task,report,True)
+        for row in campaign.ledger_rows(task):
+            if row["terminal_sha256"]!=owner.parent:
+                owner.check(row,base)
+        return dict(result,state=follow["state"],correction=follow)
+    finally:
+        managed_job.binding.reset(token)
+
+
+class Service:
+    def __init__(self,file,key):
+        self.file=Path(file)
+        self.key=key
+        self.pool=ThreadPoolExecutor(max_workers=1)
+        self.lock=threading.Lock()
+        self.future=None
+
+    def work(self,operation):
+        try:
+            with enrolled(self.file,self.key,operation) as owner, standalone.exclusive():
+                return run(owner)
+        except Exception as exc:
+            pending=str(exc).startswith(("HOLD_APPROVAL pending ", "R4 REVIEW: missing "))
+            return dict(state="HOLD_APPROVAL" if pending else "HOLD_RECONCILE",reason=str(exc)[:240])
+
+    def call(self,operation,key,start):
+        if key!=self.key or wf.read(self.file)["operation_id"]!=operation:
+            return dict(state="WRONG_IDENTITY")
+        with self.lock:
+            if self.future is None or (start and self.future.done()
+                    and self.future.result()["state"]=="HOLD_APPROVAL"):
+                if not start:
+                    return dict(state="NO_LOCAL_REQUEST")
+                self.future=self.pool.submit(self.work,operation)
+                return dict(state="QUEUED_ONLY")
+            return self.future.result() if self.future.done() else dict(state="IN_PROGRESS")
+
+
+def create(service):
+    from mcp.server.fastmcp import FastMCP
+    api=FastMCP("Paper2Simu ordinary workflow")
+
+    @api.tool()
+    def workflow_status(operation_id:str,enrollment_sha256:str)->dict:
+        """Poll the current request. A new service has no in-memory request."""
+        return service.call(operation_id,enrollment_sha256,False)
+
+    @api.tool()
+    def workflow_run(operation_id:str,enrollment_sha256:str)->dict:
+        """Run or resume the enrolled ordinary case and its authorized follow-up."""
+        return service.call(operation_id,enrollment_sha256,True)
+
+    return api
+
+
+def prepare(task, output, *, peer=None, original=None, drill=False):
+    """Create a proposed enrollment only. Host approval and registration remain separate."""
+    task=Path(task).resolve(strict=True)
+    root=task.parent
+    doc=wf.read(task)
+    source=root/doc["plan"]
+    plan,=lc.selected(source)
+    paper,case,op=lc.identity(plan)
+    folder=root/".paper2simu-science"/wf.digest([paper,case])[:24]
+    build=folder/"build.json"
+    paths=[task,source,build,folder/wf.read(build)["artifact"]]
+    paths.extend(root/doc[k] for k in ("paper_file","template","calibration_plan") if doc.get(k))
+    cfg=dict(host=socket.gethostname(),sid=account(),operation_id=doc.get("operation_id",op),paper=paper,case_id=case,
+             action="RUN_AND_REVIEW",task=task.name,root=str(root),r4=uncertainty_plan.enabled(),
+             allow_stop_drill=drill)
+    if "paired_nu" in doc:
+        paths.append(root/"nu-setup.json")
+    if peer:
+        cfg["peer_task"]=str(Path(peer).resolve(strict=True))
+    if plan["solver"]=="comsol":
+        install=standalone.discover(plan.get("root"))
+        cfg.update(version=list(standalone.version(install)),solver_root=str(install))
+        paths.append(root/plan["recipe"])
+    else:
+        cfg.update(version=plan["version"])
+        paths.append(root/plan["case"])
+    if original:
+        prior=Path(original).resolve(strict=True)
+        old=wf.read(prior)
+        base=campaign.ledger_rows(task)[0]
+        require(base.get("s09_profile")==sha(prior),"WRONG_ORIGINAL_OWNER")
+        cfg.update(action="RESUME_ONLY",original_enrollment=str(prior),original_sha256=sha(prior),
+                   parent_terminal_sha256=base["terminal_sha256"],operation_id=old["operation_id"])
+        paths.extend(root/k for k in {**old["artifacts"],**old.get("additional_pins",{})})
+    cfg["artifacts"]={str(p.resolve(strict=True).relative_to(root)):sha(p) for p in paths}
+    file=Path(output).resolve()
+    require(not file.is_relative_to(root),"WRONG_ROOT")
+    import json
+    with file.open("x",encoding="utf8") as out:
+        json.dump(cfg,out,indent=2)
+    key=sha(file)
+    with enrolled(file,key,cfg["operation_id"]):
+        return key
+
+
+if __name__=="__main__":
+    import argparse
+    cli=argparse.ArgumentParser(description=prepare.__doc__)
+    cli.add_argument("task")
+    cli.add_argument("output")
+    cli.add_argument("--peer")
+    cli.add_argument("--original")
+    cli.add_argument("--drill",action="store_true")
+    print(prepare(**vars(cli.parse_args())))

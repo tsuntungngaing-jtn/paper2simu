@@ -42,6 +42,9 @@ def packet(path,folder,plan):
     info=dict(task=path.name,task_sha256=a.sha(path),paper=doc["paper_file"],paper_sha256=a.sha(paper),
         key=plan["key"],plan_sha256=a.sha(src),prior=prior,inputs=decisions,metrics=doc.get("metrics"),
         physics=doc.get("physics"),issues=plan["rows"],scales=c.scales(decisions))
+    if "paired_nu" in doc:
+        from .paired_nu import preflight
+        info["paired_nu"] = preflight(root, doc)
     if doc.get("template"):
         template=(root/doc["template"]).resolve(strict=True)
         if not template.is_relative_to(root):raise ValueError("external template")

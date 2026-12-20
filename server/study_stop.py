@@ -123,6 +123,8 @@ def ensure(path):
         if (folder / "stop.json").is_file():
             return
         base, children = history(root, plan)
+        from .managed_job import check_drill
+        check_drill(path, base)
         if (not base or base["state"] != "CLOSED" or base["submissions"] != 1
                 or base["active_at_close"] != 0 or base["exit_code"] != 0 or children
                 or base["plan_sha256"] != lc.fr.content_digest(plan)

@@ -211,6 +211,8 @@ def _receipt(path, row):
 
 def supervise(job, folder, row, persist, *, watch_factory=Watch):
     from .clinic_guard import Guard
+    from . import managed_job
+    independent = row.get("workflow_owner") and row["solver"] == "comsol"
     watch = watch_factory(job, row)
     guard = None
     fresh = None
@@ -245,6 +247,8 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
                     raise TimeoutError("local case deadline")
                 if proof:gate()
                 guard.verify()
+                if independent:
+                    managed_job.arm(row, job, guard)
                 if watch.remaining()<=0:raise TimeoutError("late release")
                 fr.publish(folder/"release.json", dict(operation_id=row["operation_id"],
                                                        deadline_ns=row["deadline_ns"]))
@@ -257,6 +261,9 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
                     row["stream_binding"] = bind(row)
                 persist()
                 fr.publish(folder/"settled.json", {"recorded":True})
+            if (independent and "returned" in row and "independent_pid" not in row
+                    and (folder/"reader-ready.json").exists()):
+                managed_job.admit_reader(row, folder, job, guard)
             if (row["solver"] == "fluent" and "returned" in row and fresh is None
                     and (folder/"readback.json").exists()):
                 fresh = fr.observe_reopen(job,folder,row["ready"]["pid"])
@@ -280,6 +287,8 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
         else:
             from .comsol_java import read_results
             row["readback"] = read_results(Path(row["ready"]["folder"]))
+            if independent:
+                row["independent_sha256"] = managed_job.verify_reader(row)
         if watch.remaining() <= 0:
             raise TimeoutError("local case deadline")
         row["state"] = "CLOSED"
@@ -322,7 +331,12 @@ def execute(db, parent, storage, plan):
             if "approval_key" in json.loads(pin.read_bytes()) and os.getenv("P2S_R4")!="1":
                 raise ValueError("HOLD_APPROVAL R4 required")
             row["science_snapshot_sha256"] = fr._hash(pin)
-        job = OwnedJob(command("solve"), str(folder), before_create=lambda:None)
+        from .managed_job import binding
+        scope = binding.get()
+        if scope:
+            scope.claim(row, plan, parent)
+        mode = "independent" if scope and row["solver"] == "comsol" else "solve"
+        job = OwnedJob(command(mode), str(folder), before_create=lambda:None)
         try:
             row.update(job_root_pid=job.pid, job_created=job.created_at)
             store(db,plan,row)

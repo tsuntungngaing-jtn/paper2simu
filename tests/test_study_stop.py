@@ -1,5 +1,6 @@
 import json
 import time
+import sys
 
 import pytest
 from server import study_stop, case_revision
@@ -16,35 +17,23 @@ def test_not_initialization():
     assert not study_stop.iteration(TRACE.replace("  1 ", ""))
 
 
-class Fixture:
-    pid = 1
-    created_at = 0.5
-    code = 124
-    live = True
-
-    def resume(self):
-        pass
-
-    def active(self):
-        return int(self.live)
-
-    def terminate(self):
-        self.live = False
-
-    def member_pids(self):
-        return [1, 2]
-
-    def exit_code(self):
-        return self.code
-
-
 @pytest.mark.parametrize("worker,code,valid", [(2, 124, True), (3, 124, False), (2, 0, False)])
-def test_stop_receipt(tmp_path, worker, code, valid):
+@pytest.mark.parametrize("route", ["24.2","23.1"])
+def test_stop_receipt(tmp_path, worker, code, valid, route, monkeypatch, request):
+    import win32job
+    from server.windows_job import OwnedJob
+    from server import vendor_connect
+    monkeypatch.setattr(vendor_connect,"PC8","FIXTURE23")
+    monkeypatch.setattr(study_stop.socket,"gethostname",lambda: "FIXTURE23" if route=="23.1" else "FIXTURE24")
     directory = tmp_path / "stop-drill"
     directory.mkdir()
     (directory/"sample.trn").write_text(TRACE)
-    (directory/"ready.json").write_text(json.dumps(dict(pid=worker, version="24.2")))
-    plan = dict(solver="fluent", version="24.2")
+    fixture=OwnedJob([sys._base_executable,"-I","-c","import time; time.sleep(30)"],
+                     str(directory),before_create=lambda:None)
+    request.addfinalizer(fixture.close)
+    pid=fixture.pid if worker==2 else -1
+    (directory/"ready.json").write_text(json.dumps(dict(pid=pid, version=route)))
+    plan = dict(solver="fluent", version=route)
     (tmp_path/"plan.json").write_text(json.dumps(plan))
     task = tmp_path/"task.json"
     task.write_text(json.dumps(dict(revision=dict(reason="test", input_sha256="new",
@@ -53,8 +42,8 @@ def test_stop_receipt(tmp_path, worker, code, valid):
     base = dict(folder=str(tmp_path), paper="p", case_id="c", operation_id="op",
                 input_sha256="base", deadline_ns=deadline, first_submit_ns=22,
                 job_root_pid=10, job_created=1)
-    fixture = Fixture()
-    fixture.code = code
+    if code==0:
+        monkeypatch.setattr(fixture,"terminate",lambda:win32job.TerminateJobObject(fixture.job,0))
 
     def run():
         study_stop.supervise(fixture, directory, "drill-op", base, deadline)
@@ -66,6 +55,6 @@ def test_stop_receipt(tmp_path, worker, code, valid):
         return
     run()
     proof = case_revision.request(tmp_path, task, plan, base, "new")
-    assert proof["stop_job"] == "1"
+    assert proof["stop_job"] == str(fixture.pid)
     with pytest.raises(ValueError):
         case_revision.request(tmp_path, task, plan, dict(base, deadline_ns=deadline+1), "new")

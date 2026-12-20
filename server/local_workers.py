@@ -50,7 +50,7 @@ class LocalJava(JavaWorker):
             raise TimeoutError("local case deadline")
 
 
-def comsol(plan):
+def comsol(plan, *, independent=False):
     from .local_research import discover, recipe_files
     from .fluent_round import FOUR_HOURS_NS
     # Preparation has its own guard. It does not consume the case's submission window.
@@ -63,6 +63,9 @@ def comsol(plan):
                        recipe_files(recipe),None)
     try:
         native.prepare_held()
+        if independent:
+            from .managed_job import compile_reader
+            compile_reader(native)
         native.deadline.cancel()
         native.deadline.join()
         deadline = release(plan,java_pid=native.process.pid,folder=str(native.folder))
@@ -73,6 +76,9 @@ def comsol(plan):
         from .round_events import elapsed
         post_start = time.monotonic_ns()
         native.save_and_close()
+        if independent:
+            from .managed_job import reopen
+            reopen(native)
         elapsed(Path.cwd(),"post-time.json",plan,post_start)
         fr.wait_for(Path("settled.json"))
     finally:
@@ -136,7 +142,10 @@ def worker(mode):
     plan = fr.read(Path.cwd()/"plan.json")
     try:
         if plan["solver"] == "comsol":
-            comsol(plan)
+            if mode == "independent":
+                comsol(plan, independent=True)
+            else:
+                comsol(plan)
         elif plan["version"] == "24.2":
             fluent242(plan,mode)
         else:

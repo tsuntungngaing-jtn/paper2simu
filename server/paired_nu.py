@@ -68,7 +68,21 @@ def validate(doc, plan, root):
             and setup["role"] == role and setup["contact"] == member["contact"]
             and setup["Acon_m2"] == member["Acon_m2"] and sha(review) == member["review_sha256"],
             "different native selection")
-    return dict(contract=spec, role=role, plan_sha256=local_cases.fr.content_digest(plan))
+    frozen = dict(contract=spec, role=role, plan_sha256=local_cases.fr.content_digest(plan))
+    if doc.get("paper_file"):
+        frozen["paper_sha256"] = sha(root/doc["paper_file"])
+    return frozen
+
+
+def preflight(root, doc):
+    """Bind this role to its actual prepared input before consultation or approval."""
+    path = (root / doc["plan"]).resolve(strict=True)
+    require(path.parent == root, "external plan")
+    plan, = local_cases.selected(path)
+    frozen = validate(doc, plan, root)
+    asset = (root / plan["case"]).resolve(strict=True)
+    require(asset.parent == root and sha(asset) == plan["case_sha256"], "input changed")
+    return frozen
 
 
 def scalar(raw, key):
@@ -121,13 +135,18 @@ def _read(path, role):
     versions = ALIASES[PROFILES[plan["version"]][0]]
     require(rb["version"] in versions and terminal["ready"]["version"] in versions, "wrong route")
     spec = frozen["contract"]
-    return spec, _nu(spec["common"], spec["members"][role], rb["raw"]), terminal["saved"], row["terminal_sha256"]
+    paper_hash = frozen.get("paper_sha256")
+    if binding.get("approval_key") or row.get("authorization_sha256"):
+        require(binding.get("approval_key") and row.get("authorization_sha256")
+                and binding["approved_task_sha256"] == sha(path), "unsigned or changed task")
+        require(paper_hash, "missing signed paper")
+    return spec, _nu(spec["common"], spec["members"][role], rb["raw"]), terminal["saved"], row["terminal_sha256"], paper_hash
 
 
 def compare(h0, smooth):
-    spec, nu, a, h = _read(h0, "H0")
-    other, nu0, b, s = _read(smooth, "smooth")
-    require(wf.digest(spec) == wf.digest(other) and h != s and all(a[k] != b[k] for k in a),
+    spec, nu, a, h, paper = _read(h0, "H0")
+    other, nu0, b, s, other_paper = _read(smooth, "smooth")
+    require(paper == other_paper and wf.digest(spec) == wf.digest(other) and h != s and all(a[k] != b[k] for k in a),
             "mixed or reused dataset")
     return _score(spec, nu, nu0, h, s)
 

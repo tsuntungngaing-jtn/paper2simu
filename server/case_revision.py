@@ -82,7 +82,8 @@ def perform(db, key, row, parent, storage, plan):
             raise ValueError("input changed while staging")
         if time.time_ns() >= row["deadline_ns"]:
             raise TimeoutError("original case expired")
-        job = OwnedJob(local.command("solve"), str(folder), before_create=lambda: None)
+        mode = "independent" if row.get("workflow_owner") and row["solver"] == "comsol" else "solve"
+        job = OwnedJob(local.command(mode), str(folder), before_create=lambda: None)
         try:
             row.update(job_root_pid=job.pid, job_created=job.created_at)
             persist()
@@ -370,6 +371,12 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
             from .c4_loop import wait_for
             proof=wait_for(check,source.parent,deadline,row.get("watch_end_tick"))
             scope=approvals.permit(path,proof,check)
+        from .managed_job import binding
+        owner = binding.get()
+        if (base.get("workflow_owner") or base.get("s09_profile")) and not owner:
+            raise ValueError("managed revision requires original workflow owner")
+        if owner:
+            owner.claim(row, plan, parent, base=base, history=history)
         save(db, key, row)
         with scope:
             perform(db, key, row, parent, storage, plan)

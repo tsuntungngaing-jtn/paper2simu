@@ -53,6 +53,10 @@ def undefined_metrics(metrics):
 
 def run(path, execute=False, built=False, *, supplement=None):
     path = path.resolve(strict=True)
+    from .managed_job import binding as managed_binding
+    owner = managed_binding.get()
+    if owner and owner.task != path:
+        raise ValueError("different task requires new host review")
     root = path.parent
     doc = read(path)
     paper, case, op = local_cases.identity(doc)
@@ -127,7 +131,13 @@ def run(path, execute=False, built=False, *, supplement=None):
     artifact = None
     if handoff is not None:
         artifact = "model-" + digest(handoff)[:24] + ".json"
-        (folder / artifact).write_text(encode(handoff), encoding="utf-8")
+        model_file = folder / artifact
+        if model_file.exists():
+            if model_file.read_text(encoding="utf-8") != encode(handoff):
+                raise ValueError("changed model snapshot")
+        else:
+            with model_file.open("x", encoding="utf-8") as stream:
+                stream.write(encode(handoff))
     native = {"state": "NOT_RUN"}
     plan_path = None
     ready = False
