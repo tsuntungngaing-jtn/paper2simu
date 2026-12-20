@@ -16,8 +16,8 @@ def compile_task(path, policy=None):
     if policy is None and not (doc.get("revision",{}).get("authorized") is True
                                or doc.get("autonomy",{}).get("authorized") is True):
         return path
-    from .trial_policy import VERSION
-    adaptive = (doc.get("autonomy", {}).get("trial_policy") == VERSION
+    from .trial_policy import VERSIONS
+    adaptive = (doc.get("autonomy", {}).get("trial_policy") in VERSIONS
                 and not doc.get("prepared_study") and not doc.get("calibration_plan"))
     if not adaptive and not policy and not doc.get("prepared_study") and doc.get("improvement") and not doc.get("controls"):
         return path
@@ -37,7 +37,7 @@ def compile_task(path, policy=None):
     doc["revision"].setdefault("reason","Original case: correct observed implementation discrepancies then evaluate supported assumptions")
     cfg=doc.setdefault("improvement",{})
     if adaptive:
-        cfg.setdefault("trial_policy", VERSION)
+        cfg.setdefault("trial_policy", doc["autonomy"]["trial_policy"])
     cfg.setdefault("max_revisions","until_deadline")
     cfg.setdefault("policy","adaptive-22")
     cfg.setdefault("parameter_learning","study-v3" if doc.get("construction") else "paired-v1")
@@ -70,8 +70,8 @@ def entries(path,spec):
 
 def one(path,execute,built,policy=None):
     # Split build / execute uses the same derived task as a combined first run.
-    from .trial_policy import VERSION
-    split = (execute or built) and wf.read(path).get("autonomy", {}).get("trial_policy") == VERSION
+    from .trial_policy import VERSIONS
+    split = (execute or built) and wf.read(path).get("autonomy", {}).get("trial_policy") in VERSIONS
     if (execute and built) or split:
         from .paper_study import bootstrap
         path=compile_task(bootstrap(path) if execute and built else path,policy)

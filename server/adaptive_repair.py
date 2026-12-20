@@ -197,10 +197,14 @@ def propose(doc, report, out, note, policy=None):
     from .trial_policy import enabled, route
     if (enabled(doc) and "residuals" in latest and not note.get("numerical_redirect")
             and all(fields[k]["action"]=="ASSUMPTION" for k in bounds)):
-        point, evidence = route(valid,best,bounds,history,doc["improvement"])
+        if doc["improvement"].get("trial_policy")=="basin-v1":
+            from .basin_search import choose as basin
+            point,evidence = basin(valid,best,bounds,history,doc["improvement"],note["planning_budget"])
+        else:
+            point, evidence = route(valid,best,bounds,history,doc["improvement"])
         note["response_policy"] = evidence
         if point:
-            note.update(field=evidence["axis"], changed_fields=[evidence["axis"]])
+            note.update(field=evidence["axis"], changed_fields=evidence.get("axes",[evidence["axis"]]))
             return note,point,evidence["route"]
         if evidence["route"]=="review_definition":
             return note,None,"DIAGNOSE"

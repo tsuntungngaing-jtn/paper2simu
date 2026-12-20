@@ -20,7 +20,7 @@ This is the canonical skill entrypoint. Root and ComsoFlent entries route here w
 
 ## 新案降误差执行顺序
 
-对已获同案优化授权的新普通科研任务，生成任务时设置 `autonomy.trial_policy="response-v1"`，保留原有授权来源、预算和停机方式。无授权不得自行填写授权。旧案按原快照回放。见[执行与分流](../docs/response-policy.md)。
+对已获同案优化授权的新普通科研任务，生成任务时对有界连续假设的全局探索和局部寻优设置 `autonomy.trial_policy="basin-v1"`，按[预算选点流程](../docs/basin-search.md)执行。原策略 `response-v1` 继续支持。核对编译后的 improvement.trial_policy，保留原有授权来源、预算和停机方式。无授权不得自行填写授权。旧案按原快照回放。见[执行与分流](../docs/response-policy.md)。
 
 1. 首投前核对原文、工况、指标定义、单位、选区与统计窗口，冻结论文输入。仅缺失且有依据的假设可给出范围。由 workflow 绑定原生输入与科学快照。
 2. 保存并独立重开后先查实际终止和指标提取。遇到 Re、流量、热量或趋势异常，先从已保存结果核对定义、边界和几何。诊断不增加用户验收门槛。

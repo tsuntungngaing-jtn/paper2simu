@@ -2,10 +2,11 @@
 from math import isfinite
 
 VERSION = "response-v1"
+VERSIONS = (VERSION, "basin-v1")
 
 
 def enabled(doc):
-    return doc.get("improvement", {}).get("trial_policy") == VERSION
+    return doc.get("improvement", {}).get("trial_policy") in VERSIONS
 
 
 def continuation(doc, report, execute):

@@ -204,6 +204,7 @@ def run(path, report, folder, doc, out, finish, execute):
         out["continuation"]=wf.digest(wf.read(folder/"continue-original.json"))
     science = dict(doc,diagnostic_readbacks={**doc.get("diagnostic_readbacks",{}),
                    **report["binding"].get("diagnostic_readbacks",{})})
+    durations = []
     estimate = base["finished_ns"]-first
     reread = False
     seen = []
@@ -256,6 +257,7 @@ def run(path, report, folder, doc, out, finish, execute):
             out["best"] = trial
         trial["selected_after"] = out["best"]["asset"] if out["best"] else None
         estimate = max(estimate,row["finished_ns"]-row.get("started_ns",first))
+        durations.append(max(1,row["finished_ns"]-row.get("started_ns",row.get("revision_submit_ns",first))))
         replay = len(seen)<len(rows)
         if replay and not auto:
             row = rows[len(seen)]
@@ -271,6 +273,30 @@ def run(path, report, folder, doc, out, finish, execute):
         budget = estimate+int(reserve*10**9)
         if not replay and left<=budget:
             return finish("INSUFFICIENT_TIME")
+        if auto and cfg.get("trial_policy")=="basin-v1":
+            from .basin_search import capacity
+            # Bind the planning clock to the original prefix for deterministic replay.
+            token = wf.digest([contract, stamp, seen])
+            snapshot = folder/("planning-"+token+".json")
+            if replay:
+                if not snapshot.is_file():
+                    return finish("REVISION_MISMATCH",reason="missing original planning clock")
+                observed = wf.read(snapshot)["remaining_ns"]
+            else:
+                observed = left
+                if execute and snapshot.exists():
+                    observed = wf.read(snapshot)["remaining_ns"]
+            if type(observed) is not int or not 0 < observed <= end-first:
+                return finish("REVISION_MISMATCH",reason="invalid planning clock")
+            plan_budget = capacity(durations,observed,int(reserve*10**9),
+                                   None if limit=="until_deadline" else limit-len(seen))
+            # A resumed prefix may have less time now. Real-time guards remain authoritative.
+            if not replay and (not plan_budget["slots"] or left<=plan_budget["forecast_ns"]+int(reserve*10**9)):
+                return finish("INSUFFICIENT_TIME",planning=plan_budget)
+            if execute and not replay:
+                revision_assets.immutable(snapshot,wf.encode(dict(remaining_ns=observed)).encode())
+            budget = max(budget,plan_budget["forecast_ns"]+int(reserve*10**9))
+            note["planning_budget"] = plan_budget
         issues = [v["domain"] for v in trial.get("diagnosis",[])]
         if trial["events"]["termination"]=="LIMIT_UNCONFIRMED":
             issues.insert(0,"numerics")
