@@ -16,7 +16,10 @@ def compile_task(path, policy=None):
     if policy is None and not (doc.get("revision",{}).get("authorized") is True
                                or doc.get("autonomy",{}).get("authorized") is True):
         return path
-    if not policy and not doc.get("prepared_study") and doc.get("improvement") and not doc.get("controls"):
+    from .trial_policy import VERSION
+    adaptive = (doc.get("autonomy", {}).get("trial_policy") == VERSION
+                and not doc.get("prepared_study") and not doc.get("calibration_plan"))
+    if not adaptive and not policy and not doc.get("prepared_study") and doc.get("improvement") and not doc.get("controls"):
         return path
     root=path.parent
     plan_path=(root/doc["plan"]).resolve(strict=True)
@@ -33,6 +36,8 @@ def compile_task(path, policy=None):
     doc["revision"].setdefault("stop_receipt","stop-drill/stop.json")
     doc["revision"].setdefault("reason","Original case: correct observed implementation discrepancies then evaluate supported assumptions")
     cfg=doc.setdefault("improvement",{})
+    if adaptive:
+        cfg.setdefault("trial_policy", VERSION)
     cfg.setdefault("max_revisions","until_deadline")
     cfg.setdefault("policy","adaptive-22")
     cfg.setdefault("parameter_learning","study-v3" if doc.get("construction") else "paired-v1")
@@ -64,9 +69,12 @@ def entries(path,spec):
 
 
 def one(path,execute,built,policy=None):
-    if execute and built:
+    # Split build / execute uses the same derived task as a combined first run.
+    from .trial_policy import VERSION
+    split = (execute or built) and wf.read(path).get("autonomy", {}).get("trial_policy") == VERSION
+    if (execute and built) or split:
         from .paper_study import bootstrap
-        path=compile_task(bootstrap(path),policy)
+        path=compile_task(bootstrap(path) if execute and built else path,policy)
     doc=wf.read(path)
     result,folder=wf.run(path,execute,built)
     path=Path(result.get("effective_task",path))
@@ -74,7 +82,8 @@ def one(path,execute,built,policy=None):
     from .c3_research import supplement
     supplement(path,folder,result,follow,execute)
     if execute and not follow and result["verdict"] in ("FAILED","REVIEW"):
-        follow=dict(state="DIAGNOSE",reason="No authorized configured recovery or no native submission",
+        from .trial_policy import continuation
+        follow=dict(state="DIAGNOSE",reason=continuation(wf.read(path),result,execute),
                     actions=result.get("next",[]))
     return result,folder,follow,path
 

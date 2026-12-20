@@ -194,6 +194,16 @@ def propose(doc, report, out, note, policy=None):
     for t in valid:
         if assumption_search.retain(best,t):
             best = t
+    from .trial_policy import enabled, route
+    if (enabled(doc) and "residuals" in latest and not note.get("numerical_redirect")
+            and all(fields[k]["action"]=="ASSUMPTION" for k in bounds)):
+        point, evidence = route(valid,best,bounds,history,doc["improvement"])
+        note["response_policy"] = evidence
+        if point:
+            note.update(field=evidence["axis"], changed_fields=[evidence["axis"]])
+            return note,point,evidence["route"]
+        if evidence["route"]=="review_definition":
+            return note,None,"DIAGNOSE"
     if (doc.get("improvement",{}).get("parameter_learning")=="study-v3" and
             ("residuals" in latest or note.get("numerical_redirect")) and
             all(fields[k]["action"]=="ASSUMPTION" for k in bounds)):

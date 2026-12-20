@@ -174,6 +174,9 @@ def run(path, execute=False, built=False, *, supplement=None):
         "metrics": metrics,
         "artifact": artifact,
     }
+    from .trial_policy import enabled
+    if enabled(doc):
+        binding["trial_policy_sha256"] = digest(doc["improvement"])
     undefined = undefined_metrics(metrics)
     if "after_prepared" in doc.get("improvement",{}):
         from .adaptive_channel import contract
@@ -504,6 +507,8 @@ def run(path, execute=False, built=False, *, supplement=None):
         report["next"] = ["达到迭代上限，核实原生日志和收敛记录，不自动重投"]
     if supplement is not None:
         folder=supplement.folder
+    from .trial_policy import continuation
+    report["correction_entry"] = continuation(doc,report,execute)
     publish(folder, report, doc)
     if closed and not changed and supplement is None:
         try:
@@ -520,8 +525,8 @@ def continue_authorized(path, report, execute):
     if not execute or report["verdict"] not in ("REVIEW","FAILED"):
         return None
     doc = read(path)
-    if (not doc.get("improvement") or doc.get("revision",{}).get("authorized") is not True
-            or doc.get("environment_block") or not report.get("submitted")):
+    from .trial_policy import continuation
+    if continuation(doc,report,execute) != "ENTER_CORRECTION":
         return None
     if (doc.get("construction") and "inlet_area_target" in doc["improvement"]
             and report["verdict"]=="REVIEW"):

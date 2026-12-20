@@ -57,6 +57,11 @@ def choose(doc, out, note):
         return None,"DIAGNOSE"
     if "residuals" not in latest:
         return None,"DIAGNOSE"
+    from .trial_policy import enabled, control_plateau
+    if enabled(doc) and control_plateau(out["history"], controls):
+        note["response_policy"] = dict(route="review_definition",
+            next_check="Recheck geometry, pressure taps, reference length and friction convention")
+        return None,"DIAGNOSE"
     for c in controls:
         if c["role"]=="resolution" and latest["point"][c["key"]]<c["upper"]:
             v=min(c["upper"],2*latest["point"][c["key"]])

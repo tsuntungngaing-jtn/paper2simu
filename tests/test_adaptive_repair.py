@@ -182,3 +182,15 @@ def test_complete_delta(java):
     assert r["best"]["point"]=={"r":.6,"wall":.7}
     assert r["history"][0]["decision"]=="SUPERSEDED"
     assert r["history"][0]["selected_after"] is None
+
+
+def test_response_feedback_and_replay(java):
+    t=java
+    configure(t,"Fig. 8\nHeat transfer in the duct")
+    t.doc["improvement"]["trial_policy"]="response-v1"
+    t.baseline()
+    with patch.object(local,"command",return_value=t.cmd) as launch:
+        result=invoke(t)
+        assert result["best"]["events"]["reopen"]=="VERIFIED"
+        assert wf.read(Path(result["decisions"][-1]))["response_policy"]["route"].startswith("bracket")
+        assert invoke(t)["new_submissions"]==0 and launch.call_count==3
