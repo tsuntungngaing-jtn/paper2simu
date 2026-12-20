@@ -142,6 +142,9 @@ def choose(valid, best, bounds, history, config, budget, *, catalogue=None):
         return None,dict(info,route="review_definition",next_check="No distinct in-range candidates")
     spread = np.linalg.norm(delta,axis=2).min(axis=1)
     near = np.linalg.norm(c-centers[0],axis=1)
+    if config.get("trial_policy")=="ai-basin-v1":
+        # Only offer already filtered candidates. The reviewer cannot inject a vector.
+        info["options"]={"EXPLORE":pool[int(ids[np.argmax(spread[ids])])]}
     route = "global_cover"
     score = -spread
     # A reliable one-dimensional crossing takes precedence over generic sampling.
@@ -162,6 +165,8 @@ def choose(valid, best, bounds, history, config, budget, *, catalogue=None):
         penalty = np.maximum(abs(mean[:,prior<1])-1,0).sum(axis=1)
         score = abs(mean).max(axis=1)+penalty
         local = ids[near[ids]<=max(.1,radius*math.sqrt(max(1,d)))]
+        if "options" in info and len(local) and n>1:
+            info["options"]["REFINE"]=pool[int(local[np.argmin(np.round(score[local],10))])]
         if n==1:
             route,score = "single_probe",-spread
         elif stale>=3 and slots>=3 and stale%3==0:
