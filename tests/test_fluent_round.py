@@ -188,6 +188,7 @@ class RoundTests(unittest.TestCase):
         fr.publish(root/"plan.json", self.ctx["current_round"])
         fr.publish(root/"release.json",dict(operation_id="op1",deadline_ns=time.time_ns()+10**10))
         first, fresh = MagicMock(), MagicMock()
+        first.get_fluent_version.return_value = fresh.get_fluent_version.return_value = "23.1.0"
         fresh.rp_vars.return_value = 5
         fr.publish(root/"settled.json", {"recorded": True})
         fr.publish(root/"observed.json", {})

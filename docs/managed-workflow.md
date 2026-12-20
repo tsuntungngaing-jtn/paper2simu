@@ -24,6 +24,10 @@ Use the host's approved stdio registration with the reviewed Python interpreter,
 
 Call `workflow_run(operation_id, enrollment_sha256)` using the exact profile values. Poll `workflow_status` with the same arguments. QUEUED_ONLY and IN_PROGRESS describe the service. NO_LOCAL_REQUEST is an empty process cache. Check the ledger before acting. After a missing signature is supplied, repeat workflow_run on HOLD_APPROVAL. On HOLD_RECONCILE inspect the underlying records. Never delete the ledger or restart a baseline to recover. Reopening the service with the same enrollment revalidates history. The ordinary improvement engine selects or requests evidence for a trial, checks remaining budget, submits through the existing revision transaction, reopens saved results and retains or rejects the change. Preserve the history and best valid result. A conditional fit remains calibration.
 
+## Clock continuity
+
+On resume the service verifies the parent and all children before considering work. The original absolute deadline and monotonic ceiling can each end the case. The service checks the latest local System kernel startup event (Kernel-General 12) and, when recorded, its sealed record ID and timestamp. For older rows it checks that startup predates first submission and the monotonic clock has reached the original start. Missing evidence, a later boot, or an impossible clock sample holds continuation before any drill or trial. A restart cannot renew the budget. This change provides no cross-boot recovery. Status polling only describes the service request.
+
 ## Paired Fluent results
 
 Use the exact two-member example in `tests/test_paired_nu.py` and signed flow in `tests/test_pair_r4.py`. Both tasks must freeze the same contract and separate reviewed setup exports before submission. R4 checks each role, native selections and source. Prepare both profiles with reciprocal peers. Each authorized request runs only its own member. The second successful member evaluates the pair. A missing peer stays PAIR_PENDING. Recheck read-only with `python -m server.paired_nu H0_TASK SMOOTH_TASK`.

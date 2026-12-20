@@ -68,10 +68,12 @@ def test_loop(tmp_path,monkeypatch,request,legacy):
         def previous(job,folder,row,persist):
             supervise(job,folder,row,persist)
             row.pop("workflow_owner")
+            row.pop("workflow_boot")
             row["s09_profile"]=m.sha(old)
         with monkeypatch.context() as patch:
             patch.setattr(m.lc,"supervise",previous)
             with m.enrolled(file,key,"a") as owner:
+                owner.boot=m.boot_marker()
                 token=m.managed_job.binding.set(owner)
                 try:
                     baseline,_=m.wf.run(t.task,True,False)
@@ -85,6 +87,17 @@ def test_loop(tmp_path,monkeypatch,request,legacy):
         file=tmp_path/"resume.json"
         key=m.prepare(t.task,file,original=old,drill=True)
         service=m.Service(file,key)
+        base,=m.campaign.ledger_rows(t.task)
+        with monkeypatch.context() as patch:
+            patch.setattr(m,"boot_marker",lambda:dict(record=42,started_ns=base["first_submit_ns"]+1))
+            assert service.work("a")==dict(state="HOLD_RECONCILE",reason="BOOT_CHANGED")
+            assert not (root/"stop-drill").exists()
+        def unavailable():
+            raise ValueError("BOOT_EVIDENCE_UNAVAILABLE")
+        with monkeypatch.context() as patch:
+            patch.setattr(m,"boot_marker",unavailable)
+            assert service.work("a")["reason"]=="BOOT_EVIDENCE_UNAVAILABLE"
+            assert not (root/"stop-drill").exists()
         disabled=tmp_path/"no-drill.json"
         disabled_key=m.prepare(t.task,disabled,original=old)
         assert m.Service(disabled,disabled_key).work("a")["state"]=="STOP_DRILL_NOT_ENROLLED"
@@ -146,3 +159,26 @@ def test_reader_evidence_must_match_every_quantity(tmp_path):
         data.write_text(bad)
         with pytest.raises(ValueError):
             m.managed_job.verify_reader(row)
+
+
+def test_boot_clock_separation(monkeypatch):
+    hour=3600*10**9
+    old=dict(record=1,started_ns=hour)
+    row=dict(first_submit_ns=100*hour,deadline_ns=104*hour,watch_end_tick=71*hour)
+    from types import SimpleNamespace
+    clock=SimpleNamespace(time_ns=lambda:103*hour,perf_counter_ns=lambda:2*hour)
+    monkeypatch.setattr(m,"time",clock)
+    assert not m.expired(row)
+    with pytest.raises(ValueError,match="BOOT_CHANGED"):
+        m.check_generation(row,dict(record=2,started_ns=101*hour))
+    with pytest.raises(ValueError,match="CLOCK_DISCONTINUITY"):
+        m.check_generation(row,old)
+    clock.perf_counter_ns=lambda:70*hour
+    m.check_generation(row,old)
+    with pytest.raises(ValueError,match="BOOT_CHANGED"):
+        m.check_generation(dict(row,workflow_boot=old),dict(old,record=3))
+    clock.time_ns=lambda:104*hour
+    assert m.expired(row)
+    clock.time_ns=lambda:103*hour
+    clock.perf_counter_ns=lambda:71*hour
+    assert m.expired(row)

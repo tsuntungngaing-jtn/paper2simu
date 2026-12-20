@@ -23,6 +23,36 @@ def account():
         token.Close()
 
 
+def boot_marker():
+    """Local kernel startup event only. Do not persist raw event XML or host names."""
+    import xml.etree.ElementTree as ET
+    try:
+        from .historical_evidence import _boot_time
+        import win32evtlog as events
+        query=events.EvtQuery("System",events.EvtQueryChannelPath | events.EvtQueryReverseDirection,
+            "*[System[Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=12]]")
+        event,=events.EvtNext(query,1)
+        system=ET.fromstring(events.EvtRender(event,events.EvtRenderEventXml)).find("{*}System")
+        stamp=system.find("{*}TimeCreated").attrib["SystemTime"]
+        record=int(system.findtext("{*}EventRecordID"))
+        started=int(_boot_time(stamp)*10**9)
+        require(record>0 and 0<started<=time.time_ns(),"INVALID_BOOT_EVENT")
+        return dict(record=record,started_ns=started)
+    except Exception as exc:
+        raise ValueError("BOOT_EVIDENCE_UNAVAILABLE") from exc
+
+
+def check_generation(row, marker):
+    # Older sealed records have only a clock pair. A later boot or an impossible
+    # first monotonic sample vetoes them without rewriting historical evidence.
+    first=row["first_submit_ns"]
+    require(marker["started_ns"]<=first and row.get("workflow_boot",marker)==marker,
+            "BOOT_CHANGED")
+    require(time.time_ns()>=first and
+            time.perf_counter_ns()>=row["watch_end_tick"]-lc.FOUR_HOURS_NS,
+            "CLOCK_DISCONTINUITY")
+
+
 def audit(row, root):
     folder = Path(row["folder"]).resolve(strict=True)
     require(folder.parent == root / ".paper2simu-local" and row.get("terminal_sha256")
@@ -30,6 +60,7 @@ def audit(row, root):
             "RECONCILE_ONLY")
     sealed = wf.read(folder / "terminal-c2.json")
     require(sha(folder / "terminal-c2.json") == row["terminal_sha256"] and
+            row.get("workflow_boot")==sealed.get("workflow_boot") and
             all(row.get(k) == v for k, v in sealed.items()), "CHANGED_TERMINAL")
     result = clinic_reconcile.inspect_pair_member(row, folder)
     if row["solver"] == "comsol":
@@ -49,6 +80,7 @@ class Enrollment:
         self.identity = lc.identity(plan)
         self.folder = root/".paper2simu-science"/wf.digest(list(self.identity[:2]))[:24]
         self.parent = None
+        self.boot = None
 
     def check(self, row, base):
         require(lc.identity(row) == self.identity and row["solver"] == self.plan["solver"]
@@ -88,6 +120,11 @@ class Enrollment:
             self.check(base,base)
             for child in history:
                 self.check(child,base)
+        if base is not None:
+            require(self.boot is not None,"BOOT_EVIDENCE_UNAVAILABLE")
+            check_generation(base,self.boot)
+        if self.boot is not None:
+            row["workflow_boot"]=self.boot
         row["workflow_owner"] = self.key
 
 
@@ -182,6 +219,15 @@ def run(owner):
             return dict(state="EXPIRED",deadline_ns=rows[0]["deadline_ns"])
     else:
         require(owner.cfg["action"]=="RUN_AND_REVIEW","ORIGINAL_LEDGER_REQUIRED")
+    try:
+        owner.boot=boot_marker()
+    except ValueError:
+        if rows:
+            raise
+        # No additional baseline admission gate. Hold continuation if unavailable.
+        owner.boot=None
+    for row in rows:
+        check_generation(row,owner.boot)
     token=managed_job.binding.set(owner)
     try:
         report, _=wf.run(task,execute=not rows,built=False)
@@ -219,6 +265,8 @@ def run(owner):
         handoff=review(doc,report,base,True)
         if handoff["action"]!="REVIEW_TRIAL":
             return dict(result,state=handoff["action"])
+        require(owner.boot is not None,"BOOT_EVIDENCE_UNAVAILABLE")
+        check_generation(base,owner.boot)
         ref=doc["revision"].get("stop_receipt")
         if not ref:
             return dict(result,state="STOP_RECEIPT_UNBOUND")
