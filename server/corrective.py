@@ -237,7 +237,7 @@ def run(path, report, folder, doc, out, finish, execute):
             error="REOPEN_NOT_VERIFIED"
         trial["elapsed_s"]=max(0,row["finished_ns"]-row.get("started_ns",first))/1e9
         trial["method"] = "baseline" if row is base else pool[stamp][1]["domain"]
-        if seeded:
+        if seeded or cfg.get("evidence_pivot") is True:
             trial["finished_ns"]=row["finished_ns"]
         if seeded and stamp in seeds:
             trial["trial_plan"] = dict(cfg.get("trial_costs",{}).get(stamp,{}),
@@ -296,6 +296,11 @@ def run(path, report, folder, doc, out, finish, execute):
         if extending:
             if report["binding"].get("trial_policy_sha256") != wf.digest(cfg):
                 return finish("REVISION_MISMATCH", reason="Changed seed policy")
+            if cfg.get("evidence_pivot") is True:
+                from .science_review import checked_scores
+                scores,findings=checked_scores(science,row,trial["events"])
+                if error or findings or scores!=trial["scores"] or trial["events"].get("reopen")!="VERIFIED":
+                    return finish("DIAGNOSE",reason="Verify seed scores and reopened fields")
             if not report["binding"].get("repair_source") or cfg.get("research_agent") is False:
                 return finish("EXHAUSTED", reason="No frozen paper source or research disabled")
             if not replay and not execute:
@@ -396,6 +401,31 @@ def run(path, report, folder, doc, out, finish, execute):
             if routing.get("route")=="review_definition" and method=="DIAGNOSE":
                 out["diagnostic"]=routing
                 agent_route=False
+            pivot = (enabled(doc) and cfg.get("evidence_pivot") is True
+                     and cfg.get("research_agent") is True and not controls and not study
+                     and not point and (method=="EXHAUSTED" or
+                        (method=="DIAGNOSE" and routing.get("route")=="review_definition")))
+            if pivot:
+                agent_route=False
+                if not replay and not execute:
+                    return finish("RESEARCH_PENDING")
+                if not replay and (not req.get("stop_receipt") or not managed_job.stop_path(root,req["stop_receipt"]).is_file()):
+                    return finish("STOP_RECEIPT_UNAVAILABLE")
+                if wf.read(path)!=doc or report["binding"].get("trial_policy_sha256")!=wf.digest(cfg):
+                    return finish("INPUT_CHANGED")
+                from .science_review import checked_scores
+                from . import seed_research
+                scores,findings=checked_scores(science,row,trial["events"])
+                if (error or findings or scores!=trial["scores"] or not report["binding"].get("repair_source")
+                        or note["unresolved"] or trial["events"].get("reopen")!="VERIFIED"):
+                    return finish("DIAGNOSE",reason="Verify source, scores and reopened fields")
+                try:
+                    note=seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan)
+                except (OSError,RuntimeError,ValueError,KeyError,TypeError) as exc:
+                    return finish("REVISION_MISMATCH" if replay else "CORRECTION_REVIEW",reason=str(exc)[:240])
+                point,method=note["point"],note["method"]
+                if not point:
+                    return finish("REVISION_MISMATCH" if replay else "NO_BOUND_TRIAL",reason=str(out["research_summary"]))
             if agent_route and not selected_control and (execute or replay):
                 if not replay and (not req.get("stop_receipt") or not managed_job.stop_path(root,req["stop_receipt"]).is_file()):
                     return finish("STOP_RECEIPT_UNAVAILABLE")
@@ -421,7 +451,7 @@ def run(path, report, folder, doc, out, finish, execute):
                 note["changed_fields"] = sorted(k for k in point if point[k]!=out["best"]["point"][k])
                 if note["changed_fields"]:
                     note["field"] = note["changed_fields"][0]
-            if enabled(doc):
+            if enabled(doc) and not pivot:
                 # Replay uses the original finish timestamp, never a fresh clock.
                 note["trial_plan"] = dict(
                     method=method, prior_asset=stamp, deadline_ns=end,
@@ -434,7 +464,8 @@ def run(path, report, folder, doc, out, finish, execute):
             if replay and not record.is_file():
                 return finish("REVISION_MISMATCH",reason="missing or changed evidence record")
             revision_assets.immutable(record,wf.encode(note).encode())
-            out.setdefault("decisions",[]).append(str(record))
+            if not pivot:
+                out.setdefault("decisions",[]).append(str(record))
             if point is None or (not point and method!="NUMERICAL_REBUILD"):
                 if selected_control:
                     return finish("REVISION_MISMATCH" if replay else method,reason=method,evidence=str(record))
@@ -463,6 +494,8 @@ def run(path, report, folder, doc, out, finish, execute):
             addition = candidates(root,doc,plan,base,item)
             require(item["sha256"] not in pool,"duplicate generated input")
             pool.update(addition)
+            if pivot:
+                generated_plans[item["sha256"]]=note["trial_plan"]
             if replay:
                 row = rows[len(seen)]
                 if row["input_sha256"]!=item["sha256"]:

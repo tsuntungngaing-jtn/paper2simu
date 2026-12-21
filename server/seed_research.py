@@ -88,6 +88,8 @@ def select(answer, payload, history, cfg):
         gap=float(cfg.get("resolution",{}).get(k,0))
         if not math.isfinite(gap) or gap<0:
             raise ValueError("invalid field resolution")
+        if cfg.get("evidence_pivot") is True and f["action"]=="ASSUMPTION":
+            gap=max(gap,.01*(hi-lo))
         if (point==payload["anchor"] or any(t["point"] and
                 all(t["point"][j]==x for j,x in point.items() if j!=k) and
                 (t["point"][k]==v or abs(t["point"][k]-v)<gap) for t in history)):
@@ -130,15 +132,21 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
     cfg=doc["improvement"]
     note=adaptive_repair.inspect_result(root,doc,report,last)
     fields,anchor,block=eligible(dict(doc,solver=plan["solver"]),report,note,history)
+    pivot=cfg.get("evidence_pivot") is True
+    if pivot:
+        fields,block=independent(fields,history,block)
     observations=[{k:t.get(k) for k in ("asset","point","method","axis","scores","decision",
                   "reason","selected_after","trial_plan","elapsed_s")} for t in history]
     payload=dict(observations=observations, retained=(out["best"] or {}).get("asset"),
                  anchor=anchor,eligible=fields,blocked=block,scope=cfg.get("scope"),
                  original_reason=doc["revision"]["reason"],paper=note["paper_matches"],
-                 review=round_review.brief(root,doc,last,history[-2]),locked=note["locked"],
+                 review=round_review.brief(root,doc,last,history[-2] if len(history)>1 else None),locked=note["locked"],
                  remaining_at_observation_s=(base["deadline_ns"]-last["finished_ns"])/1e9,
                  comparable_trial_s=out["comparable_trial_s"],estimated_with_reserve_s=budget/1e9,
                  original_hypotheses=cfg.get("hypotheses", []))
+    if pivot:
+        payload["response_history"]=[t.get("residuals") for t in history]
+        payload["checkpoint"]=last["events"].get("reopen")
     from . import uncertainty_plan
     if uncertainty_plan.enabled():
         payload["iteration_review"]=uncertainty_plan.context(root,doc,folder,last,history,out)
@@ -185,3 +193,24 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
     out["research_summary"]=dict(diagnosis=answer["diagnosis"],next_check=answer["next_check"],
                                  rejected=rejected,blocker=block)
     return note
+
+
+def independent(fields, history, block):
+    # Never infer a coordinate from an opaque prepared file.
+    if block:
+        return {},block
+    last=history[-1]
+    if last["events"].get("reopen")!="VERIFIED":
+        return {},"Verified independent reopen required"
+    used=set()
+    retained=None
+    for t in history:
+        if t.get("axis"):
+            used.add(t["axis"])
+        point=t["point"]
+        if point and retained:
+            used.update(k for k in point if point[k]!=retained.get(k))
+        if point and t["decision"]=="KEEP":
+            retained=point
+    fresh={k:f for k,f in fields.items() if k not in used or f["action"]=="SOURCE"}
+    return fresh,"" if fresh else "No independent bound axis. Check saved sections and averaging."

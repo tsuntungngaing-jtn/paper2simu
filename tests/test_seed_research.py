@@ -44,6 +44,8 @@ def test_prepared_then_research(scenario):
                 source="synthetic "+label+" test",origin="NEW_FROM_PAPER"))
         t.doc["improvement"]=dict(max_revisions="until_deadline",trial_policy="response-v1",
                                    corrections=seeds)
+        if scenario=="bound":
+            t.doc["improvement"]["evidence_pivot"]=True
         t.cmd=[s.replace("else 150","else {b'numerics':160,b'material':130}.get(Path('current.cas.h5').read_bytes(),150)")
                for s in t.cmd]
         if scenario=="no_fields":

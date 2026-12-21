@@ -126,3 +126,15 @@ Freeze paper inputs and comparison criteria, consult the installed version's man
 Do **not** activate those prompts merely by loading this skill for a non-reproduction execution job. Thresholds, paper matching, input ledger layers (`lock` / `tentative` / …), \(J=\max e_i/\tau\), trial matrix, conservation acceptance, grid studies and scientific claims belong to the packaged task prompts. No universal paper-error, residual, conservation or mesh-change threshold is built into this skill’s execution code. Optional checks calculate or collect evidence and judge only against the active task criteria.
 
 Older references describe optional validation/RSI workflows and historical policies. Reading an API reference does not activate its old acceptance gates. Use validation interfaces only when requested by the task. See [interface and migration notes](../docs/execution-acceptance-separation.md).
+
+### Optional evidence pivot for new response-v1 cases
+
+Before first submission, set improvement.trial_policy to response-v1,
+improvement.research_agent and improvement.evidence_pivot to true.
+Freeze paper, scoring, adjustable assumptions with basis and bounds, and a
+supported builder. Existing revision authority and original deadline apply.
+On ordinary assumption exhaustion or review_definition, check reopened scores
+and consult the researcher for an unused supported axis. Prepared follow-ups
+also filter used axes. Treat missing bindings as diagnostic only. Review the
+seed-research answer, decision point, history decisions and final state separately.
+Do not retrofit an existing submission. Excludes study and control pivots.
