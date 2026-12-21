@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 @pytest.mark.skipif(os.name!="nt",reason="real Windows Jobs")
-@pytest.mark.parametrize("scenario",["weak","strong","conflict"])
+@pytest.mark.parametrize("scenario",["weak","strong","conflict","triad","mismatch"])
 def test_natural_plateau(scenario):
     fixture=cht.ChannelRebuild()
     fixture.setUp()
@@ -50,6 +50,13 @@ def test_natural_plateau(scenario):
             fixture.start()
         plan,=local_cases.selected(t.f.path)
         plan.update(origin="NEW_FROM_PAPER",case_sha256=parent)
+        if scenario in ("triad","mismatch"):
+            t.doc["improvement"]["triad_review"]=True
+            with (root/"paper.txt").open("a") as article:
+                article.write("\nFig. 8 inlet temperature = 298.15 K.")
+            plan["reports"]=["bulk","tin"]
+            tin=298.15 if scenario=="triad" else 311.
+            t.cmd=[v.replace('{"bulk":[', '{"tin":['+str(tin)+'],"bulk":[') for v in t.cmd]
         t.f.write(plan)
         paper=local_cases.fr._hash(root/"paper.txt")
         (root/"selection.json").write_text(wf.encode(dict(round_id="synthetic",
@@ -75,6 +82,17 @@ def test_natural_plateau(scenario):
             result=wf.read(t.folder/"improvement.json")
             h=result["history"]
             print(result["state"],result.get("reason"),[(r["point"],r["decision"],r.get("residuals")) for r in h])
+            if scenario in ("triad","mismatch"):
+                reviews=result["evidence_reviews"]
+                print("TRIAD",scenario,json.dumps(reviews))
+                if scenario=="mismatch":
+                    assert reviews[0]["issues"]==["inlet_k: native / saved"]
+                    assert result["state"]=="NO_BOUND_TRIAL" and build.call_count==2 and solve.call_count==3
+                    assert not agent.called
+                    return
+                assert all(not r["issues"] for r in reviews)
+                assert reviews[1]["previous_tests"][0]["result"]=="REFUTED_AT_POINT"
+                assert h[-1]["test_result"]["result"]=="SUPPORTED_AT_POINT"
             passed=scenario!="conflict"
             n=4 if passed else 3
             assert result["state"]==("CONDITIONAL_PASS" if passed else "NO_BOUND_TRIAL")

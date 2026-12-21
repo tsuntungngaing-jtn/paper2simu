@@ -126,7 +126,7 @@ def sensitivity(fields, anchor, history):
     return result
 
 
-def propose(root, folder, doc, report, out, contract, base, replay, budget, plan, trigger=None):
+def propose(root, folder, doc, report, out, contract, base, replay, budget, plan, trigger=None, observed_row=None):
     history=out["history"]
     last=history[-1]
     cfg=doc["improvement"]
@@ -136,6 +136,7 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
     if pivot:
         fields,block=independent(fields,history,block)
     local=trigger is not None
+    triad=local and cfg.get("triad_review") is True
     if local:
         anchor=out["best"]["point"]
         if any(anchor[k]!=v for k,v in note["locked"].items()):
@@ -172,6 +173,17 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
         lines=[dict(page=i,excerpt=line.strip()) for i,page in enumerate(texts,1)
                for line in page.splitlines() if scope and line.strip().startswith(scope+" ")]
         payload.update(trigger=trigger, residuals=out["best"]["residuals"],paper=lines)
+        if triad:
+            from . import response_evidence
+            review=response_evidence.review(root,folder,contract,doc,report,plan,base,last,
+                                             observed_row,lines,texts)
+            review["previous_tests"]=[dict(asset=t["asset"],field=t.get("axis"),**t["test_result"])
+                                      for t in history if t.get("test_result")]
+            payload["triad"]=note["triad"]=review
+            out.setdefault("evidence_reviews",[]).append(review)
+            if review["issues"]:
+                payload["eligible"]={}
+                payload["blocked"]=block="; ".join(review["issues"])
     key=wf.digest([contract,payload])
     cache=folder/("seed-research-"+key+".json")
     if cache.exists():
@@ -217,6 +229,8 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
         note.update(field=choice["field"],changed_fields=[choice["field"]],
                     trial_plan=dict(choice,prior_asset=last["asset"],deadline_ns=base["deadline_ns"],
                                     estimated_ns=budget))
+        if triad:
+            note["trial_plan"]["response_test"]=response_evidence.prediction(payload["residuals"])
     if doc.get("study") and "construction" in doc:
         note["iteration_cap"]=plan["iterations"]
     record=folder/("decision-"+wf.digest(note)+".json")

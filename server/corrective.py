@@ -267,6 +267,10 @@ def run(path, report, folder, doc, out, finish, execute):
         if "residuals" in trial and loop.search.retain(out["best"],trial):
             trial["decision"] = "KEEP"
             out["best"] = trial
+        if (cfg.get("triad_review") is True and stamp in generated_plans
+                and "response_test" in generated_plans[stamp]):
+            from .response_evidence import evaluate
+            trial["test_result"]=evaluate(trial["trial_plan"]["response_test"],trial.get("residuals"))
         trial["selected_after"] = out["best"]["asset"] if out["best"] else None
         estimate = max(estimate,row["finished_ns"]-row.get("started_ns",first))
         replay = len(seen)<len(rows)
@@ -423,7 +427,7 @@ def run(path, report, folder, doc, out, finish, execute):
                     return finish("DIAGNOSE",reason="Verify source, scores and reopened fields")
                 try:
                     note=seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,
-                                               trigger=routing if local_response else None)
+                                               trigger=routing if local_response else None, observed_row=row)
                 except (OSError,RuntimeError,ValueError,KeyError,TypeError) as exc:
                     return finish("REVISION_MISMATCH" if replay else "CORRECTION_REVIEW",reason=str(exc)[:240])
                 point,method=note["point"],note["method"]
