@@ -138,3 +138,26 @@ and consult the researcher for an unused supported axis. Prepared follow-ups
 also filter used axes. Treat missing bindings as diagnostic only. Review the
 seed-research answer, decision point, history decisions and final state separately.
 Do not retrofit an existing submission. Excludes study and control pivots.
+
+### Local directional response for ordinary assumptions
+
+For a new ordinary task without a required researcher, choose the deterministic
+variant before first submission. Use this improvement fragment, omit research_agent
+and corrections, and preserve all existing authorizations.
+
+```json
+{"trial_policy":"response-v1","evidence_pivot":true,"pivot_strategy":"source-response-v1"}
+```
+
+The initial design still uses the existing proposal logic. A flat stalled response
+or a rejected directional trial triggers a fresh review of the incumbent. This
+variant recognizes only a single exact line in the frozen paper, such as
+"Fig. 8 bulk decreases with channel width." Here Fig. 8 must equal target_figure,
+bulk must be the metric key, and channel width must be a known field label or key.
+Do not add statements to the paper to activate this route. Unrecognized or
+conflicting statements do not authorize a direction. The policy uses the sign
+of the largest normalized residual and takes half the available distance toward
+the corresponding bound. It ranks by fractional displacement, breaking ties
+by key. It does not infer causality or validate field averages. Only previously
+unused, adjustable coordinates can be proposed. Review policy_calls and the
+decision files separately from researcher calls and measured trial decisions.

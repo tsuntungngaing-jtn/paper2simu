@@ -126,7 +126,7 @@ def sensitivity(fields, anchor, history):
     return result
 
 
-def propose(root, folder, doc, report, out, contract, base, replay, budget, plan):
+def propose(root, folder, doc, report, out, contract, base, replay, budget, plan, trigger=None):
     history=out["history"]
     last=history[-1]
     cfg=doc["improvement"]
@@ -135,6 +135,15 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
     pivot=cfg.get("evidence_pivot") is True
     if pivot:
         fields,block=independent(fields,history,block)
+    local=trigger is not None
+    if local:
+        anchor=out["best"]["point"]
+        if any(anchor[k]!=v for k,v in note["locked"].items()):
+            raise ValueError("retained point conflicts with source")
+        note["response_policy"]=trigger
+        if (not history or not all(t.get("events",{}).get("reopen")=="VERIFIED"
+                                    for t in history if "residuals" in t)):
+            raise ValueError("missing comparable reopen")
     observations=[{k:t.get(k) for k in ("asset","point","method","axis","scores","decision",
                   "reason","selected_after","trial_plan","elapsed_s")} for t in history]
     payload=dict(observations=observations, retained=(out["best"] or {}).get("asset"),
@@ -151,6 +160,18 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
     if uncertainty_plan.enabled():
         payload["iteration_review"]=uncertainty_plan.context(root,doc,folder,last,history,out)
         payload["iteration_review"]["baseline_plan"]=report.get("r4_plan")
+    if local:
+        # Inspect complete lines, including contrary evidence beyond the top ten hits.
+        import hashlib
+        path=root/doc["paper_file"]
+        raw=path.read_bytes()
+        if hashlib.sha256(raw).hexdigest()!=report["binding"]["repair_source"]["paper_sha256"]:
+            raise ValueError("source changed during response analysis")
+        texts=adaptive_repair.pages(raw,path.suffix.lower()==".pdf")
+        scope=doc.get("target_figure")
+        lines=[dict(page=i,excerpt=line.strip()) for i,page in enumerate(texts,1)
+               for line in page.splitlines() if scope and line.strip().startswith(scope+" ")]
+        payload.update(trigger=trigger, residuals=out["best"]["residuals"],paper=lines)
     key=wf.digest([contract,payload])
     cache=folder/("seed-research-"+key+".json")
     if cache.exists():
@@ -158,6 +179,12 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
         if record["request"]!=key:
             raise ValueError("changed research request")
         answer=record["answer"]
+    elif local:
+        if replay:
+            raise ValueError("missing original source response")
+        managed_job.check_open()
+        answer=source_response(payload,doc)
+        record=dict(request=key,answer=answer,mode="source-response-v1")
     elif replay:
         raise ValueError("missing original seed research")
     else:
@@ -173,12 +200,19 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
             out["research_failure"]=dict(request=key,kind=type(exc).__name__,detail=str(exc)[:240],
                                          deadline_ns=base["deadline_ns"])
             raise
+    if local and record!=dict(request=key,answer=source_response(payload,doc),mode="source-response-v1"):
+        raise ValueError("source response changed")
     point,choice,rejected=select(answer,payload,history,cfg)
     revision_assets.immutable(cache,wf.encode(record).encode())
-    out.setdefault("agent_calls",[]).append(dict(file=str(cache),mode="CODEX",replay=replay))
-    note.update(contract=contract,point=point,method="SEED_FOLLOWUP",anchor=anchor,
+    if local:
+        out.setdefault("policy_calls",[]).append(dict(file=str(cache),mode=record["mode"],replay=replay))
+    else:
+        out.setdefault("agent_calls",[]).append(dict(file=str(cache),mode="CODEX",replay=replay))
+    note.update(contract=contract,point=point,method="SOURCE_RESPONSE" if local else "SEED_FOLLOWUP",anchor=anchor,
                 agent=dict(request=key,answer=answer,applied=bool(point),rejected=rejected),
                 blocked=block,observations=observations)
+    if local:
+        note["policy"]=note.pop("agent")
     if point:
         note.update(field=choice["field"],changed_fields=[choice["field"]],
                     trial_plan=dict(choice,prior_asset=last["asset"],deadline_ns=base["deadline_ns"],
@@ -214,3 +248,44 @@ def independent(fields, history, block):
             retained=point
     fresh={k:f for k,f in fields.items() if k not in used or f["action"]=="SOURCE"}
     return fresh,"" if fresh else "No independent bound axis. Check saved sections and averaging."
+
+
+def source_response(payload,doc):
+    """Only literal, scoped monotonic statements. No inferred sign or fallback sweep."""
+    residuals=payload["residuals"]
+    target=max(sorted(residuals),key=lambda k:abs(float(residuals[k])))
+    err=float(residuals[target])
+    scope=doc.get("target_figure")
+    proposals=[]
+    for k,f in sorted(payload["eligible"].items()):
+        if not scope or f["action"]!="ASSUMPTION" or f["unit"]=="category":
+            continue
+        matches=[]
+        for sign,verb in [(1,"increases"),(-1,"decreases")]:
+            labels=[k,*adaptive_repair.LABELS.get(k,[])]
+            statements={f"{scope} {target} {verb} with {label}." for label in labels}
+            for row in payload["paper"]:
+                if row["excerpt"] in statements:
+                    matches.append((sign,row["page"],row["excerpt"]))
+        if len(matches)!=1 or not math.isfinite(err) or abs(err)<1:
+            continue
+        sign,page,statement=matches[0]
+        lo,hi=f["bounds"]
+        x=payload["anchor"][k]
+        if hi<=lo or not lo<=x<=hi:
+            continue
+        end=lo if sign*err>0 else hi
+        value=x/2+end/2
+        gap=abs(value-x)/(hi-lo)
+        if gap<.01:
+            continue
+        item=dict(field=k,value=value,evidence=f["evidence"],
+                  hypothesis=f"p.{page} {statement} Basis: {f['basis']}",
+                  prediction=f"Reduce |normalized {target} error| below {abs(err):.8g} without losing passing metrics",
+                  falsifier=f"No reduction of {target} after independent reopen or regression of a passing metric")
+        proposals.append((round(gap,12),item))
+    proposals.sort(key=lambda t:-t[0])
+    return dict(diagnosis=payload["blocked"] or
+                ("Independent directional evidence" if proposals else "No distinct scoped directional evidence"),
+                next_check="Compare reopened section weights, units and input scope with the frozen source",
+                trials=[item for _,item in proposals])

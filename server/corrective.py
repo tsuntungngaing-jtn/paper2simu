@@ -395,6 +395,8 @@ def run(path, report, folder, doc, out, finish, execute):
                            or cfg.get("research_agent") is True
                            or (report["binding"].get("approval_key") and doc.get("template_type")=="channel"
                                and cfg.get("research_agent",True) is True))
+            from .trial_policy import local_pivot
+            local_response = local_pivot(cfg) and not agent_route
             routing = note.get("response_policy", {})
             if error=="REOPEN_NOT_VERIFIED":
                 return finish("DIAGNOSE",reason=error)
@@ -402,7 +404,7 @@ def run(path, report, folder, doc, out, finish, execute):
                 out["diagnostic"]=routing
                 agent_route=False
             pivot = (enabled(doc) and cfg.get("evidence_pivot") is True
-                     and cfg.get("research_agent") is True and not controls and not study
+                     and (cfg.get("research_agent") is True or local_response) and not controls and not study
                      and not point and (method=="EXHAUSTED" or
                         (method=="DIAGNOSE" and routing.get("route")=="review_definition")))
             if pivot:
@@ -420,7 +422,8 @@ def run(path, report, folder, doc, out, finish, execute):
                         or note["unresolved"] or trial["events"].get("reopen")!="VERIFIED"):
                     return finish("DIAGNOSE",reason="Verify source, scores and reopened fields")
                 try:
-                    note=seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan)
+                    note=seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,
+                                               trigger=routing if local_response else None)
                 except (OSError,RuntimeError,ValueError,KeyError,TypeError) as exc:
                     return finish("REVISION_MISMATCH" if replay else "CORRECTION_REVIEW",reason=str(exc)[:240])
                 point,method=note["point"],note["method"]
