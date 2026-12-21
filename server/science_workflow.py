@@ -24,6 +24,10 @@ def digest(obj):
 
 
 def read(path):
+    return decode(path.read_text(encoding="utf-8-sig"))
+
+
+def decode(text):
     def unique(items):
         result = {}
         for k, v in items:
@@ -32,7 +36,7 @@ def read(path):
             result[k] = v
         return result
 
-    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+    return json.loads(text, object_pairs_hook=unique)
 
 
 def undefined_metrics(metrics):
@@ -60,6 +64,14 @@ def run(path, execute=False, built=False, *, supplement=None):
         raise ValueError("different task requires new host review")
     root = path.parent
     doc = read(path)
+    if "score_binding" in doc:
+        if owner or supplement is not None:
+            raise ValueError("use the reviewed compiled score task")
+        from .score_binding import compile_scores
+        compiled = compile_scores(path)
+        result, location = run(compiled, execute, built)
+        result.setdefault("effective_task", str(compiled))
+        return result, location
     paper, case, op = local_cases.identity(doc)
     folder = root / ".paper2simu-science" / digest([paper, case])[:24]
     folder.mkdir(parents=True, exist_ok=True)
@@ -84,6 +96,14 @@ def run(path, execute=False, built=False, *, supplement=None):
     conditional = [name for name, item in decisions.items() if item["conditional"]]
     incomplete = topology(doc.get("model", {}))
     metrics = doc.get("metrics", {})
+    if (metrics and doc.get("plan") and "paired_nu" not in doc
+            and not (folder/"submitted.json").exists() and (root/doc["plan"]).is_file()):
+        from .score_binding import preflight
+        plan_file = (root/doc["plan"]).resolve(strict=True)
+        if plan_file.parent != root:
+            raise ValueError("keep the selected plan in the original task directory")
+        initial, = local_cases.selected(plan_file)
+        preflight(metrics, initial)
     from . import uncertainty_plan as r4
     planning=None
     if r4.enabled() and (execute or built) and supplement is None:
@@ -164,6 +184,10 @@ def run(path, execute=False, built=False, *, supplement=None):
             if len(plans) != 1 or local_cases.identity(plans[0]) != (paper, case, op):
                 raise ValueError("expected a single matching paper, case and operation")
             plan = plans[0]
+            if not (folder/"submitted.json").exists() and "paired_nu" not in doc:
+                from .score_binding import preflight, verify_compiled
+                verify_compiled(doc, plan, root)
+                preflight(metrics, plan)
             asset = (
                 plan_path.parent
                 / plan["recipe" if plan["solver"] == "comsol" else "case"]
@@ -195,6 +219,9 @@ def run(path, execute=False, built=False, *, supplement=None):
         "metrics": metrics,
         "artifact": artifact,
     }
+    if "score_binding_sha256" in doc:
+        binding["score_binding_sha256"] = doc["score_binding_sha256"]
+        binding["score_context"] = doc["score_context"]
     pair = "paired_nu" in doc
     if pair:
         from .paired_nu import validate

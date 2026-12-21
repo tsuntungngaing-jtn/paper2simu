@@ -493,7 +493,8 @@ def create(service):
 
 def prepare(task, output, *, peer=None, original=None, drill=False):
     """Create a proposed enrollment only. Host approval and registration remain separate."""
-    task=Path(task).resolve(strict=True)
+    from .score_binding import prepare_task
+    task=prepare_task(task)
     root=task.parent
     doc=wf.read(task)
     source=root/doc["plan"]

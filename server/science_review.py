@@ -24,6 +24,28 @@ def number(x):
     return Decimal(str(x))
 
 
+# Fixed SI relationships. No expression evaluation or inference from a target.
+HEAT_ROUTES = {
+    "nu_wall_bulk": ("1", "K", ("wall", "fluid")),
+    "darcy_pressure": ("1", "Pa", ("inlet", "outlet")),
+    "fluid_temperature": ("K", "K", ("fluid",)),
+}
+
+
+def heat_inputs(spec):
+    unit, native, slots = HEAT_ROUTES[spec["formula"]]
+    inputs = spec.get("inputs")
+    if (spec.get("unit") != unit or not isinstance(inputs, dict) or set(inputs) != set(slots)
+            or any(not isinstance(v, dict) or v.get("unit") != native
+                   or not isinstance(v.get("report"), str) or not v["report"].strip()
+                   or not str(v.get("selection") or "").strip() for v in inputs.values())):
+        raise ValueError("invalid derived report, selection or SI unit")
+    keys = [inputs[k]["report"] for k in slots]
+    if len(set(keys)) != len(keys):
+        raise ValueError("distinct reports required")
+    return keys
+
+
 def study_value(raw, spec):
     """Compute SI heat-sink quantities from one independently reopened Fluent case."""
     import math
@@ -36,10 +58,10 @@ def study_value(raw, spec):
         v = values[0]
         if isinstance(v, list):
             # One aggregate report with optional zero group ID. No per-zone selection.
-            if len(v) not in (1,2) or (len(v)==2 and v[1]!=0):
+            if len(v) not in (1,2) or (len(v)==2 and (v[1]!=0 or (spec["formula"] in HEAT_ROUTES and type(v[1]) is not int))):
                 raise ValueError("ambiguous report components " + name)
             v = v[0]
-        return float(number(v))
+        return number(v) if spec["formula"] in HEAT_ROUTES else float(number(v))
 
     def positive(value):
         if not math.isfinite(value) or value <= 0:
@@ -47,6 +69,17 @@ def study_value(raw, spec):
         return value
 
     name=spec["formula"]
+    if name in HEAT_ROUTES:
+        values = [read(k) for k in heat_inputs(spec)]
+        if name == "fluid_temperature":
+            return positive(values[0])
+        if not str(spec.get("scale_source") or "").strip():
+            raise ValueError("missing physical scale provenance")
+        delta = positive(values[0] - values[1])
+        if name == "nu_wall_bulk":
+            positive(values[1])
+            return positive(number(spec.get("scale_K"))) / delta
+        return positive(number(spec.get("scale_per_Pa"))) * delta
     units={"reff":"K/W","delta_t":"K","delta_p":"Pa","j_over_f":"1"}
     if spec["unit"] != units[name]:
         raise ValueError("incorrect formula units")
@@ -86,6 +119,15 @@ def validate_routes(metrics,reports):
             'delta_p':{'pin','pout'},'j_over_f':{'pin','pout','fluidvolume','pairarea','qheater','heatarea','tbase','tin','bulk'}}
     for k,spec in metrics.items():
         formula=formula_name(metrics,k)
+        if spec.get("native_unit", spec.get("unit")) != spec.get("unit"):
+            raise ValueError("inconsistent native unit "+k)
+        if formula in HEAT_ROUTES:
+            keys = heat_inputs(spec)
+            missing = set(keys) - set(reports)
+            if missing:
+                raise ValueError("unbound derived metric "+k+": "+", ".join(sorted(missing)))
+            study_value({key: [2-i, 0] for i, key in enumerate(keys)}, spec)
+            continue
         if formula is None:
             if spec.get('key',k) not in reports:raise ValueError('unbound native metric '+k)
         else:
@@ -136,7 +178,12 @@ def evaluate(metrics, row):
                         raise ValueError("需明确统计分量和原生定义来源")
                     value = value[index]
             ref = number(spec["reference"])
-            delta = abs(number(value) - ref)
+            if isinstance(value, Decimal):
+                delta = abs(value - ref)
+                value = float(value)
+                number(value)
+            else:
+                delta = abs(number(value) - ref)
             absolute = not ref or spec.get("near_zero") is True
             scale = number(spec["abs_tol"]) if absolute else abs(ref) * Decimal("0.15")
             if scale <= 0:
@@ -172,6 +219,16 @@ def checked_scores(doc, row, events):
         findings.insert(0, dict(domain="metric", action="保存文件与原作业摘要不符，核对原保存点", read_only=True))
     unresolved = (row.get("solver") == "fluent" and "iteration_limit" in row.get("returned", {})
                   and events["termination"] != "CONVERGED")
+    if "score_context" in doc and row.get("state") == "CLOSED":
+        from .score_binding import matches
+        if not matches(doc["score_context"], row):
+            findings.append(dict(domain="metric", action="Verify original and revision score identity", read_only=True))
+    if (row.get("solver") == "fluent" and row.get("state") == "CLOSED"
+            and any(m.get("formula") in HEAT_ROUTES for m in doc.get("metrics", {}).values())
+            and (events["termination"] != "CONVERGED" or rb.get("iteration_evidence") != "MEASURED_ZERO"
+                 or rb.get("additional_iterations") != 0 or type(rb.get("iterations_before")) is not int
+                 or rb["iterations_before"] <= 0 or rb["iterations_before"] != rb.get("iterations_after"))):
+        findings.append(dict(domain="metric", action="Verify convergence and zero-step reopen", read_only=True))
     return evaluate(doc.get("metrics", {}), {} if findings or unresolved else row), findings
 
 

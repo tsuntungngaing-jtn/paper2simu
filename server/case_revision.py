@@ -109,19 +109,30 @@ def perform(db, key, row, parent, storage, plan):
 
 def metrics_for(parent, key, task, plan, history):
     pin = parent / ".paper2simu-science" / digest(list(key))[:24] / "submitted.json"
-    prior = read(pin)["metrics"] if pin.is_file() else {}
+    frozen = read(pin) if pin.is_file() else {}
+    prior = frozen["metrics"] if pin.is_file() else {}
+    if "score_context" in frozen:
+        ctx = frozen["score_context"]
+        if list(local.identity(plan)) != ctx["identity"] or plan.get("reports") != ctx["reports"]:
+            raise ValueError("changed revision score scope")
     for item in history:
         if item.get("submissions") and item.get("metrics"):
+            if prior and item["metrics"] != prior:
+                raise ValueError("changed revision metric history")
             prior = item["metrics"]
     if task:
         doc = read(task)
         if local.identity(doc) != local.identity(plan):
             raise ValueError("wrong science task")
         metrics = doc["metrics"]
+        from .score_binding import preflight
+        preflight(metrics, plan)
         issues = undefined_metrics(metrics)
         if issues or (prior and metrics != prior):
             raise ValueError("changed or invalid metrics " + str(issues))
         return metrics
+    from .score_binding import preflight
+    preflight(prior, plan)
     return prior
 
 
@@ -351,6 +362,11 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
             "metrics": metrics,
             "revision_of": base["input_sha256"],
         }
+        if "score_context" in prior:
+            if prior["score_context"]["asset"] != base["input_sha256"]:
+                raise ValueError("wrong score parent")
+            row["score_context"] = prior["score_context"]
+            evidence["approved_input_sha256"] = stamp
         if correction is not None:
             row["correction_contract"] = contract
             row["parent_state"] = base["state"]

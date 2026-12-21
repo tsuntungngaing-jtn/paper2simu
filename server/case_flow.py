@@ -32,6 +32,9 @@ def live(row):
 
 
 def source(root, doc, plan):
+    from .score_binding import preflight, verify_compiled
+    verify_compiled(doc, plan, root)
+    preflight(doc.get("metrics"), plan)
     rnd = doc["round_evidence"]
     if not all(
         str(rnd.get(k) or "").strip()
@@ -80,6 +83,8 @@ def run(mode, path, execute=False, observations=None):
     if observations is not None and mode != "diagnose":
         raise ValueError("observations are for read-only diagnosis only")
     path = Path(path).resolve(strict=True)
+    from .score_binding import compile_scores, prepare_task
+    path = prepare_task(path) if mode == "new" else compile_scores(path)
     root = path.parent
     doc = science.read(path)
     plan_path = (root / doc["plan"]).resolve(strict=True)
@@ -129,8 +134,13 @@ def run(mode, path, execute=False, observations=None):
         follow=science.continue_authorized(path,report,execute)
         from .c3_research import supplement
         supplement(path,folder,report,follow,execute)
+        effective = science.read(path)
         return {
             "mode": mode,
+            "effective_task": str(path),
+            "score_routes": list(report.get("metrics", {})),
+            "revision_authorized": effective.get("revision", {}).get("authorized") is True,
+            "trial_policy": effective.get("improvement", {}).get("trial_policy"),
             "verdict": report["verdict"],
             "improvement": follow,
             "native_state": report["native_state"],

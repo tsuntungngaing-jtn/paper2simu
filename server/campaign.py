@@ -9,7 +9,8 @@ from .science_report import replace
 
 
 def compile_task(path, policy=None):
-    path=path.resolve(strict=True)
+    from .score_binding import compile_scores
+    path=compile_scores(path)
     doc=wf.read(path)
     if not doc.get("plan") or doc.get("environment_block"):
         return path
@@ -80,6 +81,8 @@ def entries(path,spec):
 def one(path,execute,built,policy=None):
     # Split build / execute uses the same derived task as a combined first run.
     from .trial_policy import requested
+    from .score_binding import compile_scores
+    path=compile_scores(path)
     split = (execute or built) and requested(wf.read(path))
     if (execute and built) or split:
         from .paper_study import bootstrap
