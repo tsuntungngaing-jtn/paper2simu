@@ -26,6 +26,8 @@ def number(x):
 
 # Fixed SI relationships. No expression evaluation or inference from a target.
 HEAT_ROUTES = {
+    "area_resistance_supply": ("cm2 K/W","K",("wall",)),
+    "area_resistance": ("cm2 K/W","K",("wall","inlet")),
     "nu_wall_bulk": ("1", "K", ("wall", "fluid")),
     "darcy_pressure": ("1", "Pa", ("inlet", "outlet")),
     "fluid_temperature": ("K", "K", ("fluid",)),
@@ -75,7 +77,13 @@ def study_value(raw, spec):
             return positive(values[0])
         if not str(spec.get("scale_source") or "").strip():
             raise ValueError("missing physical scale provenance")
+        if name == "area_resistance_supply":
+            supply=positive(number(spec.get("supply_K")))
+            return positive(values[0]-supply)/positive(number(spec.get("flux_W_cm2")))
         delta = positive(values[0] - values[1])
+        if name == "area_resistance":
+            positive(values[1])
+            return delta / positive(number(spec.get("flux_W_cm2")))
         if name == "nu_wall_bulk":
             positive(values[1])
             return positive(number(spec.get("scale_K"))) / delta
@@ -126,7 +134,8 @@ def validate_routes(metrics,reports):
             missing = set(keys) - set(reports)
             if missing:
                 raise ValueError("unbound derived metric "+k+": "+", ".join(sorted(missing)))
-            study_value({key: [2-i, 0] for i, key in enumerate(keys)}, spec)
+            probe=float(number(spec.get("supply_K")))+1 if formula=="area_resistance_supply" else 2
+            study_value({key: [probe-i, 0] for i, key in enumerate(keys)}, spec)
             continue
         if formula is None:
             if spec.get('key',k) not in reports:raise ValueError('unbound native metric '+k)

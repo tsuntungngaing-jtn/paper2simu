@@ -95,6 +95,7 @@ def test_prepared_then_research(scenario):
             if scenario=="no_evidence":
                 return answer(proposal(prediction=""))
             assert payload["eligible"]["base_m"]["domain"]=="geometry"
+            assert payload["advisory_only_normalized_residuals"]["base_m"]["proposal"]
             return answer(proposal(.00025),proposal())
         with (patch.object(research_agent,"consult",side_effect=researcher) as agent,
               patch.object(channel_revision,"command",return_value=fixture.fake) as build,

@@ -218,6 +218,33 @@ def volume(spec,script,parameters):
             and math.prod(shape)<=2_000_000 and all(0<d<1e6 for d in dims),"invalid 3D grid")
     step=[d/n for d,n in zip(dims,shape)]
     axes=[(np.arange(n)+.5)*h for h,n in zip(step,shape)]
+    edges=[np.linspace(0,d,n+1) for n,d in zip(shape,dims)]
+    for key,values in spec.get("edges_mm",{}).items():
+        require(key in ("x","y"),"only lateral nonuniform edges supported")
+        i="xy".index(key)
+        e=np.asarray(values,dtype=float)
+        require(e.shape==(shape[i]+1,) and e[0]==0 and e[-1]==dims[i]
+                and (np.diff(e)>0).all(),"invalid grid edges")
+        edges[i]=e
+        axes[i]=(e[:-1]+e[1:])/2
+    widths=[np.diff(e) for e in edges]
+    extra={}
+    if "heater_mm" in spec:
+        box=spec["heater_mm"]
+        require(len(box)==4,"heater rectangle")
+        indices=[]
+        for e,v in zip([edges[0]]*2+[edges[1]]*2,box):
+            j=int(np.abs(e-v).argmin())
+            require(abs(e[j]-v)<1e-10,"unaligned heater")
+            indices.append(j)
+        a,b,c,d=indices
+        require(a<b and c<d,"empty heater")
+        extra.update(heater_cells=indices,heater_m2=(box[1]-box[0])*(box[3]-box[2])*1e-6)
+    zones={}
+    rules=spec.get("boundaries")
+    if rules is not None:
+        require(isinstance(rules,dict) and not set(spec).intersection(
+            {"inlet_face","outlet_face","inlet_count","outlet_count"}),"conflicting boundaries")
     fluid=np.zeros(shape,dtype=bool)
     ops=operations(script,parameters)
     protected=check_bindings(spec,script,parameters,ops)
@@ -254,15 +281,33 @@ def volume(spec,script,parameters):
             surface=fluid[tuple(sl)]
             if not surface.any():
                 continue
-            role=next((r for r in ("inlet","outlet") if spec[r+"_face"]==name),None)
+            if rules is None:
+                role=next((r for r in ("inlet","outlet") if spec[r+"_face"]==name),None)
+                zone=role
+                count=spec.get(str(role)+"_count")
+            else:
+                require(name in rules,"undeclared open face "+name)
+                rule=rules[name]
+                role,zone,count=rule["role"],rule["zone"],rule["count"]
+                import re
+                require(set(rule)=={"role","zone","count"} and role in ("inlet","outlet","wall","symmetry")
+                        and type(count)==int and re.fullmatch("[a-z][a-z0-9-]{0,40}",zone)
+                        and zone not in zones and zone not in {"base","liquid","contact","contact-shadow",
+                        "heater","baseint","liquidint","baseouter","outer"},"invalid boundary")
+                u,v=[w for j,w in enumerate(widths) if j!=i]
+                zones[zone]=dict(role=role,count=count,area_m2=float((surface*u[:,None]*v).sum())*1e-6)
             require(role is not None,"unexpected open face "+name)
             pieces=groups(surface)
-            require(len(pieces)==spec[role+"_count"],f"{role}: found {len(pieces)} patches")
+            require(len(pieces)==count,f"{role}: found {len(pieces)} patches")
             points=set()
             for q in zip(*np.nonzero(surface)):
                 points.add(q[:i]+(sl[i],)+q[i:])
-            ports[role]=points
-            faces[name]=role
+            if role in ("inlet","outlet"):
+                ports.setdefault(role,set()).update(points)
+            faces[name]=zone
+    if rules is not None:
+        require(set(rules)==set(faces),"unused boundary")
+        extra["zones"]=zones
     require(len(ports)==2,"inlet or outlet missing")
     require(len(groups(fluid))==1,"disconnected or trapped fluid")
     require(len(groups(~fluid))==1,"floating solid")
@@ -304,11 +349,20 @@ def volume(spec,script,parameters):
                 f"layer {keep} has no independent supply to return route")
     verify_profiles(fluid,axes,protected,ops)
     verify_beds(fluid,axes,layers,protected)
-    area=math.prod(step)/step["xyz".index(spec["inlet_face"][0])]*len(ports["inlet"])*1e-6
+    if zones:
+        area=sum(r["area_m2"] for r in zones.values() if r["role"]=="inlet")
+    else:
+        require("edges_mm" not in spec,"explicit boundaries required for nonuniform grid")
+        area=math.prod(step)/step["xyz".index(spec["inlet_face"][0])]*len(ports["inlet"])*1e-6
     data=dict(water_m3=float(fluid.sum())*math.prod(step)*1e-9,inlet_area_m2=area,
               solid_cells=int((~fluid).sum()),fluid_cells=int(fluid.sum()),faces=faces,
               sections=sections,independent_layers=len(layers),
               mask_sha256=hashlib.sha256(fluid.tobytes()).hexdigest())
+    if "inlet_kg_s" in spec:
+        extra["inlet_kg_s"]=spec["inlet_kg_s"]
+    data.update(extra)
+    if "edges_mm" in spec:
+        data["water_m3"]=float((fluid.sum(axis=2)*widths[0][:,None]*widths[1]).sum()*step[2])*1e-9
     return fluid,data,ns
 
 
@@ -323,13 +377,31 @@ def compile_model(p):
     standard.update(length_m=length,width_m=width,base_m=b,height_m=total-b,
                     cells=[nx,ny,nz-ns,ns],re=1)
     data=compile_case(standard)
-    v=p["velocity_m_s"]
+    if "zones" in layout or "report_map" in g["spec"]:
+        from .native_reports import validate
+        routes=g["spec"].get("report_map",{})
+        validate(routes,list(routes))
+    rates=g["spec"].get("inlet_kg_s")
+    if rates is not None:
+        inlets={k for k,r in layout.get("zones",{}).items() if r["role"]=="inlet"}
+        require(inlets and isinstance(rates,dict) and set(rates)==inlets and
+                all(type(x) in (int,float) and math.isfinite(x) and x>0 for x in rates.values()),
+                "mass flow required for every inlet")
+        v=sum(rates.values())/(layout["inlet_area_m2"]*p["water"]["rho"])
+        require(p.get("velocity_m_s") is None,"choose mass or speed")
+    else:
+        v=p["velocity_m_s"]
     require(type(v) in (int,float) and math.isfinite(v) and v>0,"invalid prescribed velocity")
-    require(p["viscous"] in ("laminar","realizable"),"unsupported viscous model")
+    require(p["viscous"] in ("laminar","realizable","sst"),"unsupported viscous model")
     for k in ("re","dh_m"):
         data.pop(k)
     from .cad_route import choose
-    route=choose(g,layout)
+    if "heater_m2" in layout or "zones" in layout:
+        require(g["spec"].get("cad_backend","structured")=="structured","requires structured mesh")
+        route=None
+        data["power_w"]=p["bottom_w_m2"]*layout.get("heater_m2",length*width)
+    else:
+        route=choose(g,layout)
     area=layout["inlet_area_m2"]
     if route:
         data["cad"]=route

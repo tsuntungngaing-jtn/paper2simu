@@ -95,9 +95,11 @@ def fluent242(plan, mode):
         start_timeout=90, start_watchdog=False)
     try:
         settings = session.settings
-        version = str(session.get_fluent_version())
-        from .clinic_urf import ALIASES
-        if version not in ALIASES["24.2"]:
+        from .clinic_urf import ALIASES,release as canonical_release
+        observed=session.get_fluent_version()
+        version=str(observed)
+        vendor_242=canonical_release(observed)!=version
+        if canonical_release(observed) not in ALIASES["24.2"]:
             raise ValueError("unexpected Fluent version")
         if mode == "reopen":
             with lock_input(output), lock_input(root/"result.dat.h5"):
@@ -108,6 +110,8 @@ def fluent242(plan, mode):
                 settings.file.read_case_data(file_name=str(output))
                 observation = []
                 before = fr.iteration_count(session, observation)
+                from .native_reports import verify
+                verify(settings,plan)
                 values = settings.solution.report_definitions.compute(report_defs=plan["reports"])
                 from .fluent_trace import extraction
                 extraction(root, plan, pair, values)
@@ -115,7 +119,8 @@ def fluent242(plan, mode):
                 delta = None if None in (before,after) else after-before
                 from .round_events import elapsed
                 elapsed(root,"post-time.json",plan,post_start)
-                fr.publish(root/"readback.json", dict(pid=os.getpid(),version=version,raw=values,
+                identity = dict(version="24.2.0",version_display=version) if vendor_242 else dict(version=version)
+                fr.publish(root/"readback.json", dict(pid=os.getpid(),**identity,raw=values,
                            counter_observations=observation, iterations_before=before,iterations_after=after,additional_iterations=delta))
                 fr.wait_for(root/"observed.json")
             return
@@ -124,6 +129,8 @@ def fluent242(plan, mode):
             if fr._hash(case) != plan["case_sha256"]:
                 raise ValueError("case changed")
             settings.file.read_case(file_name=str(case))
+            from .native_reports import verify
+            verify(settings,plan)
         from .clinic_urf import verify_loaded
         urf=verify_loaded(session,plan,getattr(pf,"__version__",None))
         settings.solution.initialization.hybrid_initialize()

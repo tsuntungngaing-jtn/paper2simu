@@ -115,14 +115,19 @@ def worker(mode):
     session = launch(duct)
     try:
         settings = session.settings
-        identity = dict(pid=os.getpid(), version=str(session.get_fluent_version()))
-        from .clinic_urf import ALIASES
-        if identity["version"] not in ALIASES["23.1.0"]:
+        from .clinic_urf import ALIASES,release as canonical_release
+        observed=session.get_fluent_version()
+        version=str(observed)
+        identity=dict(pid=os.getpid(),version=version)
+        vendor_231=canonical_release(observed)!=version
+        if canonical_release(observed) not in ALIASES["23.1.0"]:
             raise ValueError("unexpected Fluent version")
         publish(root/(mode+"-session.json"), identity)
         case = root/"result.cas.h5"
         data = root/"result.dat.h5"
         if mode == "reopen":
+            if vendor_231:
+                identity.update(version_display=identity["version"], version="23.1.0")
             pair = _read_receipt(root/"saved.json")
             with lock_input(case), lock_input(data):
                 if pair != {p.name: _hash(p) for p in (case, data)}:
@@ -133,6 +138,8 @@ def worker(mode):
                 before = iteration_count(session, observation)
                 if duct:
                     duct231.endpoint_reports(settings)
+                from .native_reports import verify
+                verify(settings,plan)
                 values = settings.solution.report_definitions.compute(report_defs=plan["reports"])
                 from .fluent_trace import extraction
                 extraction(root, plan, pair, values)
@@ -157,6 +164,8 @@ def worker(mode):
                 session.tui.file.read_case(str(root/"current.cas.h5"))
             else:
                 settings.file.read_case(file_name=str(root/"current.cas.h5"))
+            from .native_reports import verify
+            verify(settings,plan)
         if "urf" in plan:
             from .clinic_urf import verify_loaded
             import ansys.fluent.core as api

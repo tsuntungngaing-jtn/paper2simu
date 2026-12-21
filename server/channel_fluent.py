@@ -33,6 +33,7 @@ def build(p,cfg,update):
     if "urf" in cfg:
         from .clinic_urf import validate
         validate(cfg)
+    from .clinic_urf import release
     path=Path("channel.msh").resolve()
     if "compare" not in cfg:
         update("MESH_CREATED",mesh=write_mesh(p,path))
@@ -42,7 +43,7 @@ def build(p,cfg,update):
         cwd=str(path.parent),start_timeout=90,start_watchdog=False)
     try:
         update("CONNECTED",ui_mode=ui,route="fluent_pyfluent",api_version=getattr(pyfluent,"__version__",None),
-               observed_version=str(session.get_fluent_version()),cores=1,precision="double",start_watchdog=False)
+               observed_version=release(session.get_fluent_version()),cores=1,precision="double",start_watchdog=False)
         if "compare" in cfg:
             read_pair(session.settings,p,update,str(path.parent/"result.cas.h5"),"FRESH")
         else:
@@ -63,7 +64,11 @@ def run(session,p,cfg,update,path):
     s.mesh.check()
     setup=s.setup
     setup.models.energy.enabled.set_state(True)
-    if p.get("viscous")=="realizable":
+    from .native_reports import configure,sst
+    if p.get("viscous")=="sst":
+        sst(setup.models.viscous,True)
+        update("VISCOUS",viscous="sst")
+    elif p.get("viscous")=="realizable":
         visc=setup.models.viscous
         visc.model.set_state("k-epsilon")
         visc.k_epsilon_model.set_state("realizable")
@@ -96,14 +101,38 @@ def run(session,p,cfg,update,path):
         _configure_zone(mat, region, name, p[slot], _v231(cfg["version"]),kind=="fluid" and code in (2,4))
         materials[name]=mat.get_state()
         print(materials[name])
-    entry=bc.velocity_inlet["inlet"]
-    print(entry.thermal.get_state())
-    momentum=entry.momentum
-    vel=momentum.velocity_magnitude if hasattr(momentum,"velocity_magnitude") else momentum.velocity
-    vel.value.set_state(p["velocity_m_s"])
-    entry.thermal.temperature.value.set_state(p["inlet_k"])
-    if not math.isclose(vel.value.get_state(),p["velocity_m_s"],rel_tol=1e-7):
-        raise ValueError("inlet speed readback mismatch")
+    ports=p.get("layout",{}).get("zones",{})
+    inlets=[k for k,r in ports.items() if r["role"]=="inlet"] or ["inlet"]
+    rates=p.get("layout",{}).get("inlet_kg_s")
+    group=bc.mass_flow_inlet if rates else bc.velocity_inlet
+    if ports:
+        outlets=[k for k,r in ports.items() if r["role"]=="outlet"]
+        if (set(inlets)!=set(group.get_object_names()) or
+                set(outlets)!=set(bc.pressure_outlet.get_object_names())):
+            raise ValueError("port import mismatch")
+    measured={}
+    for inlet in inlets:
+        entry=group[inlet]
+        momentum=entry.momentum
+        if rates:
+            vel=momentum.mass_flow_rate
+            temp=entry.thermal.total_temperature
+            target=rates[inlet]
+        else:
+            vel=momentum.velocity_magnitude if hasattr(momentum,"velocity_magnitude") else momentum.velocity
+            temp=entry.thermal.temperature
+            target=p["velocity_m_s"]
+        vel.value.set_state(target)
+        temp.value.set_state(p["inlet_k"])
+        measured[inlet]=vel.value.get_state()
+        if (not math.isclose(measured[inlet],target,rel_tol=1e-7)
+                or not math.isclose(temp.value.get_state(),p["inlet_k"],rel_tol=1e-7)):
+            raise ValueError("inlet readback mismatch")
+    if rates:
+        update("MASS_INLETS",inlet_kg_s=measured)
+        speed=sum(measured.values())/(p["layout"]["inlet_area_m2"]*p["water"]["rho"])
+    else:
+        speed=vel.value.get_state()
     heater=bc.wall["heater"].thermal
     heater.heat_flux.value.set_state(p["bottom_w_m2"])
     pairs=[bc.wall[n].thermal.thermal_condition.get_state() for n in ("contact","contact-shadow")]
@@ -111,42 +140,47 @@ def run(session,p,cfg,update,path):
         raise ValueError("not coupled")
     reports=s.solution.report_definitions
     equations=s.solution.monitor.residual.equations
-    if p.get("program",{}).get("spec",{}).get("study_reports") is True:
-        # Paper studies retain the solver's residual criteria. Record them before solving.
-        update("STUDY_RESIDUALS",criteria=equations.get_state())
-        for name,kind,zone,field in (
-                ("pout","surface-areaavg","outlet","pressure"),
-                ("tmax","surface-facetmax","heater","temperature"),
-                ("tmin","surface-facetmin","heater","temperature")):
+    routes=p.get("program",{}).get("spec",{}).get("report_map")
+    if routes is not None:
+        configure(reports,routes,True)
+        update("REPORTS",report_map=routes)
+    else:
+        if p.get("program",{}).get("spec",{}).get("study_reports") is True:
+            # Paper studies retain the solver's residual criteria. Record them before solving.
+            update("STUDY_RESIDUALS",criteria=equations.get_state())
+            for name,kind,zone,field in (
+                    ("pout","surface-areaavg","outlet","pressure"),
+                    ("tmax","surface-facetmax","heater","temperature"),
+                    ("tmin","surface-facetmin","heater","temperature")):
+                reports.surface[name]={}
+                item=reports.surface[name]
+                item.report_type.set_state(kind)
+                item.field.set_state(field)
+                item.surface_names.set_state([zone])
+            reports.volume["fluidvolume"]={}
+            volume=reports.volume["fluidvolume"]
+            volume.report_type.set_state("volume-zonevol")
+            volume.cell_zones.set_state(["liquid"])
+        else:
+            equations["energy"].absolute_criteria.set_state(1e-10)
+        for name,zone in [("qinlet","inlet"),("qoutlet","outlet"),("qheater","heater")]:
+            reports.flux[name]={}
+            reports.flux[name].report_type.set_state("flux-heattransfer")
+            reports.flux[name].boundaries.set_state([zone])
+        for name,surface,field in [("tin","inlet","temperature"),("tout","outlet","temperature"),
+                                   ("bulk","outlet","temperature"),("tbase","heater","temperature"),("pin","inlet","pressure")]:
             reports.surface[name]={}
             item=reports.surface[name]
-            item.report_type.set_state(kind)
+            item.report_type.set_state("surface-massavg" if name=="bulk" else "surface-areaavg")
             item.field.set_state(field)
-            item.surface_names.set_state([zone])
-        reports.volume["fluidvolume"]={}
-        volume=reports.volume["fluidvolume"]
-        volume.report_type.set_state("volume-zonevol")
-        volume.cell_zones.set_state(["liquid"])
-    else:
-        equations["energy"].absolute_criteria.set_state(1e-10)
-    for name,zone in [("qinlet","inlet"),("qoutlet","outlet"),("qheater","heater")]:
-        reports.flux[name]={}
-        reports.flux[name].report_type.set_state("flux-heattransfer")
-        reports.flux[name].boundaries.set_state([zone])
-    for name,surface,field in [("tin","inlet","temperature"),("tout","outlet","temperature"),
-                               ("bulk","outlet","temperature"),("tbase","heater","temperature"),("pin","inlet","pressure")]:
-        reports.surface[name]={}
-        item=reports.surface[name]
-        item.report_type.set_state("surface-massavg" if name=="bulk" else "surface-areaavg")
-        item.field.set_state(field)
-        item.surface_names.set_state([surface])
-    for name,zone in [("heatarea","heater"),("pairarea","contact")]:
-        reports.surface[name]={}
-        reports.surface[name].report_type.set_state("surface-area")
-        reports.surface[name].surface_names.set_state([zone])
-    for name,zone in [("minput","inlet"),("moutput","outlet")]:
-        reports.flux[name]={}
-        reports.flux[name].boundaries.set_state([zone])
+            item.surface_names.set_state([surface])
+        for name,zone in [("heatarea","heater"),("pairarea","contact")]:
+            reports.surface[name]={}
+            reports.surface[name].report_type.set_state("surface-area")
+            reports.surface[name].surface_names.set_state([zone])
+        for name,zone in [("minput","inlet"),("moutput","outlet")]:
+            reports.flux[name]={}
+            reports.flux[name].boundaries.set_state([zone])
     if "urf" in cfg:
         import ansys.fluent.core as api
         from .clinic_urf import apply
@@ -155,8 +189,8 @@ def run(session,p,cfg,update,path):
     if "urf" in cfg:
         from .clinic_urf import zero
         update("URF_SAVED",urf_save_iteration=zero(session))
-    update("PREPARED",energy_criterion=equations["energy"].absolute_criteria.get_state(),materials=materials,coupled=pairs,velocity=vel.value.get_state(),
-           heater=heater.heat_flux.value.get_state(),inlet_k=entry.thermal.temperature.value.get_state())
+    update("PREPARED",energy_criterion=equations["energy"].absolute_criteria.get_state(),materials=materials,coupled=pairs,velocity=speed,
+           heater=heater.heat_flux.value.get_state(),inlet_k=temp.value.get_state())
     if not cfg["solve"]:
         return
     s.solution.initialization.hybrid_initialize()

@@ -113,7 +113,8 @@ def metrics_for(parent, key, task, plan, history):
     prior = frozen["metrics"] if pin.is_file() else {}
     if "score_context" in frozen:
         ctx = frozen["score_context"]
-        if list(local.identity(plan)) != ctx["identity"] or plan.get("reports") != ctx["reports"]:
+        if (list(local.identity(plan)) != ctx["identity"] or plan.get("reports") != ctx["reports"]
+                or any(plan.get(k)!=ctx.get(k) for k in ("report_map","viscous"))):
             raise ValueError("changed revision score scope")
     for item in history:
         if item.get("submissions") and item.get("metrics"):

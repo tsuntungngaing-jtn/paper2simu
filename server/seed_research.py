@@ -97,6 +97,33 @@ def select(answer, payload, history, cfg):
     return None,None,rejected
 
 
+def sensitivity(fields, anchor, history):
+    """Conditional one-axis advice. Normalize with the frozen scoring tolerance."""
+    result={}
+    for k,f in fields.items():
+        if f["action"]!="ASSUMPTION" or f["unit"]=="category":
+            continue
+        rows=[]
+        for t in history:
+            point=t["point"]
+            if (t["decision"] not in ("KEEP","REVERT") or not point or "residuals" not in t
+                    or set(point)!=set(anchor) or any(point[j]!=v for j,v in anchor.items() if j!=k)):
+                continue
+            rows.append(dict(id=t["asset"],x={k:point[k]},y=t["residuals"]))
+        rows.sort(key=lambda r:r["x"][k]!=anchor[k])
+        if not rows or rows[0]["x"][k]!=anchor[k]:
+            continue
+        try:
+            from .paired_sensitivity import analyse
+            metrics=rows[0]["y"]
+            advice=analyse(dict(bounds={k:f["bounds"]},refs=dict.fromkeys(metrics,0),
+                                abs_tol=dict.fromkeys(metrics,1),rows=rows))
+            result[k]={name:advice[name] for name in ("proposal","diagnostics","stop") if name in advice}
+        except (ImportError,ValueError,ArithmeticError) as exc:
+            result[k]=dict(unavailable=type(exc).__name__)
+    return result
+
+
 def propose(root, folder, doc, report, out, contract, base, replay, budget, plan):
     history=out["history"]
     last=history[-1]
@@ -128,14 +155,18 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
     else:
         managed_job.check_open()
         try:
+            advice=sensitivity(fields,anchor,history)
+            if advice:
+                payload["advisory_only_normalized_residuals"]=advice
             answer=research_agent.consult(payload,base["deadline_ns"],prompt=PROMPT,schema=SCHEMA,
                                           watch_end_tick=managed_job.ceiling(base))
+            record=dict(request=key,answer=answer,advisory=advice)
         except (OSError, RuntimeError, ValueError) as exc:
             out["research_failure"]=dict(request=key,kind=type(exc).__name__,detail=str(exc)[:240],
                                          deadline_ns=base["deadline_ns"])
             raise
     point,choice,rejected=select(answer,payload,history,cfg)
-    revision_assets.immutable(cache,wf.encode(dict(request=key,answer=answer)).encode())
+    revision_assets.immutable(cache,wf.encode(record).encode())
     out.setdefault("agent_calls",[]).append(dict(file=str(cache),mode="CODEX",replay=replay))
     note.update(contract=contract,point=point,method="SEED_FOLLOWUP",anchor=anchor,
                 agent=dict(request=key,answer=answer,applied=bool(point),rejected=rejected),

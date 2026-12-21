@@ -9,6 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from . import case_revision, channel, local_cases, revision_assets
+from .native_reports import compatible
 from .channel_fit import UNITS
 from .science_workflow import digest, encode, read, render
 
@@ -65,7 +66,7 @@ def candidate(root, doc, report, plan, point):
         or status["host"].casefold() != socket.gethostname().casefold()
         or plan.get("profile")
         or plan.get("duct")
-        or not set(plan["reports"]) <= REPORTS
+        or not compatible(plan,model,REPORTS)
     ):
         raise ValueError("incompatible channel or report definition")
     values = {k: i["selected"]["value"] for k, i in report["inputs"].items()}
@@ -198,6 +199,9 @@ def check(folder, cfg, job):
         or status["phase"] != "COMPLETE"
         or status["host"].casefold() != socket.gethostname().casefold()
         or ("program" in model and status.get("viscous")!=model["viscous"])
+        or status.get("report_map")!=model.get("program",{}).get("spec",{}).get("report_map")
+        or any(not math.isclose(status.get("inlet_kg_s",{}).get(k,0),v,rel_tol=1e-7)
+               for k,v in model.get("layout",{}).get("inlet_kg_s",{}).items())
         or status["derived"] != model
         or status["solve_requested"] is not False
         or status["outputs"] != ["prepared.cas.h5"]

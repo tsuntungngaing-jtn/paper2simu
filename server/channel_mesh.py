@@ -46,6 +46,10 @@ def write_mesh(p,path):
     def cell(i,j,k):
         index=i+nx*(j+ny*k)
         return ids[index] if ids else index+1
+    layout=p.get("layout",{})
+    zones=layout.get("zones",{})
+    edges=p.get("program",{}).get("spec",{}).get("edges_mm",{})
+    hx,ex,hy,ey=layout.get("heater_cells",[0,nx,0,ny])
     faces=defaultdict(list)
     for k in range(nz):
         for j in range(ny):
@@ -69,7 +73,11 @@ def write_mesh(p,path):
                                 name=layout["faces"]["xyz"[axis]+"-+"[end]]
                             elif axis==0 and c>solid_end:
                                 name="outlet" if end else "inlet"
-                            if axis==2 and not end:
+                            side="xyz"[axis]+"-+"[end]
+                            zone=layout.get("faces",{}).get(side)
+                            if c<=solid_end and zones.get(zone,{}).get("role")=="symmetry":
+                                name=zone+"-solid"
+                            if axis==2 and not end and hx<=i<ex and hy<=j<ey:
                                 name="heater"
                         else:
                             other=ids[i+nx*(j+ny*k)-stride] if ids else c-stride
@@ -82,6 +90,15 @@ def write_mesh(p,path):
                         faces[name].append((*pts,c,other))
     kinds={"inlet":(10,"velocity-inlet"),"outlet":(5,"pressure-outlet"),
            "baseint":(2,"interior"),"liquidint":(2,"interior"),"contact":(3,"wall")}
+    for zone,rule in zones.items():
+        kinds[zone]={"inlet":(10,"velocity-inlet"),"outlet":(5,"pressure-outlet"),
+                     "wall":(3,"wall"),"symmetry":(7,"symmetry")}[rule["role"]]
+        if zone in layout.get("inlet_kg_s",{}):
+            kinds[zone]=(20,"mass-flow-inlet")
+        if rule["role"]=="symmetry":
+            if zone+"-solid" in zones:
+                raise ValueError("duplicate symmetry name")
+            kinds[zone+"-solid"]=kinds[zone]
     count=sum(map(len,faces.values()))
     with path.open("x",encoding="ascii") as out:
         def line(s):
@@ -97,7 +114,11 @@ def write_mesh(p,path):
             z=b*k/ns if k<=ns else b+p["height_m"]*(k-ns)/nf
             for j in range(ny+1):
                 for i in range(nx+1):
-                    if "geometry" in p:
+                    if edges:
+                        x=edges["x"][i]*.001 if "x" in edges else p["length_m"]*i/nx
+                        y=edges["y"][j]*.001 if "y" in edges else p["width_m"]*j/ny
+                        line(f'{x} {y} {z}')
+                    elif "geometry" in p:
                         px,py=xy(i,j)
                         line(f'{px} {py} {z}')
                     else:

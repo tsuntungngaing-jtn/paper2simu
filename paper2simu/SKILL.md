@@ -12,6 +12,14 @@ metadata:
 
 This is the canonical skill entrypoint. Root and ComsoFlent entries route here without additional acceptance policy. Preserve original attribution in NOTICE.md and LICENSE. This external agent harness is not an official solver product and does not install a Fluent connector.
 
+For a structured Fluent study with multiple openings, partial bottom heating, SST or
+derived thermal quantities, use the [construction and score contract](../docs/native-routes.md)
+before the first submission. Reuse the same native selections at every independent
+reopen. Carry the original grant and case deadline through revisions. After seed
+trials, use [paired sensitivity](../docs/paired-sensitivity.md) for comparable
+continuous assumptions when available. The researcher must explain the prediction
+and falsifier. Only verified native results can support KEEP or REVERT.
+
 ## T01 · 按无 Skill 时的原机方式连接
 
 普通已授权任务先复用同一设备、用户、项目上不用 Skill 时成功的连接和启动方式。保留原解释器、软件版本、启动参数、工作目录与已有许可环境。已有可复用会话先核对归属再连接。无原案时按已安装软件的正常方式连接。由厂商软件按需处理许可签出。不要新增许可验证代码、单独签出测试、项目证明文件、管理员签字或 MCP 注册作为普通连接前置条件。缺少可选诊断报告本身不阻塞连接。
