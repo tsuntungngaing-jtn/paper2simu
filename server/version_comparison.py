@@ -19,7 +19,7 @@ def _ledger(root):
     return root / ".paper2simu-local" / "cases.sqlite3"
 
 
-def _original(root, plan):
+def _original(root, plan, *, sibling=None, proofs=None):
     file = _ledger(root)
     if not file.is_file() or file.resolve() != file:
         raise ValueError("original ledger unavailable")
@@ -36,6 +36,14 @@ def _original(root, plan):
             rows += [json.loads(r[0]) for r in db.execute(
                 "SELECT data FROM case_revisions WHERE paper=? AND case_id=?",
                 local.identity(plan)[:2])]
+        if (proofs is not None and sibling and len(rows)==1 and base.get("state")=="SUBMITTED"
+                and base.get("solver")=="fluent" and "guard" not in base):
+            from .legacy_pair import inspect
+            try:
+                proofs.append(inspect(root,base,sibling))
+            except (KeyError,TypeError,OSError) as exc:
+                raise ValueError(f"HOLD_RECONCILE: legacy sibling evidence unavailable: {exc}") from exc
+            return base,{base["input_sha256"]}
         for row in rows:
             if (row.get("state") not in ("CLOSED", "FAILED", "TIMEOUT")
                     or row.get("active_at_close") != 0 or not row.get("finished_ns")):
@@ -104,13 +112,15 @@ def _mutex(home, plan):
         yield
 
 
-def _others(home, plan, current):
+def _others(home, plan, current, proofs=None):
     used = set()
     for record in _records(home, plan):
         if record["experiment_id"] == current:
             continue
         other = home / record["experiment_id"]
-        base, assets = _original(other, plan)
+        if other.parent!=home or other.resolve()!=other:
+            raise ValueError("invalid sibling path")
+        base, assets = _original(other, plan, sibling=record, proofs=proofs)
         used.update(assets)
         if base["input_sha256"] != record["built_sha256"]:
             raise ValueError("registered experiment ledger changed")
@@ -155,7 +165,14 @@ def revision_owner(root, plan, execute):
                 own = local.snapshot(db, plan)
             if not own or own["input_sha256"] != rec["built_sha256"]:
                 raise ValueError("different comparison baseline")
-        previous = _others(home, plan, root.name if child else None)
+        saved_proofs = rec.get("legacy_nonoverlap",[]) if child else []
+        checked = [] if saved_proofs else None
+        previous = _others(home, plan, root.name if child else None, checked)
+        if saved_proofs:
+            def stable(items):
+                return sorted(science.digest({k:v for k,v in item.items() if k!="boot"}) for item in items)
+            if stable(checked)!=stable(saved_proofs):
+                raise ValueError("legacy sibling evidence changed")
         if child:
             asset = _inside(root, plan["recipe" if plan["solver"] == "comsol" else "case"])
             stamp = local.fr._hash(asset)
@@ -224,6 +241,8 @@ def compare(path, doc, plan, execute):
                        inputs_sha256=science.digest([doc["inputs"],doc["physics"],doc.get("model")]))
         records = _records(home,plan)
         existing = next((r for r in records if r["experiment_id"] == exp),None)
+        if existing and "legacy_nonoverlap" in existing:
+            binding["legacy_nonoverlap"]=existing["legacy_nonoverlap"]
         if existing and existing != binding:
             raise ValueError("experiment already registered with different evidence")
         if any(r["experiment_id"] != exp and (
@@ -243,14 +262,28 @@ def compare(path, doc, plan, execute):
                         first_submit_ns=prior["first_submit_ns"],deadline_ns=prior["deadline_ns"])
         if _ledger(root).exists() or any((root/".paper2simu-science").glob("*/submitted.json")):
             raise ValueError("use a fresh experiment directory")
-        if binding["built_sha256"] in _others(home,plan,exp):
+        proofs=[]
+        if binding["built_sha256"] in _others(home,plan,exp,proofs):
             raise ValueError("historical input from another version")
+        if proofs:
+            if any(r.get("parent")!=binding["parent"] for r in records
+                   if r["experiment_id"]==proofs[0]["experiment_id"]):
+                raise ValueError("legacy sibling parent mismatch")
+            if len(proofs)!=1 or any(r.get("legacy_nonoverlap") for r in records):
+                raise ValueError("legacy sibling already consumed or ambiguous")
+            binding["legacy_nonoverlap"]=proofs
+            result["legacy_nonoverlap"]=proofs
         if not execute:
             return dict(result,state="COMPARISON_READY")
         # The existing workflow validates the build before the durable reservation.
         prepared, folder = science.run(path,False,True)
         if prepared["binding"]["asset_sha256"] != binding["built_sha256"]:
             raise ValueError("comparison asset changed")
+        if proofs:
+            verified=[]
+            _others(home,plan,exp,verified)
+            if verified!=proofs:
+                raise ValueError("legacy evidence changed during preparation")
         registry = home / "registry" / _pair(plan)
         registry.mkdir(parents=True,exist_ok=True)
         with (registry/(exp+".json")).open("x",encoding="utf8") as f:

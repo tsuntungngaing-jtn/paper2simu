@@ -149,6 +149,9 @@ def snapshot(dbfile,paper,case,revision=None,*,operation=None):
                 or any(base[k]!=r[k] for k in ("first_submit_ns","deadline_ns"))
                 or (revision and r.get("revision_of")!=base["input_sha256"])):
             raise ValueError("operation, parent or original deadline mismatch")
+        if "guard" not in r and r.get("state")=="SUBMITTED":
+            raise ValueError("missing guard; copies cannot establish non-overlap. "
+                             "Use case_flow.py compare on the original host for a registered sibling")
         if (not r.get("job_created") or not r.get("job_root_pid")
                 or r["guard"]["job_root_pid"]!=r["job_root_pid"]
                 or r["guard"]["deadline_ns"]!=base["deadline_ns"]):

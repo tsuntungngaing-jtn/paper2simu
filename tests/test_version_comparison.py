@@ -20,7 +20,10 @@ class Compare(unittest.TestCase):
         r = self.r = fx.Revisions()
         r.setUp()
         self.addCleanup(r.doCleanups)
-        r.baseline(True)
+        self.fluent=self._testMethodName=="test_legacy_sibling"
+        if self.fluent:
+            r.f.write(dict(r.f.plan,case_id="P008"))
+        r.baseline(not self.fluent)
         r.adjust(-5)
         self.root = r.f.root
         self.home = self.root / vc.HOME
@@ -45,13 +48,18 @@ class Compare(unittest.TestCase):
         self.plan = d/"plan.json"
         self.auth = self.home/"authorizations"/(exp+".json")
         (d/"paper.txt").write_text("Synthetic P008 drawing and table")
-        asset = self.asset = d/"recipe.java"
+        asset = self.asset = d/("new.cas.h5" if self.fluent else "recipe.java")
         asset.write_bytes(b"fresh paper build "+exp.encode())
         key = dict(paper="paper",case_id="P008",operation_id="p008")
         plan = dict(key,experiment_id=exp,recipe=asset.name,origin="NEW_FROM_PAPER",
                     case_sha256=local.fr._hash(asset),root="fixture-root")
+        if self.fluent:
+            plan=dict({**self.r.f.plan,**key},experiment_id=exp,origin="NEW_FROM_PAPER",
+                      case_sha256=local.fr._hash(asset))
         self.plan.write_text(json.dumps(plan))
         metric = dict(mean_temperature_K=dict(reference=300,definition="mean",unit="K",source="T1"))
+        if self.fluent:
+            metric["bulk"]=metric.pop("mean_temperature_K")
         ref = dict(round_id="R7",authorization_ref="explicit synthetic comparison only",
                    built_sha256=local.fr._hash(asset),paper_sha256=local.fr._hash(d/"paper.txt"),
                    version_sha256=local.fr._hash(self.archive))
@@ -186,3 +194,77 @@ class Compare(unittest.TestCase):
             pl=self.folder/"child-plan.json"
             pl.write_text(json.dumps(dict(wf.read(pl),case_sha256=local.fr._hash(new))))
             self.assertEqual(case_flow.run("revise",task,True)["state"],"EXPIRED")
+
+    def test_legacy_sibling(self):
+        import time
+        from server import legacy_pair as legacy
+        root=self.home/"old"
+        run=root/".paper2simu-local"/"run-synthetic"
+        run.mkdir(parents=True)
+        plan,=local.selected(self.plan)
+        asset=run/"current.cas.h5"
+        asset.write_bytes(b"historical")
+        old=dict(plan,experiment_id="old",case_sha256=local.fr._hash(asset))
+        staged=dict(old,case=str(root/old["case"]),round=1)
+        ready=dict(pid=77,version="Ansys Fluent 2024 R2")
+        end=self.original["deadline_ns"]
+        row=dict(self.original,state="SUBMITTED",folder=str(run),ready=ready,
+                 input_sha256=old["case_sha256"],plan_sha256=local.fr.content_digest(old))
+        for k in ("guard","finished_ns","terminal_sha256","exit_code","active_at_close","workflow_boot",
+                  "saved","readback","returned"):
+            row.pop(k,None)
+        release=dict(operation_id=row["operation_id"],deadline_ns=end)
+        for name,obj in (("release",release),("ready",ready),("plan",staged)):
+            (run/(name+".json")).write_text(json.dumps(obj))
+        (run/"fluent-x.trn").write_bytes(
+            f'Current Directory: "{run}"\nHost spawning Node 0 on machine "NODE" (win64).'.encode())
+        with sqlite3.connect(vc._ledger(root)) as db:
+            db.execute("CREATE TABLE cases(paper TEXT,id TEXT,op TEXT,data TEXT,PRIMARY KEY(paper,id))")
+            local.store(db,old,row)
+        reg=self.home/"registry"/vc._pair(plan)
+        reg.mkdir(parents=True)
+        record=dict(experiment_id="old",parent=vc._parent_key(self.original),built_sha256=row["input_sha256"],round_id="old",
+                    code_sha256="1"*64,version_sha256="0"*64,identity=list(local.identity(old)),
+                    snapshot=dict(plan_sha256=wf.digest(old)))
+        (reg/"old.json").write_text(json.dumps(record))
+        stamp=time.time_ns()+10**9
+        boot=dict(record=2,started_ns=stamp)
+        before=vc._ledger(root).read_bytes()
+        with (patch.object(legacy,"kernel",return_value=("NODE",boot,stamp)) as kernel,
+              patch.object(legacy,"time") as clock,
+              patch.object(legacy,"live_birth",return_value=None) as live):
+            clock.time_ns.return_value=stamp+1
+            for bad in (("NODE",boot,end),("NODE",dict(record=0,started_ns=stamp),stamp),
+                        ("OTHER",boot,stamp),("NODE",dict(record=1,started_ns=end),stamp)):
+                kernel.return_value=bad
+                with self.assertRaises(ValueError):
+                    case_flow.run("compare",self.task)
+            kernel.return_value=("NODE",boot,stamp)
+            live.return_value=row["job_created"]
+            with self.assertRaisesRegex(ValueError,"active"):
+                case_flow.run("compare",self.task)
+            live.return_value=None
+            for changed in (dict(guard={}),dict(submissions=2),dict(ready=dict(pid=3)),
+                            dict(plan_sha256="wrong"),dict(deadline_ns=end+1)):
+                with self.assertRaises(ValueError):
+                    legacy.inspect(root,dict(row,**changed),record)
+            result=case_flow.run("compare",self.task)
+            self.assertEqual(result["legacy_nonoverlap"][0]["legacy_state"],"SUBMITTED")
+            with patch.object(local,"command",return_value=self.r.cmd) as launch:
+                first=case_flow.run("compare",self.task,True)
+                self.assertEqual(first["state"],"CLOSED",first)
+                self.assertEqual(first["deadline_ns"]-first["first_submit_ns"],local.FOUR_HOURS_NS)
+                self.assertEqual(case_flow.run("compare",self.task,True)["state"],"REPLAY")
+                launch.assert_called_once()
+            self.assertEqual(vc._ledger(root).read_bytes(),before)
+            with self.assertRaisesRegex(ValueError,"already consumed"):
+                self.prepare("other-experiment")
+                grant=wf.read(self.auth)
+                doc=wf.read(self.task)
+                grant["round_id"]=doc["round_evidence"]["round_id"]="R8"
+                self.auth.write_text(json.dumps(grant))
+                self.task.write_text(json.dumps(doc))
+                with patch.object(vc,"_version",return_value="different-code"):
+                    prior=reg/"r7-p008.json"
+                    prior.write_text(json.dumps(dict(wf.read(prior),version_sha256="old")))
+                    case_flow.run("compare",self.task)
