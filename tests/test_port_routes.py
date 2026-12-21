@@ -126,43 +126,62 @@ def test_advice_excludes_opaque_rejected_and_unrelated():
     assert sensitivity(fields,anchor,rows)=={}
 
 
-def test_native_build_route(tmp_path,monkeypatch):
+@pytest.mark.parametrize("version",["23.1.0","24.2"])
+def test_native_build_route(tmp_path,monkeypatch,version):
+    legacy=version=="23.1.0"
     from server import channel_fluent
     session=MagicMock()
     settings=session.settings
     bc=settings.setup.boundary_conditions
     bc.wall.get_object_names.return_value=["heater","contact","contact-shadow"]
-    bc.wall["contact"].thermal.thermal_condition.get_state.return_value="Coupled"
+    (bc.wall["contact"].thermal_bc if legacy else bc.wall["contact"].thermal.thermal_condition).get_state.return_value="Coupled"
     bc.mass_flow_inlet.get_object_names.return_value=["left","right"]
     bc.pressure_outlet.get_object_names.return_value=["top"]
     visc=settings.setup.models.viscous
     ports={z:MagicMock() for z in ("left","right")}
     bc.mass_flow_inlet.__getitem__.side_effect=ports.__getitem__
-    reports={z:MagicMock() for z in ("pin","pout")}
+    reports={z:MagicMock() for z in ("pin","pout","tf","massin")}
+    defs=settings.solution.report_definitions
+    defs.volume.__getitem__.side_effect=reports.__getitem__
+    defs.flux.__getitem__.side_effect=reports.__getitem__
+    for key,modern in (("tf","cell_zones"),("massin","boundaries")):
+        delattr(reports[key],modern if legacy else "zone_names")
     settings.solution.report_definitions.surface.__getitem__.side_effect=reports.__getitem__
     def mutable(obj):
         obj.set_state.side_effect=lambda x:setattr(obj.get_state,"return_value",x)
-    for item in (visc.model,visc.k_omega_model,bc.wall["heater"].thermal.heat_flux.value):
+    for item in (visc.model,visc.k_omega_model,bc.wall["heater"].q.value if legacy else bc.wall["heater"].thermal.heat_flux.value):
         mutable(item)
     for entry in ports.values():
-        mutable(entry.momentum.mass_flow_rate.value)
-        mutable(entry.thermal.total_temperature.value)
+        mutable(entry.mass_flow.value if legacy else entry.momentum.mass_flow_rate.value)
+        mutable(entry.t0.value if legacy else entry.thermal.total_temperature.value)
     for item in reports.values():
         for prop in (item.report_type,item.field,item.surface_names):
             mutable(prop)
-    monkeypatch.setattr(channel_fluent,"_configure_zone",lambda *args:None)
+    mutable(getattr(reports["tf"],"zone_names" if legacy else "cell_zones"))
+    mutable(getattr(reports["massin"],"zone_names" if legacy else "boundaries"))
+    for kind,name,zone in (("fluid","water","liquid"),("solid","copper","base")):
+        mat=getattr(settings.setup.materials,kind)[name]
+        region=getattr(settings.setup.cell_zone_conditions,kind)[zone]
+        mutable(region.material if legacy else region.general.material)
+        for prop in ("density","specific_heat","thermal_conductivity","viscosity"):
+            mutable(getattr(mat,prop).value)
     log={}
     p=model()
-    channel_fluent.run(session,p,dict(solve=False,version="24.2"),
+    p["program"]["spec"]["report_map"].update(tf=route("fluid_temperature","K","liquid"),
+                                            massin=route("mass","kg/s","left","right"))
+    channel_fluent.run(session,p,dict(solve=False,version=version),
                        lambda phase,**kw:log.update(kw),tmp_path/"mesh.msh")
+    settings.file.read_mesh.assert_called_once_with(file_name=str(tmp_path/"mesh.msh"))
+    if legacy:
+        settings.file.write.assert_called_once_with(file_type="case",file_name=str(tmp_path/"prepared.cas.h5"))
     assert log["inlet_kg_s"]=={"left":.001,"right":.002}
     assert log["viscous"]=="sst" and log["heater"]==1e6
     settings.solution.run_calculation.iterate.assert_not_called()
-    settings.file.write_case.assert_called_once()
-    native_reports.verify(settings,dict(viscous="sst",reports=list(reports),report_map=log["report_map"]))
+    (settings.file.write if legacy else settings.file.write_case).assert_called_once()
+    native_reports.verify(settings,dict(version=version,viscous="sst",reports=list(reports),report_map=log["report_map"]))
     reports["pin"].surface_names.get_state.return_value=["left"]
     with pytest.raises(ValueError):
-        native_reports.verify(settings,dict(viscous="sst",reports=list(reports),report_map=log["report_map"]))
+        native_reports.verify(settings,dict(version=version,viscous="sst",reports=list(reports),report_map=log["report_map"]))
 
 
 def test_supply_resistance():

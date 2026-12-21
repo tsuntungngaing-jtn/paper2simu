@@ -44,17 +44,18 @@ for kind,zone,label in [('fluid','liquid','water'),('solid','base','silicon')]:
     track(region.material if legacy else region.general.material)
 bc=s.setup.boundary_conditions
 bc.wall.get_object_names.return_value=['contact','contact-shadow','heater']
-bc.wall['contact'].thermal.thermal_condition.get_state.return_value='Coupled'
+(bc.wall['contact'].thermal_bc if legacy else bc.wall['contact'].thermal.thermal_condition).get_state.return_value='Coupled'
 inlet=bc.velocity_inlet['inlet']
-track(inlet.momentum.velocity_magnitude.value)
-track(inlet.thermal.temperature.value)
-track(bc.wall['heater'].thermal.heat_flux.value)
+track(inlet.vmag.value if legacy else inlet.momentum.velocity_magnitude.value)
+track(inlet.t.value if legacy else inlet.thermal.temperature.value)
+track(bc.wall['heater'].q.value if legacy else bc.wall['heater'].thermal.heat_flux.value)
 track(s.solution.monitor.residual.equations['energy'].absolute_criteria)
 def save(file_name):
     assert not s.solution.run_calculation.iterate.called
     assert api.launch_fluent.call_args.kwargs['ui_mode']==('hidden_gui' if legacy else 'no_gui')
     Path(file_name).write_bytes(b'fixture'+Path('channel.msh').read_bytes())
 s.file.write_case.side_effect=save
+s.file.write.side_effect=lambda file_type,file_name:save(file_name) if file_type=='case' else None
 mods={"ansys":MagicMock(),"ansys.fluent":MagicMock(),"ansys.fluent.core":api}
 mods["ansys"].fluent.core=api
 with patch.dict(sys.modules,mods):

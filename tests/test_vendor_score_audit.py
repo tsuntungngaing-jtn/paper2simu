@@ -25,7 +25,7 @@ def test_reopen_score(tmp_path,monkeypatch,ver,label,exact,variant):
     native=session.settings.solution.report_definitions.volume["bulk"]
     native.report_type.get_state.return_value="volume-average"
     native.field.get_state.return_value="temperature"
-    native.cell_zones.get_state.return_value=["water"]
+    getattr(native,"zone_names" if ver=="23.1" else "cell_zones").get_state.return_value=["water"]
     fr.publish(tmp_path/"plan.json",plan)
     pair={}
     for name in ("result.cas.h5","result.dat.h5"):

@@ -56,16 +56,27 @@ def verify_water(settings,plan):
             raise ValueError("frozen water is not assigned to the liquid zone")
         mat=settings.setup.materials.fluid["water"]
         for key,prop in PROPERTIES.items():
-            configure(mat,key,getattr(mat,prop),rows,write=False)
+            configure(mat,key,getattr(mat,prop),rows,write=False,
+                      legacy=plan.get("version") in ("23.1","23.1.0"))
 
 
-def configure(mat,key,setting,rows=None,*,write=True):
+def configure(mat,key,setting,rows=None,*,write=True,legacy=False):
     table=[dict(item=row["T"],value=row[key]) for row in (WATER if rows is None else rows)]
     if write:
         setting.option.set_state("piecewise-linear")
-        setting.piecewise_linear.data_points.set_state(table)
+        if legacy:
+            setting.piecewise_linear.set_state([[r["item"],r["value"]] for r in table])
+        else:
+            setting.piecewise_linear.data_points.set_state(table)
     s=setting.get_state()
     state=s["piecewise_linear"]
+    if legacy:
+        if (s["option"]!="piecewise-linear" or not isinstance(state,list) or len(state)!=len(table)
+                or any(not isinstance(pair,list) or len(pair)!=2 or
+                       any(type(x) not in (int,float) or not math.isclose(x,row[k],rel_tol=1e-7)
+                           for x,k in zip(pair,("item","value"))) for pair,row in zip(state,table))):
+            raise ValueError("temperature table readback "+key)
+        return
     if (s["option"]!="piecewise-linear" or state["function_of"]!="temperature" or
         len(state["data_points"])!=len(table) or
         any(not math.isclose(a[k],b[k],rel_tol=1e-7) for a,b in zip(table,state["data_points"]) for k in a)):

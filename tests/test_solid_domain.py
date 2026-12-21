@@ -117,3 +117,15 @@ def test_void_wall():
         native_reports.verify(s,dict(void_wall="duct"))
     with pytest.raises(ValueError,match="void wall"):
         isolated(void_wall="left")
+
+
+def test_legacy_water_pairs():
+    prop=MagicMock()
+    rows=[dict(T=290,k=.6),dict(T=300,k=.61)]
+    pairs=[[290,.6],[300,.61]]
+    prop.get_state.return_value=dict(option="piecewise-linear",piecewise_linear=pairs)
+    material_study.configure(None,"k",prop,rows,legacy=True)
+    prop.piecewise_linear.set_state.assert_called_once_with(pairs)
+    pairs.reverse()
+    with pytest.raises(ValueError,match="readback"):
+        material_study.configure(None,"k",prop,rows,legacy=True,write=False)

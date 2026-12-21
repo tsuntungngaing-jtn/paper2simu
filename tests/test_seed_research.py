@@ -61,6 +61,7 @@ def test_prepared_then_research(scenario):
                 t.cmd=[s.replace('api=MagicMock()', 'api=MagicMock(); api.__version__="0.37.0"')
                         .replace('return_value="24.2"', 'return_value="23.1.0"')
                         .replace("patch.object(w,", "patch.object(w.fr,")
+                        .replace("session.settings.file.write_case_data.side_effect=save", "session.settings.file.write_case_data=None\nsession.tui.file.write_case_data.side_effect=save")
                         .replace("'no_gui'", "'hidden_gui'") for s in t.cmd]
             with patch.object(t,"baseline"):
                 fixture.start()
