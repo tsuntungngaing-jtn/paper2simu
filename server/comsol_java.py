@@ -126,6 +126,9 @@ class JavaWorker:
         classes = self.folder / "source"
         classes.mkdir()
         cmd = compile_worker(self.root, classes, self.files)
+        if "phase" in getattr(self,"transient",{}):
+            from scripts.check_comsol_java import phase_classpath
+            self.phase_cp = cmd[-1] = phase_classpath(self.root,classes)
         self.claim("launching")
         self.recheck()
         with (self.folder / "native.log").open("xb") as log:

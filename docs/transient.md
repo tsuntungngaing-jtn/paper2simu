@@ -23,7 +23,7 @@ Set analysis_type to transient in the science task. Include the following transi
 
 Use a case-specific context fingerprint, identical only for comparable cases. The report lists time_history from matching sealed local ledgers with matching MPH digests. Select a compatible receipt with reuse_sha256 to reuse the documented mode and step. Other machines or older unsealed runs require original evidence and explicit mapping. Never use a prior field as an independent result. The paper takes priority. Explain a changed step in deviation. Additional axes are transient_flow, steady_flow and two_phase.
 
-This implementation covers one zero-based, uniform-output, seconds-based COMSOL BDF time sequence. Align target and checkpoint intervals with output. For mode manual also align with the internal step. The reviewed recipe owns all other settings. Do not map generalized alpha, parametric sweeps, simultaneous studies, or a Fluent transient onto this worker. Existing steady plans do not opt in. An absent analysis_type cannot detect a misclassified paper.
+The default path covers one zero-based, uniform-output, seconds-based COMSOL BDF time sequence. Align target and checkpoint intervals with output. For mode manual also align with the internal step. The reviewed recipe owns all other settings. Do not map generalized alpha, parametric sweeps, simultaneous studies, or a Fluent transient onto this worker. Existing steady plans do not opt in. An absent analysis_type cannot detect a misclassified paper.
 
 ## During and after a run
 
@@ -31,7 +31,7 @@ Inspect the worker's transient.jsonl and point-N.json next to progress.log. Rate
 
 Every segment boundary saves a distinct MPH, loads a copy and compares the time grid and final solution vector. The optional wall cadence is a forecast based on measured throughput. On budget risk or repeated shrinkage, request the next output boundary. No asynchronous save is attempted during a blocking native call. A stall in the first segment can still leave no point. Choose the first interval conservatively. Only explicit correction envelopes permit a step-cap trial. No change to physical parameters, damping or mesh is inferred.
 
-The worker restarts BDF from the previous solution vector at its physical time. It copies the solution, binds the last state as initial values, checks the new segment start and concatenates the solutions. A duplicate boundary is removed only after checking the two vectors. With resume_from_point true the next segment uses the verified MPH copy in the same Job. This transfers the field, not the BDF multistep history. Never accept a filename from another Job. A discontinuity, missing time window or failed readback leaves only diagnostic evidence. Independent final reopens remain required by the existing execution route. No cross-process restart, budget reset or new approval is implied. Use DIAGNOSE and last_partial for incomplete runs. Only a verified complete window can feed ordinary scoring and continuous physical optimization.
+The worker restarts BDF from the previous solution vector at its physical time. It copies the solution, binds the last state as initial values, checks the new segment start and concatenates the solutions. A duplicate boundary is removed only after checking the two vectors. With resume_from_point true the next segment uses the verified MPH copy in the same Job. This transfers the field, not the BDF multistep history. For this same-Job option never accept a filename from another Job. The separate phase input described below carries its own provenance checks. A discontinuity, missing time window or failed readback leaves only diagnostic evidence. Independent final reopens remain required by the existing execution route. No cross-process restart, budget reset or new approval is implied. Use DIAGNOSE and last_partial for incomplete runs. Only a verified complete window can feed ordinary scoring and continuous physical optimization.
 
 ## Numerical controls
 
@@ -51,3 +51,48 @@ The import creates a candidate plan before ordinary selection. It checks paper, 
 ## Native scope
 
 COMSOL 6.4 on Windows ran a scalar diffusion-decay test with uniform initial value 1, zero flux and unit decay. Five 2 s segments produced eleven outputs through 10 s. The native cap changed from 0.16 to 0.08 s after a time failure and reverted to 0.16 s when the failure rate did not improve. The final mean was 4.539780764861199e-5 versus exp(-10), also read from the reopened MPH. A separate strict second-order test used automatic maximum step selection. These tests do not validate a multiphysics DAE, an older solver or a second machine. Validate resource usage before enabling frequent checkpoints on large models.
+
+## In-segment numerical recovery
+
+Use the normal COMSOL transient plan with mode `maximum`. Opt in with one predeclared hypothesis inside `transient`. For example, a synthetic task might include
+
+    "in_segment": {
+      "collapse_s": 0.000001,
+      "retry_initial_s": 0.01,
+      "basis": "A previously observed startup collapse recovered with lower BDF order."
+    }
+
+Choose values from the case history and paper. A threshold above a legitimate startup step, event landing or output alignment step can cause a false trigger. Keep it below the expected smallest physical step. Do not combine this policy with cap adaptation, manual stepping or a second recovery policy.
+
+COMSOL evaluates the named StopCondition after an accepted step. Only a partial native return with that condition in the current log can consume the declared trial. The worker clears the failed segment, retains its initial source, and tries BDF order one with the specified initial step under the same Job and deadline. A second collapse or an unconfirmed interruption leaves the last verified point intact. The trial log and point receipt distinguish numerical action from a monitor warning. Tfail and NLfail remain separate from rejection rates. This cannot interrupt a hung linear solve, an iteration with no accepted steps, a license error or a process crash. The independent Guard remains active.
+
+## A subsequent physical phase from a local checkpoint
+
+Use a separately authorized physical stage in its own task directory. A phase source transfers fields only. It cannot extend an expired operation or authorize a submission. Keep the paper, case, solver build, physical context and physics set fixed and identify the new operation explicitly. Use the original approved entry point. Do not copy a history packet into the field input.
+
+For a synthetic stage spanning 10 to 30 seconds use mode `maximum`, strict BDF, internal_s 0.5, output_s 0.5, target_s 30, checkpoint_s 20 and the following object in `transient` instead of `in_segment`. Use actual file hashes. Each output window gives the absolute end and output spacing. Breaks are optional native save/reopen boundaries on that grid.
+
+    "phase": {
+      "file": "<absolute local path to the original point-N.mph>",
+      "sha256": "<original point SHA-256>",
+      "receipt_sha256": "<original point-N.json SHA-256>",
+      "study": "std1",
+      "start_s": 10,
+      "outputs": [[15,0.5],[30,1]],
+      "breaks_s": [15],
+      "continuous_fields": {"comp1.T": 0.01},
+      "maxsegiter": 30,
+      "collapse_s": 0.000001,
+      "retry_initial_s": 0.01,
+      "basis": "Describe the original settings, actual failure evidence and falsifier."
+    }
+
+The input must be an original ledger-linked point under a completed or timed-out, fully stopped local run or revision. A timeout remains a timeout. Retain the original terminal receipt, paper and input bindings. The worker holds a deny-write lock, rehashes the original, loads a copy and verifies the source study endpoint. The new recipe receives this populated model. Its build method applies only the declared phase changes and creates an empty transient study with a fresh tag. Never run the source study. Set maxsegiter to zero to preserve default solver coupling. A positive value requires a single segregated node. Automatic BDF sequences for subsequent breaks use the same physics and previous study's last field. No remeshing or mapping between different DOF spaces is supported.
+
+Declare differential fields and absolute continuity tolerances in their native units before execution. Exclude algebraic variables that must reproject. Verify case-specific observables on both sides of a transition. An optional recipe callback registered with `NativeComsol.observer = NativeRecipe::inspect` receives the reopened model, one-based segment number and output directory. It may export read-only diagnostics. The final recipe must gather all relevant time windows, remove duplicate endpoints only after checking continuity, and report the original physical times. The first study uses the recipe tag, later studies use p2sPhase2, p2sPhase3 and so on. Keep adequate disk and wall budget for MPH writes, hashing, result generation and final reopen. A verified checkpoint can exist without a successful final delivery.
+
+### Native regression evidence and limits
+
+An isolated Windows COMSOL 6.4 scalar PDE fixture used a deliberately high numerical floor to exercise recovery. A separate new phase loaded its verified endpoint at 1 s. The two output windows ended at 1.4 and 2 s. Both triggered the named condition, retried from the stage source and reached their targets in a single release. The final saved model reopened, the last study showed four output times, and both seams checked 667 field entries. The stop threshold and test equation are synthetic. This does not establish numerical accuracy for arbitrary models. Test each recipe with its actual field names, mesh, tolerances and material laws.
+
+The native condition runs at accepted steps. The Python monitor records the solver counters as diagnostics. A lower order trial can still fail. No logic here authorizes a change in physical inputs, a second submission on the same receipt or an extension of an operation deadline. The standard save and final result checks can outlast a long computation. Keep the separate checkpoint records even if delivery times out.

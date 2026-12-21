@@ -97,7 +97,7 @@ def reopen(native):
     from scripts.check_comsol_java import java_environment, tools
     from .windows_job import lock_input
     folder=native.folder
-    cp=str(folder/"source")+os.pathsep+str(native.root/"plugins/*")
+    cp=getattr(native,"phase_cp",str(folder/"source")+os.pathsep+str(native.root/"plugins/*"))
     with lock_input(folder/"model.mph"), (folder/"independent.log").open("xb") as log:
         proc=subprocess.Popen([tools(native.root)/"java.exe","-cp",cp,"IndependentRead"],
             cwd=folder,stdin=subprocess.PIPE,stdout=log,stderr=subprocess.STDOUT,

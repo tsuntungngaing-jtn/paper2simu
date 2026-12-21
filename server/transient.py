@@ -47,7 +47,7 @@ def contract(plan):
         raise ValueError("invalid restore mode")
     if "wall_checkpoint_s" in c and not positive(c["wall_checkpoint_s"]):
         raise ValueError("invalid save cadence")
-    if any(not math.isclose(c[k]/c["output_s"],round(c[k]/c["output_s"]),rel_tol=0,abs_tol=1e-8)
+    if "phase" not in c and any(not math.isclose(c[k]/c["output_s"],round(c[k]/c["output_s"]),rel_tol=0,abs_tol=1e-8)
            or c[k]<c["output_s"] for k in ("target_s","checkpoint_s")):
         raise ValueError("segment and target must align with output grid")
     if c["mode"]=="manual" and any(v<c["internal_s"] or not math.isclose(v/c["internal_s"],round(v/c["internal_s"]),
@@ -55,6 +55,12 @@ def contract(plan):
         raise ValueError("manual steps must align with requested times")
     from .numerical import validate
     validate(plan)
+    if "in_segment" in c:
+        from .phase_restart import validate_trial
+        validate_trial(c,c["in_segment"])
+    if "phase" in c:
+        from .phase_restart import validate as validate_phase
+        validate_phase(c)
     return c
 
 
@@ -158,6 +164,7 @@ class Monitor:
                 row=line.lower().split()
                 if row[:3]==[b"step",b"time",b"stepsize"]:
                     self.header=True
+                    self.columns=row
                     self.samples.clear()
                     self.shrinking=0
                     self.last_step=None
@@ -171,6 +178,14 @@ class Monitor:
                     continue
                 if not positive(h) or not math.isfinite(t) or t<0:
                     continue
+                # COMSOL can insert "out" after Stepsize. These are counters, not rejection rates.
+                fields=[x for x in row if x!=b"out"]
+                def count(name):
+                    if name not in self.columns:
+                        return None
+                    i=self.columns.index(name)
+                    return int(fields[i]) if len(fields)>i and fields[i].isdigit() else None
+                tfail,nlfail=count(b"tfail"),count(b"nlfail")
                 self.shrinking=self.shrinking+1 if self.last_step and h<self.last_step else 0
                 self.last_step=h
                 last=t,time.monotonic(),step,None
@@ -182,6 +197,7 @@ class Monitor:
             if len(self.samples)<2:
                 return
             result=diagnose(self.c,self.samples[0],last,(self.deadline-time.time_ns())/1e9)
+            result.update(tfail=tfail,nlfail=nlfail)
             result.update(step_s=self.last_step,shrinking_steps=self.shrinking)
             result["step_exceeds_bound"]=self.c["internal_s"] is not None and self.last_step>self.c["internal_s"]*(1+1e-9)
             if (self.shrinking>=2 or result["step_exceeds_bound"]) and result["action"]=="CONTINUE" and last[0]<self.c["target_s"]:
@@ -226,7 +242,7 @@ def advance(worker,plan,deadline):
     done=threading.Event()
     watcher=threading.Thread(target=monitor.watch,args=(done,),daemon=True)
     watcher.start()
-    current=0
+    current=c.get("phase",{}).get("start_s",0)
     rate=None
     index=0
     try:
@@ -235,7 +251,10 @@ def advance(worker,plan,deadline):
         while current<c["target_s"]:
             worker.recheck()
             remaining=(deadline-time.time_ns())/1e9
-            end=next_end(c,current,rate,remaining,monitor.risk)
+            if "phase" in c:
+                end=next(t for t in [*c["phase"].get("breaks_s",[]),c["target_s"]] if t>current)
+            else:
+                end=next_end(c,current,rate,remaining,monitor.risk)
             if not current<end<=c["target_s"]:
                 raise ValueError("nonadvancing time grid")
             index+=1
@@ -255,12 +274,23 @@ def advance(worker,plan,deadline):
                          contract=digest(c),deadline_ns=deadline,segment_wall_s=now-start,
                          remaining_s=(deadline-time.time_ns())/1e9,eta_s=(c["target_s"]-end)/rate,
                          source="verified_copy" if index>1 and c.get("resume_from_point") else "live")
+            if "phase" in c:
+                receipt.update(source="verified_copy",parent_sha256=c["phase"]["sha256"],
+                               study="recipe" if index==1 else f"p2sPhase{index}")
             receipt["next_action"]=("FINAL_READBACK" if end==c["target_s"] else
                 "SAVE_AND_DIAGNOSE" if monitor.risk or receipt["eta_s"]>receipt["remaining_s"] else "CONTINUE")
             if receipt["next_action"]=="SAVE_AND_DIAGNOSE":
                 receipt["axes"]=[x for k in c["physics"] for x in AXES[k]]
             obs=controller.observe(worker.folder/"progress.log")
             receipt["numerical"]=controller.decide(obs,receipt)
+            if "phase" in c or "in_segment" in c:
+                trial=worker.folder/f"correction-{index}.log"
+                if trial.exists():
+                    evidence=trial.read_text(encoding="ascii").splitlines()
+                    if len(evidence)!=2 or evidence[1]!="REACHED_TARGET":
+                        raise ValueError("incomplete recovery")
+                    receipt["in_segment"]=dict(decision="REACHED_TARGET",trial=evidence[0],
+                                                 sha256=_hash(trial))
             if receipt["numerical"]["decision"]=="REDUCE_BDF_CAP":
                 receipt["prediction"]="Lower Tfail per physical second on the next segment, else revert"
             publish(worker.folder/f"point-{index}.json",receipt)

@@ -34,10 +34,17 @@ class LocalJava(JavaWorker):
     def send(self,command):
         c=getattr(self,"transient",None)
         if command=="PREPARE" and c:
-            super().send("PREPARE_TIME")
+            kind = "PREPARE_PHASE" if "phase" in c else "PREPARE_TIME"
+            super().send("PREPARE_ADAPT" if "in_segment" in c else kind)
             from .numerical import wire
             data=wire(c)
-            self.process.stdin.write((data+"\n").encode("ascii"))
+            if "phase" in c:
+                from .phase_restart import wire as phase_wire
+                data+="\n"+phase_wire(c)
+            elif "in_segment" in c:
+                trial=c["in_segment"]
+                data+=f"\n{trial['collapse_s']} {trial['retry_initial_s']}"
+            self.process.stdin.write((data+"\n").encode("utf8"))
             self.process.stdin.flush()
             return
         super().send(command)
@@ -62,6 +69,17 @@ class LocalJava(JavaWorker):
 
 
 def comsol(plan, *, independent=False):
+    c=plan.get("transient",{})
+    if "phase" in c:
+        from .windows_job import lock_input
+        from .phase_restart import source
+        with lock_input(Path(c["phase"]["file"])):
+            source(plan)
+            return _comsol(plan,independent)
+    return _comsol(plan,independent)
+
+
+def _comsol(plan,independent):
     from .local_research import discover, recipe_files
     from .fluent_round import FOUR_HOURS_NS
     # Preparation has its own guard. It does not consume the case's submission window.
