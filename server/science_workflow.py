@@ -618,7 +618,7 @@ def continue_authorized(path, report, execute):
         ensure(path)
     from .improve_case import run as improve
     result = improve(path, True)
-    return {key: result.get(key) for key in ("state","new_submissions","best","reason","deadline_ns","agent_request","decisions","agent_calls","next_review","estimated_with_reserve_s","trial_basis")}
+    return {key: result.get(key) for key in ("state","new_submissions","best","reason","deadline_ns","agent_request","decisions","agent_calls","research_failure","research_summary","next_review","estimated_with_reserve_s","trial_basis")}
 
 
 def main(argv):

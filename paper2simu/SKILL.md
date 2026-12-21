@@ -26,6 +26,8 @@ This is the canonical skill entrypoint. Root and ComsoFlent entries route here w
 
 普通 Fluent 单案首投前，按[原生与派生评分绑定](../docs/score-binding.md)准备任务。直接量绑定真实 report，派生量选已登记公式并逐项绑定原生分量、选区、统计、单位和出处。若指标另存，生成任务时显式填写 `score_binding` 的文件名与 SHA-256，并将 `round_evidence.metrics_source` 指向该文件。运行 `python scripts/case_flow.py new TASK` 预检，核对 `effective_task` 后沿用同一任务完成正式审阅、首算、独立重开和已授权纠偏。缺少分量或公式时先修任务资料，禁止拿参考值代替读回或追补旧案快照。
 
+同案首算未达标时，`response-v1` 的 `improvement.corrections` 只用于起始试算。首次提交前记录原文依据、允许变化的假设与范围、可复现的建模模板、每个候选的预期与反证。用原工况剩余预算继续研究，不把候选数量写成轮次上限。候选耗尽后比较各轮独立读回及保留或回退原因，由科研 Agent 提出有据的新方向。没有能合法重建的新点时，记录具体阻塞、最佳有效结果及下一项只读核验。不得补写旧案、扩大授权、为了过线改动固定物性或评分定义。
+
 对已获同案优化授权的新普通科研任务，生成任务时设置 `autonomy.trial_policy="response-v1"`，保留原有授权来源、预算和停机方式。无授权不得自行填写授权。旧案按原快照回放。见[执行与分流](../docs/response-policy.md)。
 
 回退后仍需处理未达标项。先读保留解、被否定的假设和各指标变化，未证收敛的结果只作诊断。优先用已保存读回核对流量分配、压力取面、归一化及边界。原预算不足以重复同规模计算时，检查已冻结且有独立耗时依据的较短候选。查看 `next_review` 中的剩余时间、反证和下一步。没有可执行试算时保留只读交接，说明缺失的证据。旧案可用[只读复盘](../docs/response-policy.md#read-only-review-and-shorter-trials)。科研轮次或新 Job 编号都不能重置原工况时钟。独立新轮需要明确的新范围和授权。

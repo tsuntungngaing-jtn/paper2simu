@@ -348,7 +348,7 @@ def run(owner):
         if owner.recovery or not managed_job.stop_path(owner.root,ref).is_file():
             from .improve_case import run as preview
             proposal=preview(task,False)
-            if proposal["state"] not in ("PROPOSED","CORRECTION_PROPOSED"):
+            if proposal["state"] not in ("PROPOSED","CORRECTION_PROPOSED","RESEARCH_PENDING"):
                 from .next_review import attach
                 proposal.pop("next_review",None)
                 attach(owner.folder,doc,report,proposal,True)

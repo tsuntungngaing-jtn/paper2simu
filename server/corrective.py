@@ -166,7 +166,8 @@ def run(path, report, folder, doc, out, finish, execute):
     first, end = base["first_submit_ns"],base["deadline_ns"]
     cfg = doc["improvement"]
     req = doc.get("revision",{})
-    limit = cfg.get("max_revisions")
+    from .trial_policy import enabled
+    limit = cfg.get("max_revisions", "until_deadline" if enabled(doc) else None)
     reserve = number(cfg.get("reserve_s",0))
     parent = base["input_sha256"]
     out.update(first_submit_ns=first, deadline_ns=end, actions=report["queue"])
@@ -188,7 +189,10 @@ def run(path, report, folder, doc, out, finish, execute):
     study = bool(auto and doc.get("study") and "construction" in doc and plan["solver"]=="fluent")
     cap = plan.get("iterations")
     pool = candidates(root,doc,plan,base)
-    point = {k:v["value"] for k,v in report["binding"].get("adjustable",{}).items()} if auto else {}
+    seeds = set(pool)
+    seeded = bool(seeds and enabled(doc) and not auto)
+    point = {k:v["value"] for k,v in report["binding"].get("adjustable",{}).items()} if auto or seeded else {}
+    generated_plans = {}
     controls = auto and doc.get("controls") and plan["solver"]=="comsol"
     if controls:
         from . import implementation_controls as impl
@@ -227,13 +231,20 @@ def run(path, report, folder, doc, out, finish, execute):
             out["best"] = None
             return finish("CHECKPOINT_CHANGED")
         trial, error = loop.assess(science,row,point)
-        from .trial_policy import enabled
         if enabled(doc) and not error and trial["events"].get("reopen") != "VERIFIED":
             trial.pop("residuals",None)
             trial.pop("objective",None)
             error="REOPEN_NOT_VERIFIED"
         trial["elapsed_s"]=max(0,row["finished_ns"]-row.get("started_ns",first))/1e9
         trial["method"] = "baseline" if row is base else pool[stamp][1]["domain"]
+        if seeded:
+            trial["finished_ns"]=row["finished_ns"]
+        if seeded and stamp in seeds:
+            trial["trial_plan"] = dict(cfg.get("trial_costs",{}).get(stamp,{}),
+                                       evidence=pool[stamp][1]["source"])
+        if stamp in generated_plans:
+            trial["trial_plan"] = generated_plans[stamp]
+            trial["axis"] = generated_plans[stamp]["field"]
         trial["decision"] = "INVALID" if error else "REVERT"
         out["history"].append(trial)
         if error:
@@ -259,7 +270,8 @@ def run(path, report, folder, doc, out, finish, execute):
         trial["selected_after"] = out["best"]["asset"] if out["best"] else None
         estimate = max(estimate,row["finished_ns"]-row.get("started_ns",first))
         replay = len(seen)<len(rows)
-        if replay and not auto:
+        if replay and not auto and (not seeded or rows[len(seen)]["input_sha256"] in seeds):
+            point = {}
             row = rows[len(seen)]
             continue
         if out["best"] and all(v["status"]=="PASS" for v in out["best"]["scores"].values()):
@@ -280,6 +292,54 @@ def run(path, report, folder, doc, out, finish, execute):
         if error=="EXTRACTION_REVIEW" or (trial["events"].get("checkpoint_diagnostic") or {}).get("invalid"):
             issues.insert(0,"metric")
         guard = (path,wf.digest(doc),binding,list(seen))
+        extending = seeded and seeds.issubset(seen)
+        if extending:
+            if report["binding"].get("trial_policy_sha256") != wf.digest(cfg):
+                return finish("REVISION_MISMATCH", reason="Changed seed policy")
+            if not report["binding"].get("repair_source") or cfg.get("research_agent") is False:
+                return finish("EXHAUSTED", reason="No frozen paper source or research disabled")
+            if not replay and not execute:
+                return finish("RESEARCH_PENDING", reason="Prepared trials measured. Re-diagnosis required.")
+            if not replay and (wf.read(path)!=doc or not req.get("stop_receipt")
+                    or not managed_job.stop_path(root,req["stop_receipt"]).is_file()):
+                return finish("INPUT_CHANGED" if wf.read(path)!=doc else "STOP_RECEIPT_UNAVAILABLE")
+            from . import seed_research, adaptive_repair
+            try:
+                note = seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan)
+            except (OSError,RuntimeError,ValueError,KeyError,TypeError) as exc:
+                if not replay and managed_job.remaining(end)<=0:
+                    return finish("EXPIRED")
+                return finish("REVISION_MISMATCH" if replay else "CORRECTION_REVIEW",
+                              reason="Seed research: "+str(exc)[:240])
+            point = note["point"]
+            if not replay and managed_job.remaining(end)<=0:
+                return finish("EXPIRED")
+            if point is None:
+                research=out["research_summary"]
+                return finish("REVISION_MISMATCH" if replay else "NO_BOUND_TRIAL",
+                              reason=research["blocker"] or "; ".join(research["rejected"]) or research["diagnosis"])
+            if not replay:
+                if managed_job.remaining(end)<=budget:
+                    return finish("INSUFFICIENT_TIME",reason="No documented shorter build and solve for this trial")
+                managed_job.check_open()
+                if wf.read(path)!=doc:
+                    return finish("INPUT_CHANGED")
+            try:
+                item=adaptive_repair.materialize(root,folder,doc,report,plan,base,point,contract,note,not replay)
+                if item["sha256"] in pool or item["sha256"]==parent:
+                    return finish("REVISION_MISMATCH" if replay else "NO_BOUND_TRIAL",
+                                  reason="Generated input duplicates a measured asset")
+                pool.update(candidates(root,doc,plan,base,item))
+            except (KeyError,ValueError,TypeError,OSError,RuntimeError) as exc:
+                return finish("REVISION_MISMATCH" if replay else "BUILD_REQUIRED",reason=str(exc))
+            target=item["sha256"]
+            generated_plans[target]=note["trial_plan"]
+            if replay:
+                row=rows[len(seen)]
+                if row["input_sha256"]!=target:
+                    return finish("REVISION_MISMATCH")
+                continue
+            guard += (folder,report,point,contract,note)
         if auto:
             policy = (folder,end,replay) if (
                 (resumed and len(seen)>=previous_cap) or cfg.get("policy")=="adaptive-22") else None
@@ -412,7 +472,10 @@ def run(path, report, folder, doc, out, finish, execute):
         options = [(item["domain"] not in issues, i, h) for h,(i,item,_) in pool.items() if h not in seen]
         if not options:
             return finish("EXHAUSTED")
-        if not auto and enabled(doc):
+        if extending:
+            out["trial_basis"]=generated_plans[target]
+            out["estimated_with_reserve_s"]=budget/1e9
+        elif not auto and enabled(doc):
             from .next_review import rank_prepared
             ranked=rank_prepared(cfg,pool,seen,out["history"],issues,left,budget,int(reserve*10**9))
             if ranked is None:
@@ -422,6 +485,8 @@ def run(path, report, folder, doc, out, finish, execute):
             out["trial_basis"]=cfg.get("trial_costs",{}).get(target)
         else:
             _,_,target = min(options)
+        if not auto and not extending:
+            point = {}
         _,item,child = pool[target]
         out["proposal"] = item
         if not execute:

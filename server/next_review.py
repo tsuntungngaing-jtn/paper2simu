@@ -153,7 +153,9 @@ def attach(folder,doc,report,out,execute):
         raise ValueError("changed next review")
     cfg=doc.get("improvement",{})
     answer=folder/("next-review-answer-"+key+".json")
-    if (execute and packet["state"]!="EXPIRED" and packet["remaining_s"]>0 and trial_policy.enabled(doc)
+    if out.get("research_summary"):
+        packet["research"]=dict(state="REVIEWED",**out["research_summary"])
+    elif (execute and packet["state"]!="EXPIRED" and packet["remaining_s"]>0 and trial_policy.enabled(doc)
             and doc.get("revision",{}).get("authorized") is True
             and report.get("binding",{}).get("trial_policy_sha256")==wf.digest(cfg)
             and cfg.get("research_agent") is not False
