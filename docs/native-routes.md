@@ -29,7 +29,29 @@ For a structured program, declare the following fields inside construction along
 
 Each exposed side has one named role and an exact number of face-connected patches. Use wall or symmetry explicitly for other exposed fluid sides. Symmetry continues through the solid on that plane. Mixed roles on one side require another builder. Omit the old inlet_face/outlet_face and counts when using boundaries. Supply a mass flow per inlet zone with total temperature inlet_k, or omit inlet_kg_s and supply a common velocity_m_s. Pressure outlets use solver defaults. Confirm pressure, turbulence defaults, backflow, material laws and heat area against the source. Use fixed_solid copper with profile 3 or 4 and the declared solid constants in the legacy silicon slot to preserve an explicit copper conductivity.
 
-Each x or y edge list spans zero to the extent and must have grid count plus one entries. Place edges at features that need exact areas. The heater rectangle is [xmin,xmax,ymin,ymax] on the bottom in mm. Its perimeter must coincide with grid edges. Other bottom cells remain unheated. A topology probe does not establish mesh suitability.
+Each x, y or z edge list spans zero to the extent and must have grid count plus one entries. Place edges at features that need exact areas. The heater rectangle is [xmin,xmax,ymin,ymax] on the bottom in mm. Its perimeter must coincide with grid edges. Other bottom cells remain unheated. A topology probe does not establish mesh suitability.
+
+## Partial solids and frozen water
+
+For a body with external fluid extensions, use an explicit solid envelope. Set
+`solid_boxes_mm` to the union of axis-aligned boxes in x-low, x-high, y-low,
+y-high, z-low, z-high order. Include `solid_source`, `heater_mm`, `boundaries`
+and `void_boundary` set to `adiabatic-wall`. All box edges must align to grid
+edges. Fluid takes precedence. Remaining space has no cells. Specify
+`void_wall` in construction and plan to group fluid faces adjacent to empty
+space with an existing declared wall zone and verify its stationary, no-slip,
+zero-flux settings on load and reopen. Otherwise the separate zone is outer.
+Compare solid and fluid volumes, symmetry, heated area, single-sided contact
+by axis, void-facing area and mesh connectivity with the source model.
+
+For profile 2 or 4, pin the same `water_table` in construction and plan.
+Provide a source, rows of positive SI numbers keyed by T, rho, mu, cp, k
+in strictly increasing temperature order, and sha256 of the concatenated
+little-endian five-double records in that column order. Preserve the original
+source precision. The builder verifies the table and the native worker checks
+all four properties and the assigned liquid material after loading and on
+independent reopen. Never substitute the packaged table for a pinned table.
+See tests/test_solid_domain.py for synthetic examples.
 
 ## Freeze reports and scores
 

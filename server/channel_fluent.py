@@ -8,7 +8,7 @@ def _v231(version):
     return str(version) in ("23.1", "23.1.0", "231", "2023 R1", "2023R1")
 
 
-def _configure_zone(mat, region, name, properties, legacy, variable=False):
+def _configure_zone(mat, region, name, properties, legacy, variable=False, rows=None):
     # In 23.1 the formula label may be absent. Never skip properties or zone readback.
     if not legacy:
         mat.chemical_formula.set_state({"silicon":"si","copper":"cu","water":"h2o"}[name])
@@ -17,7 +17,7 @@ def _configure_zone(mat, region, name, properties, legacy, variable=False):
             setting=getattr(mat,prop)
             if variable:
                 from .material_study import configure
-                configure(mat,key,setting)
+                configure(mat,key,setting,rows)
                 continue
             setting.value.set_state(properties[key])
             if not math.isclose(setting.value.get_state(),properties[key],rel_tol=1e-8):
@@ -88,6 +88,8 @@ def run(session,p,cfg,update,path):
         raise ValueError("mesh did not create full CHT pair")
     update("IMPORTED",version=str(session.get_fluent_version()),walls=list(walls))
     materials={}
+    from .material_study import frozen_water
+    rows=frozen_water(p.get("program",{}).get("spec",{}))
     for kind,zone,name in [("fluid","liquid","water"),("solid","base","silicon")]:
         from .material_study import profile
         code=profile(p)
@@ -98,7 +100,7 @@ def run(session,p,cfg,update,path):
         group[name]={}
         mat=group[name]
         region=getattr(zones,kind)[zone]
-        _configure_zone(mat, region, name, p[slot], _v231(cfg["version"]),kind=="fluid" and code in (2,4))
+        _configure_zone(mat, region, name, p[slot], _v231(cfg["version"]),kind=="fluid" and code in (2,4),rows)
         materials[name]=mat.get_state()
         print(materials[name])
     ports=p.get("layout",{}).get("zones",{})
@@ -133,6 +135,10 @@ def run(session,p,cfg,update,path):
         speed=sum(measured.values())/(p["layout"]["inlet_area_m2"]*p["water"]["rho"])
     else:
         speed=vel.value.get_state()
+    spec=p.get("program",{}).get("spec",{})
+    if "solid_boxes_mm" in spec and p["layout"]["fluid_void_m2"]:
+        from .native_reports import verify_void
+        verify_void(s,spec.get("void_wall","outer"))
     heater=bc.wall["heater"].thermal
     heater.heat_flux.value.set_state(p["bottom_w_m2"])
     pairs=[bc.wall[n].thermal.thermal_condition.get_state() for n in ("contact","contact-shadow")]

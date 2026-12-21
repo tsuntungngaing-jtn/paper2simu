@@ -29,6 +29,9 @@ def validate(routes, names):
 def compatible(plan, model, legacy):
     if (model.get("viscous")=="sst" or plan.get("viscous")=="sst") and plan.get("viscous")!=model.get("viscous"):
         return False
+    spec=model.get("program",{}).get("spec",{})
+    if any(plan.get(k)!=spec.get(k) for k in ("water_table","void_wall")):
+        return False
     routes=model.get("program",{}).get("spec",{}).get("report_map")
     if routes is None:
         return "report_map" not in plan and set(plan["reports"])<=legacy
@@ -54,7 +57,20 @@ def configure(reports, routes, create=False):
             raise ValueError("native report definition changed "+name)
 
 
+def verify_void(settings,zone):
+    wall=settings.setup.boundary_conditions.wall[zone]
+    if (wall.momentum.shear_condition.get_state()!="No Slip"
+            or wall.momentum.wall_motion.get_state()!="Stationary Wall"
+            or wall.thermal.thermal_condition.get_state()!="Heat Flux"
+            or wall.thermal.heat_flux.value.get_state()!=0):
+        raise ValueError("expected stationary adiabatic no-slip wall "+zone)
+
+
 def verify(settings,plan):
+    if "void_wall" in plan:
+        verify_void(settings,plan["void_wall"])
+    from .material_study import verify_water
+    verify_water(settings,plan)
     if "report_map" in plan:
         validate(plan["report_map"],plan["reports"])
         configure(settings.solution.report_definitions,plan["report_map"])

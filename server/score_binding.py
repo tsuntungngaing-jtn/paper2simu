@@ -9,6 +9,8 @@ from .science_review import validate_routes
 def preflight(metrics, plan):
     if plan["solver"] != "fluent" or not metrics:
         return
+    from .material_study import frozen_water
+    frozen_water(plan)
     reports = plan.get("reports")
     if reports is None and plan.get("profile"):
         from . import duct231
@@ -37,7 +39,7 @@ def preflight(metrics, plan):
 
 
 def _mapped(plan):
-    return {k:plan[k] for k in ("report_map","viscous") if k in plan}
+    return {k:plan[k] for k in ("report_map","viscous","water_table","void_wall") if k in plan}
 
 
 def context(plan):

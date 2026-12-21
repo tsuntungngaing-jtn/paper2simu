@@ -80,7 +80,7 @@ def generate(p,path):
 def matched(folder,mesh,model):
     if "cad" not in model:
         nx,ny,nf,ns=model["cells"]
-        return mesh["cells"]==nx*ny*(nf+ns) and ("layout" not in model or
+        return mesh["cells"]==nx*ny*(nf+ns)-model.get("layout",{}).get("void_cells",0) and ("layout" not in model or
             (mesh.get("layout")==model["layout"] and mesh.get("contact_faces",0)>0))
     error=abs(mesh["areas_mm2"]["inlet"]/model["cad"]["analytic_mm2"]-1)
     return (math.isclose(error,mesh["inlet_relative_error"],abs_tol=1e-12)

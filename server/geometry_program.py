@@ -198,7 +198,7 @@ def verify_beds(fluid,axes,layers,protected):
             disk=(axes[0][:,None]-x)**2+(axes[1][None,:]-y)**2<=(d/2)**2+1e-14
             sleeves |= disk & plane
         islands=sum(not any(i in (0,plane.shape[0]-1) or j in (0,plane.shape[1]-1)
-                            for i,j in part) for part in groups(~plane))
+                            for i,j in part) for part in groups(solid[:,:,k]))
         require(count==islands,"unbound island in post bed")
         if prev is not None:
             start,prior=prev
@@ -211,7 +211,56 @@ def verify_beds(fluid,axes,layers,protected):
         prev=right,sleeves
 
 
-def volume(spec,script,parameters):
+def solid_domain(spec,fluid,edges,extra):
+    if "solid_boxes_mm" not in spec:
+        require("void_boundary" not in spec and "solid_source" not in spec,"missing solid domain")
+        return ~fluid
+    require(spec.get("void_boundary")=="adiabatic-wall" and spec.get("boundaries")
+            and "heater_cells" in extra and str(spec.get("solid_source") or "").strip(),
+            "explicit material domain requires source, boundaries, heater and void wall")
+    solid=np.zeros_like(fluid)
+    for box in spec["solid_boxes_mm"]:
+        require(len(box)==6,"invalid solid box")
+        cuts=[]
+        for e,lo,hi in zip(edges,box[::2],box[1::2]):
+            a,b=[int(np.abs(e-x).argmin()) for x in (lo,hi)]
+            require(a<b and abs(e[a]-lo)<1e-9 and abs(e[b]-hi)<1e-9,"unaligned solid box")
+            cuts.append(slice(a,b))
+        solid[tuple(cuts)]=True
+    solid &= ~fluid
+    a,b,c,d=extra["heater_cells"]
+    require(solid[a:b,c:d,:int(np.argmin(abs(edges[2]-spec["base_mm"])))].all(),
+            "heater not supported by solid base")
+    widths=[np.diff(e) for e in edges]
+    area=widths[0][:,None]*widths[1]
+    extra["solid_m3"]=float((solid*area[:,:,None]*widths[2]).sum())*1e-9
+    extra["void_cells"]=int((~(fluid|solid)).sum())
+    contact=0.
+    exposed=0.
+    contact_axes={}
+    empty=~(fluid|solid)
+    symmetry={}
+    for axis,key in enumerate("xyz"):
+        u,v=[w for i,w in enumerate(widths) if i!=axis]
+        weights=u[:,None]*v
+        f=np.moveaxis(fluid,axis,0)
+        s=np.moveaxis(solid,axis,0)
+        v=np.moveaxis(empty,axis,0)
+        exposed+=float((((f[1:] & v[:-1]) | (v[1:] & f[:-1])).sum(axis=0)*weights).sum())
+        interfaces=(f[1:] & s[:-1]) | (s[1:] & f[:-1])
+        area_mm2=float((interfaces.sum(axis=0)*weights).sum())
+        contact_axes[key]=area_mm2*1e-6
+        contact+=area_mm2
+        for suffix,idx in (("-",0),("+",-1)):
+            rule=spec["boundaries"].get(key+suffix,{})
+            if rule.get("role")=="symmetry":
+                symmetry[rule["zone"]]=float((s[idx]*weights).sum())*1e-6
+    require(contact>0,"no coupled thermal path")
+    extra.update(contact_axis_m2=contact_axes,contact_m2=contact*1e-6,solid_symmetry_m2=symmetry,fluid_void_m2=exposed*1e-6)
+    return solid
+
+
+def volume(spec,script,parameters,*,return_solid=False):
     dims=spec["extent_mm"]
     shape=spec["grid"]
     require(len(shape)==len(dims)==3 and all(type(n)==int and n>=2 for n in shape)
@@ -220,8 +269,8 @@ def volume(spec,script,parameters):
     axes=[(np.arange(n)+.5)*h for h,n in zip(step,shape)]
     edges=[np.linspace(0,d,n+1) for n,d in zip(shape,dims)]
     for key,values in spec.get("edges_mm",{}).items():
-        require(key in ("x","y"),"only lateral nonuniform edges supported")
-        i="xy".index(key)
+        require(key in ("x","y","z"),"unknown grid axis")
+        i="xyz".index(key)
         e=np.asarray(values,dtype=float)
         require(e.shape==(shape[i]+1,) and e[0]==0 and e[-1]==dims[i]
                 and (np.diff(e)>0).all(),"invalid grid edges")
@@ -268,8 +317,8 @@ def volume(spec,script,parameters):
             disk=((axes[0][cuts[0]][:,None]-x)**2+(axes[1][cuts[1]][None,:]-y)**2)<=(d/2)**2+1e-14
             require(disk.any(),"unresolved cylinder "+str(args))
             view[disk]=value
-    ns=round(spec["base_mm"]/step[2])
-    require(0<ns<shape[2] and abs(ns*step[2]-spec["base_mm"])<1e-9 and
+    ns=int(np.argmin(abs(edges[2]-spec["base_mm"])))
+    require(0<ns<shape[2] and abs(edges[2][ns]-spec["base_mm"])<1e-9 and
             not fluid[:,:,:ns].any(),"heated base breached or unaligned")
     ports={}
     faces={}
@@ -310,10 +359,14 @@ def volume(spec,script,parameters):
         extra["zones"]=zones
     require(len(ports)==2,"inlet or outlet missing")
     require(len(groups(fluid))==1,"disconnected or trapped fluid")
-    require(len(groups(~fluid))==1,"floating solid")
+    if "void_wall" in spec:
+        require("solid_boxes_mm" in spec and zones.get(spec["void_wall"],{}).get("role")=="wall",
+                "void wall must identify a declared fluid wall")
+    solid=solid_domain(spec,fluid,edges,extra)
+    require(len(groups(solid))==1,"floating solid")
     sections=[]
     for check in spec.get("sections",[]):
-        k=int(check["z"]/step[2])
+        k=int(edges[2].searchsorted(check["z"],side="right")-1) if "z" in spec.get("edges_mm",{}) else int(check["z"]/step[2])
         require(0<=k<shape[2],"section outside grid")
         plane=fluid[:,:,k]
         islands=sum(not any(i in (0,shape[0]-1) or j in (0,shape[1]-1) for i,j in part)
@@ -355,20 +408,29 @@ def volume(spec,script,parameters):
         require("edges_mm" not in spec,"explicit boundaries required for nonuniform grid")
         area=math.prod(step)/step["xyz".index(spec["inlet_face"][0])]*len(ports["inlet"])*1e-6
     data=dict(water_m3=float(fluid.sum())*math.prod(step)*1e-9,inlet_area_m2=area,
-              solid_cells=int((~fluid).sum()),fluid_cells=int(fluid.sum()),faces=faces,
+              solid_cells=int(solid.sum()),fluid_cells=int(fluid.sum()),faces=faces,
               sections=sections,independent_layers=len(layers),
               mask_sha256=hashlib.sha256(fluid.tobytes()).hexdigest())
     if "inlet_kg_s" in spec:
         extra["inlet_kg_s"]=spec["inlet_kg_s"]
+    if "solid_boxes_mm" in spec:
+        data["mask_sha256"]=hashlib.sha256(fluid.tobytes()+solid.tobytes()).hexdigest()
     data.update(extra)
     if "edges_mm" in spec:
-        data["water_m3"]=float((fluid.sum(axis=2)*widths[0][:,None]*widths[1]).sum()*step[2])*1e-9
+        data["water_m3"]=float((fluid*widths[0][:,None,None]*widths[1][None,:,None]*widths[2]).sum())*1e-9
+    if return_solid:
+        return fluid,data,ns,solid
     return fluid,data,ns
 
 
 def compile_model(p):
     from .channel import compile_case
     g=p["program"]
+    if "water_table" in g["spec"]:
+        from .material_study import frozen_water
+        rows=frozen_water(g["spec"])
+        require(g["spec"].get("profile") in (2,4) and rows[0]["T"]<=p["inlet_k"]<=rows[-1]["T"],
+                "frozen water requires variable profile and covered inlet temperature")
     fluid,layout,ns=volume(g["spec"],g["script"],g["parameters"])
     length,width,total=[x*.001 for x in g["spec"]["extent_mm"]]
     b=g["spec"]["base_mm"]*.001
