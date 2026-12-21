@@ -35,8 +35,8 @@ class LocalJava(JavaWorker):
         c=getattr(self,"transient",None)
         if command=="PREPARE" and c:
             super().send("PREPARE_TIME")
-            data=" ".join(str(c[k]) for k in ("mode","internal_s","output_s","target_s"))
-            data+=" restore" if c.get("resume_from_point") else " live"
+            from .numerical import wire
+            data=wire(c)
             self.process.stdin.write((data+"\n").encode("ascii"))
             self.process.stdin.flush()
             return

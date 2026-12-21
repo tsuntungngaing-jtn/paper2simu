@@ -549,7 +549,10 @@ def run(path, execute=False, built=False, *, supplement=None):
     if "transient" in binding:
         from .transient import AXES,latest_point
         c=binding["transient"]
+        from .numerical import export,imported
         report["time_history"]=matches
+        report["portable_settings"]=[export(plan,m) for m in matches]
+        report["imported_settings"]=imported(plan)
         report["time_result"]=native.get("transient")
         if incomplete_time:
             report["last_partial"]=latest_point(native,c)

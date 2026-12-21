@@ -85,8 +85,8 @@ def test_worker(tmp_path,restore):
     worker.receive=reply
     deadline=time.time_ns()+14400*10**9
     last=tx.advance(worker,p,deadline)
-    assert proc.stdin.getvalue().splitlines()==[b"PREPARE_TIME k",(b"maximum 0.5 5 15 restore" if restore else b"maximum 0.5 5 15 live"),
-                                              b"SOLVE k",b"ADVANCE k 10",b"ADVANCE k 15"]
+    assert proc.stdin.getvalue().splitlines()==[b"PREPARE_TIME k",(b"maximum 0.5 5 15 restore default 0 0 0 0.5" if restore else b"maximum 0.5 5 15 live default 0 0 0 0.5"),
+                                              b"SOLVE k",b"ADVANCE k 10 0.5",b"ADVANCE k 15 0.5"]
     row=dict(ready=dict(folder=str(native)),folder=str(tmp_path),deadline_ns=deadline,
              input_sha256=p["case_sha256"],time_contract=wf.digest(c),
              returned=dict(transient=last),operation_id="a")
@@ -162,10 +162,10 @@ def test_ordinary_job(interrupt):
         c=plan()["transient"]
         t.write(dict(case_id="heat",recipe="recipe.java",transient=c))
         child=fx.JAVA.replace('assert input()=="PREPARE "+key',
-            'assert input()=="PREPARE_TIME "+key\nassert input()=="maximum 0.5 5 15 live"')
+            'assert input()=="PREPARE_TIME "+key\nassert input()=="maximum 0.5 5 15 live default 0 0 0 0.5"')
         child=child.replace('if mode=="failure": sys.exit(9)',f"""
 for i,end in enumerate([10,15],1):
-    assert input()==f"ADVANCE {{key}} {{end}}"
+    assert input()==f"ADVANCE {{key}} {{end}} 0.5"
     if i==2 and {interrupt}: sys.exit(9)
     pathlib.Path(f"point-{{i}}.mph").write_bytes(b"field")
     print(f"P2S POINT {{i}} {{key}}",flush=True)

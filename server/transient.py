@@ -23,8 +23,9 @@ def positive(x):
 def contract(plan):
     c=plan["transient"]
     paper=c["paper"]
-    if (plan["solver"]!="comsol" or c["method"]!="bdf" or c["mode"] not in ("manual","maximum")
-            or not all(positive(c[k]) for k in ("target_s","output_s","internal_s","checkpoint_s"))
+    if (plan["solver"]!="comsol" or c["method"]!="bdf" or c["mode"] not in ("manual","maximum","auto")
+            or not all(positive(c[k]) for k in ("target_s","output_s","checkpoint_s"))
+            or (c["internal_s"] is not None if c["mode"]=="auto" else not positive(c["internal_s"]))
             or not isinstance(c["physics"],list) or not c["physics"]
             or not set(c["physics"])<=AXES.keys()
             or not all(isinstance(c[k],str) and c[k].strip() for k in ("mapping","context"))
@@ -40,7 +41,7 @@ def contract(plan):
     reference=paper["chosen_s"] or paper["maximum_s"]
     if (reference and c["internal_s"]!=reference and not str(c.get("deviation") or "").strip()):
         raise ValueError("explain deviation from paper time step")
-    if paper["maximum_s"] and c["internal_s"]>paper["maximum_s"]:
+    if paper["maximum_s"] and (c["internal_s"] is None or c["internal_s"]>paper["maximum_s"]):
         raise ValueError("paper upper bound exceeded")
     if type(c.get("resume_from_point",False)) is not bool:
         raise ValueError("invalid restore mode")
@@ -52,6 +53,8 @@ def contract(plan):
     if c["mode"]=="manual" and any(v<c["internal_s"] or not math.isclose(v/c["internal_s"],round(v/c["internal_s"]),
             rel_tol=0,abs_tol=1e-8) for v in (c["target_s"],c["output_s"],c["checkpoint_s"])):
         raise ValueError("manual steps must align with requested times")
+    from .numerical import validate
+    validate(plan)
     return c
 
 
@@ -60,6 +63,7 @@ def history(root,plan):
     from .local_cases import identity
     from .science_workflow import digest
     c=contract(plan)
+    from .numerical import settings
     matches=[]
     import sqlite3
     from contextlib import closing
@@ -91,7 +95,8 @@ def history(root,plan):
                 continue
             matches.append(dict(receipt=_hash(path),achieved_s=prior["target_s"],
                                 internal_s=prior["internal_s"],mode=prior["mode"],
-                                output_s=prior["output_s"],source="local_reopened"))
+                                output_s=prior["output_s"],source="local_reopened",
+                                mph=rb["mph_sha256"],settings=settings(prior)))
         except (OSError,KeyError,TypeError,ValueError):
             continue
     return sorted(matches,key=lambda x:x["achieved_s"],reverse=True)
@@ -153,6 +158,10 @@ class Monitor:
                 row=line.lower().split()
                 if row[:3]==[b"step",b"time",b"stepsize"]:
                     self.header=True
+                    self.samples.clear()
+                    self.shrinking=0
+                    self.last_step=None
+                    self.risk=False
                     continue
                 if not self.header or len(row)<3 or not row[0].isdigit():
                     continue
@@ -174,7 +183,7 @@ class Monitor:
                 return
             result=diagnose(self.c,self.samples[0],last,(self.deadline-time.time_ns())/1e9)
             result.update(step_s=self.last_step,shrinking_steps=self.shrinking)
-            result["step_exceeds_bound"]=self.last_step>self.c["internal_s"]*(1+1e-9)
+            result["step_exceeds_bound"]=self.c["internal_s"] is not None and self.last_step>self.c["internal_s"]*(1+1e-9)
             if (self.shrinking>=2 or result["step_exceeds_bound"]) and result["action"]=="CONTINUE" and last[0]<self.c["target_s"]:
                 result["action"]="SAVE_AND_DIAGNOSE"
                 result["axes"]=[x for k in self.c["physics"] for x in AXES[k]]
@@ -211,6 +220,8 @@ def advance(worker,plan,deadline):
     from .science_workflow import digest
     from .fluent_round import publish
     c=contract(plan)
+    from .numerical import Controller
+    controller=Controller(c)
     monitor=Monitor(worker.folder,c,deadline)
     done=threading.Event()
     watcher=threading.Thread(target=monitor.watch,args=(done,),daemon=True)
@@ -229,7 +240,7 @@ def advance(worker,plan,deadline):
                 raise ValueError("nonadvancing time grid")
             index+=1
             start=time.monotonic()
-            worker.process.stdin.write(f"ADVANCE {worker.key} {end}\n".encode("ascii"))
+            worker.process.stdin.write(f"ADVANCE {worker.key} {end} {controller.cap or 0}\n".encode("ascii"))
             worker.process.stdin.flush()
             worker.receive("POINT "+str(index))
             worker.recheck()
@@ -248,6 +259,10 @@ def advance(worker,plan,deadline):
                 "SAVE_AND_DIAGNOSE" if monitor.risk or receipt["eta_s"]>receipt["remaining_s"] else "CONTINUE")
             if receipt["next_action"]=="SAVE_AND_DIAGNOSE":
                 receipt["axes"]=[x for k in c["physics"] for x in AXES[k]]
+            obs=controller.observe(worker.folder/"progress.log")
+            receipt["numerical"]=controller.decide(obs,receipt)
+            if receipt["numerical"]["decision"]=="REDUCE_BDF_CAP":
+                receipt["prediction"]="Lower Tfail per physical second on the next segment, else revert"
             publish(worker.folder/f"point-{index}.json",receipt)
             current=end
         worker.receive("RETURNED")

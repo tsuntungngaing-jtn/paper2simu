@@ -17,6 +17,8 @@ before first submission. Extract the paper's adopted time step and sensitivity
 study, distinguish internal integration from output, and compare prior verified
 numerical settings. Check actual progress, mesh risks and saved fields during
 the run. Diagnose numerical failure before fitting physical assumptions.
+Use the numerical controller at verified segment boundaries only within the
+frozen correction envelope. Import compatible numerical profiles before selection.
 Never score a partial time window against a full-window objective.
 
 For a structured Fluent study with multiple openings, partial bottom heating, SST or
