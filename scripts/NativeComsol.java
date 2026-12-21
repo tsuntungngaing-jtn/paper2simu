@@ -54,10 +54,120 @@ public final class NativeComsol {
         return values;
     }
 
+    // A single, time-only BDF sequence in seconds. No external checkpoint paths.
+    private static final class Transient {
+        final String mode;
+        final double step, output, target;
+        String feature;
+        final boolean restore;
+        Transient(String line) throws IOException {
+            String[] v = line.split(" ");
+            if (v.length != 5 || !v[4].matches("live|restore") || !(v[0].equals("manual") || v[0].equals("maximum")))
+                throw new IOException("invalid transient settings");
+            restore=v[4].equals("restore");
+            mode=v[0];
+            step=positive(v[1]); output=positive(v[2]); target=positive(v[3]);
+        }
+        static double positive(String v) throws IOException {
+            double value=Double.parseDouble(v);
+            if (!(value>0 && Double.isFinite(value))) throw new IOException("invalid time");
+            return value;
+        }
+        void configure(Model m,String seq) throws Exception {
+            var study=m.study(NativeRecipe.STUDY);
+            String[] stages=study.feature().tags();
+            if (stages.length!=1 || !"Transient".equals(study.feature(stages[0]).getType())
+                    || !"s".equals(study.feature(stages[0]).getString("tunit")))
+                throw new IOException("expected one transient study in seconds");
+            for (String f:m.sol(seq).feature().tags()) {
+                if (m.sol(seq).feature(f).getType().equals("Time")) {
+                    if (feature!=null) throw new IOException("ambiguous time solver");
+                    feature=f;
+                }
+            }
+            if (feature==null) throw new IOException("no time solver");
+            var time=m.sol(seq).feature(feature);
+            if (!"bdf".equals(time.getString("timemethod"))) throw new IOException("expected BDF");
+            String prop;
+            if (mode.equals("manual")) {
+                time.set("tstepsbdf","manual");
+                prop="timestepbdf";
+            } else {
+                if ("manual".equals(time.getString("tstepsbdf"))) throw new IOException("manual BDF");
+                time.set("maxstepconstraintbdf","const");
+                prop="maxstepbdf";
+            }
+            time.set(prop,step);
+            if (Double.compare(time.getDouble(prop),step)!=0 ||
+                (mode.equals("manual") ? !"manual".equals(time.getString("tstepsbdf"))
+                    : !"const".equals(time.getString("maxstepconstraintbdf"))))
+                throw new IOException("internal step readback");
+            time.set("tout","tlist");
+        }
+        void verify(Model m,double end) throws IOException {
+            var sol=m.sol(solver(m));
+            String[] names=sol.getPNames();
+            double[] times=sol.getPVals();
+            if (sol.isEmpty() || names.length!=1 || !"t".equals(names[0]) || times.length<2
+                || times[0]!=0 || !Double.isFinite(times[times.length-1])
+                || Math.abs(times[times.length-1]-end)>1e-9*Math.abs(end))
+                throw new IOException("incomplete time window");
+            for (int i=1;i<times.length;i++)
+                if (!(times[i]>times[i-1]) || Math.abs(times[i]-i*output)>1e-9*Math.abs(end))
+                    throw new IOException("lost output history");
+        }
+        Model solve(Model m,String seq,Path out,String key) throws Exception {
+            double previous=0;
+            int index=0;
+            while (previous<target) {
+                String[] line=input.readLine().split(" ");
+                if (line.length!=3 || !line[0].equals("ADVANCE") || !line[1].equals(key))
+                    throw new IOException("missing scoped advance");
+                double end=positive(line[2]);
+                if (!(previous<end && end<=target)) throw new IOException("invalid segment");
+                var sol=m.sol(seq);
+                sol.feature(feature).set("tlist","range(0,"+output+","+end+")");
+                int oldCount=previous==0 ? 0 : sol.getPVals().length;
+                double[] boundary=previous==0 ? null : sol.getU();
+                if (previous==0) sol.runAll();
+                else sol.continueRun();
+                verify(m,end);
+                if (oldCount>0 && !Arrays.equals(boundary,sol.getU(oldCount)))
+                    throw new IOException("continuation changed the checkpoint state");
+                Path file=out.resolve("point-"+(++index)+".mph");
+                if (Files.exists(file)) throw new IOException("checkpoint exists");
+                m.save(file.toString());
+                String copy=ModelUtil.uniquetag("point");
+                Model check=ModelUtil.loadCopy(copy,file.toString());
+                try {
+                    verify(check,end);
+                    double[] u=sol.getU();
+                    if (u.length==0 || !Arrays.equals(u,check.sol(solver(check)).getU()))
+                        throw new IOException("changed saved state");
+                    for (double x:u) if (!Double.isFinite(x)) throw new IOException("nonfinite field");
+                } catch (Exception failure) {
+                    ModelUtil.remove(copy);
+                    throw failure;
+                }
+                if (restore && end<target) {
+                    ModelUtil.remove(m.tag());
+                    m=check;
+                    seq=solver(m);
+                } else ModelUtil.remove(copy);
+                event("POINT "+index+" "+key);
+                previous=end;
+            }
+            return m;
+        }
+    }
+
     private static void run(Path out) throws Exception {
         String key = input.readLine();
         if (key == null || !key.matches("[a-f0-9]{32}")) throw new IOException("private session required");
-        expect("PREPARE " + key);
+        String prepare=input.readLine();
+        Transient tx=null;
+        if (("PREPARE_TIME "+key).equals(prepare)) tx=new Transient(input.readLine());
+        else if (!("PREPARE "+key).equals(prepare)) throw new IOException("missing prepare");
         ModelUtil.initStandalone(false);
         ModelUtil.showProgress(out.resolve("progress.log").toString());
         String tag = ModelUtil.uniquetag("p2s");
@@ -68,9 +178,14 @@ public final class NativeComsol {
             m.study(NativeRecipe.STUDY).createAutoSequences("sol");
             String seq = solver(m);
             if (!m.sol(seq).isEmpty()) throw new IllegalStateException("unexpected prior result");
+            if (tx!=null) tx.configure(m,seq);
             event("HELD " + key);
             expect("SOLVE " + key);
-            m.sol(seq).runAll();
+            if (tx==null) m.sol(seq).runAll();
+            else {
+                m=tx.solve(m,seq,out,key);
+                tag=m.tag();
+            }
             event("RETURNED " + key);
             expect("SAVE " + key);
             Path checkpoint = out.resolve("solved-before-results.mph");
@@ -88,6 +203,7 @@ public final class NativeComsol {
             String copy = ModelUtil.uniquetag("readback");
             Model reopened = ModelUtil.loadCopy(copy, mph.toString());
             try {
+                if (tx!=null) tx.verify(reopened,tx.target);
                 var second = read(reopened);
                 if (!first.keySet().equals(second.keySet())) throw new IOException("result keys changed");
                 StringBuilder csv = new StringBuilder("quantity,computed,reopened\n");

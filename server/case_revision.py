@@ -79,6 +79,9 @@ def perform(db, key, row, parent, storage, plan):
     try:
         folder = Path(tempfile.mkdtemp(dir=storage, prefix="revision-")).resolve()
         row["folder"] = str(folder)
+        if "transient" in plan:
+            from .science_workflow import digest
+            row["time_contract"]=digest(plan["transient"])
         if local.stage(parent, folder, plan) != row["input_sha256"]:
             raise ValueError("input changed while staging")
         if time.time_ns() >= row["deadline_ns"]:
@@ -195,7 +198,7 @@ def request(parent, task, plan, base, stamp):
         raise ValueError("stop log does not identify the claimed test Job")
     if original.get("solver") == "fluent" and not plan.get("version"):
         plan["version"] = original["version"]
-    for k in ("version", "root", "profile"):
+    for k in ("version", "root", "profile", "transient"):
         if original.get(k) != plan.get(k):
             raise ValueError("original route changed")
     return {

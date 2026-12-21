@@ -219,6 +219,16 @@ def run(path, execute=False, built=False, *, supplement=None):
         "metrics": metrics,
         "artifact": artifact,
     }
+    if doc.get("analysis_type")=="transient" and (not plan_path or not plan_path.is_file() or "transient" not in plan):
+        raise ValueError("transient study requires a numerical plan")
+    if plan_path and plan_path.is_file() and "transient" in plan:
+        from .transient import contract,history
+        binding["transient"]=c=contract(plan)
+        matches=history(root,plan)
+        if c.get("reuse_sha256") and not (folder/"submitted.json").exists():
+            if not any(m["receipt"]==c["reuse_sha256"] and m["internal_s"]==c["internal_s"]
+                       and m["mode"]==c["mode"] for m in matches):
+                raise ValueError("unverified numerical history")
     if "score_binding_sha256" in doc:
         binding["score_binding_sha256"] = doc["score_binding_sha256"]
         binding["score_context"] = doc["score_context"]
@@ -349,7 +359,11 @@ def run(path, execute=False, built=False, *, supplement=None):
             raise ValueError("supplement cannot launch or change inputs")
         native=supplement.effective(native)
     events = describe(native)
-    scores, findings = checked_scores(doc, {} if changed else native, events)
+    incomplete_time=("transient" in binding and native.get("first_submit_ns") and
+                     (native["state"]!="CLOSED" or native.get("time_contract")!=digest(binding["transient"])
+                      or (native.get("transient") or {}).get("contract")!=native.get("time_contract")
+                      or (native.get("transient") or {}).get("reopened_s")!=binding["transient"]["target_s"]))
+    scores, findings = checked_scores(doc, {} if changed or incomplete_time else native, events)
     passed = (
         (native.get("solver") != "fluent" or events["termination"] == "CONVERGED" or "iteration_limit" not in native.get("returned",{}))
         and not changed
@@ -532,6 +546,14 @@ def run(path, execute=False, built=False, *, supplement=None):
         "timestamp_ns": time.time_ns(),
         "attempts": doc.get("attempts", {}),
     }
+    if "transient" in binding:
+        from .transient import AXES,latest_point
+        c=binding["transient"]
+        report["time_history"]=matches
+        report["time_result"]=native.get("transient")
+        if incomplete_time:
+            report["last_partial"]=latest_point(native,c)
+            report["numerical_first"]=[x for k in c["physics"] for x in AXES[k]]
     report["next"] = [s["id"] + " " + s["action"] for s in stages if s["action"]]
     if passed:
         report["next"] = ["归档，不再优化或重投"] + [

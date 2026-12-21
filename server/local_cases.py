@@ -290,6 +290,9 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
         else:
             from .comsol_java import read_results
             row["readback"] = read_results(Path(row["ready"]["folder"]))
+            if "time_contract" in row or "transient" in row["returned"]:
+                from .transient import check_final
+                check_final(row,folder)
             if independent:
                 row["independent_sha256"] = managed_job.verify_reader(row)
         if watch.remaining() <= 0:
@@ -321,12 +324,18 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
 
 def execute(db, parent, storage, plan):
     from .windows_job import OwnedJob
+    if "transient" in plan:
+        from .transient import contract
+        contract(plan)
     row, new = claim(db, plan)
     if not new:
         return replay_receipt(parent,plan,row)
     try:
         folder = Path(tempfile.mkdtemp(dir=storage, prefix="run-")).resolve()
         row["folder"] = str(folder)
+        if "transient" in plan:
+            from .science_workflow import digest
+            row["time_contract"]=digest(plan["transient"])
         row["input_sha256"] = stage(parent,folder,plan)
         from .science_workflow import digest
         pin = parent / ".paper2simu-science" / digest(list(identity(plan)[:2]))[:24] / "submitted.json"

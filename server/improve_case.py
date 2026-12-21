@@ -181,6 +181,10 @@ def run(path, execute=False, *, supplement=None):
                     ("state","best","deadline_ns","new_submissions","proposal","reason")}))
         return out
 
+    if report.get("numerical_first"):
+        return finish("DIAGNOSE",reason="Incomplete transient solution; preserve fields and diagnose numerics",
+                      actions=report["numerical_first"],time_history=report.get("time_history",[]),
+                      last_partial=report.get("last_partial"))
     auto = (report.get("binding",{}).get("repair_source") and cfg
             and not cfg.get("prepared") and not doc.get("calibration_plan"))
     if (cfg.get("corrections") or auto) and report["verdict"] in ("FAILED","REVIEW"):

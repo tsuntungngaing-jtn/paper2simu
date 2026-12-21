@@ -12,6 +12,13 @@ metadata:
 
 This is the canonical skill entrypoint. Root and ComsoFlent entries route here without additional acceptance policy. Preserve original attribution in NOTICE.md and LICENSE. This external agent harness is not an official solver product and does not install a Fluent connector.
 
+For transient studies, use the [time integration contract](../docs/transient.md)
+before first submission. Extract the paper's adopted time step and sensitivity
+study, distinguish internal integration from output, and compare prior verified
+numerical settings. Check actual progress, mesh risks and saved fields during
+the run. Diagnose numerical failure before fitting physical assumptions.
+Never score a partial time window against a full-window objective.
+
 For a structured Fluent study with multiple openings, partial bottom heating, SST or
 derived thermal quantities, use the [construction and score contract](../docs/native-routes.md)
 before the first submission. Reuse the same native selections at every independent

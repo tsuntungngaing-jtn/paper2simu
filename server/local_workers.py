@@ -31,6 +31,17 @@ def returned(start):
 
 class LocalJava(JavaWorker):
     """Reuse R3's native protocol under the supervising process's entire Job."""
+    def send(self,command):
+        c=getattr(self,"transient",None)
+        if command=="PREPARE" and c:
+            super().send("PREPARE_TIME")
+            data=" ".join(str(c[k]) for k in ("mode","internal_s","output_s","target_s"))
+            data+=" restore" if c.get("resume_from_point") else " live"
+            self.process.stdin.write((data+"\n").encode("ascii"))
+            self.process.stdin.flush()
+            return
+        super().send(command)
+
     def claim(self, phase):
         self.record(phase.upper())
 
@@ -62,6 +73,9 @@ def comsol(plan, *, independent=False):
     native = LocalJava(None,scope,Path.cwd().name,discover(plan.get("root")),1,
                        recipe_files(recipe),None)
     try:
+        if "transient" in plan:
+            from .transient import contract
+            native.transient=contract(plan)
         native.prepare_held()
         if independent:
             from .managed_job import compile_reader
@@ -71,8 +85,18 @@ def comsol(plan, *, independent=False):
         deadline = release(plan,java_pid=native.process.pid,folder=str(native.folder))
         native.scope["expires_ns"] = time.monotonic_ns()+deadline-time.time_ns()
         start = time.monotonic_ns()
-        native.solve_once()
-        returned(start)
+        if "transient" in plan:
+            from .transient import advance
+            if native.phase!="held":
+                raise RuntimeError("held study required")
+            native.claim("running")
+            native.phase="solving"
+            last=advance(native,plan,deadline)
+            fr.publish(Path("returned.json"),dict(at_ns=time.time_ns(),transient=last,
+                iterate_elapsed_ns=time.monotonic_ns()-start))
+        else:
+            native.solve_once()
+            returned(start)
         from .round_events import elapsed
         post_start = time.monotonic_ns()
         native.save_and_close()
