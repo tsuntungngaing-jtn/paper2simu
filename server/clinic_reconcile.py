@@ -113,7 +113,7 @@ def _inspect(row,folder,*,original_pair):
     return out
 
 
-def snapshot(dbfile,paper,case,revision=None):
+def snapshot(dbfile,paper,case,revision=None,*,operation=None):
     """Read exactly one selected record from a self-contained copied database."""
     from contextlib import closing
     import sqlite3
@@ -125,6 +125,13 @@ def snapshot(dbfile,paper,case,revision=None):
     with closing(sqlite3.connect(p.as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA query_only=ON")
+        if operation is not None:
+            op=operation.strip().casefold()
+            parent=db.execute("SELECT op,data FROM cases WHERE paper=? AND (id=? OR op=?)",
+                              (*key,op)).fetchall()
+            if not op or len(parent)!=1 or parent[0][0]!=op:
+                raise ValueError("ambiguous or different operation")
+            base=json.loads(parent[0][1])
         if revision:
             rows=db.execute("SELECT data FROM case_revisions WHERE paper=? AND case_id=? AND input_sha256=?",(*key,revision)).fetchall()
         else:
@@ -133,6 +140,19 @@ def snapshot(dbfile,paper,case,revision=None):
     r=json.loads(rows[0][0])
     if (r["paper"].strip().casefold(),r["case_id"].strip().casefold())!=key or (revision and revision!=r["input_sha256"]):
         raise ValueError("ledger identity mismatch")
+    if operation is not None:
+        from .local_cases import identity, FOUR_HOURS_NS
+        if (identity(base)!=(*key,op) or identity(r)!=identity(base)
+                or r["solver"]!=base["solver"] or base.get("submissions")!=1
+                or type(base.get("first_submit_ns")) is not int or base["first_submit_ns"]<=0
+                or base.get("deadline_ns")!=base["first_submit_ns"]+FOUR_HOURS_NS
+                or any(base[k]!=r[k] for k in ("first_submit_ns","deadline_ns"))
+                or (revision and r.get("revision_of")!=base["input_sha256"])):
+            raise ValueError("operation, parent or original deadline mismatch")
+        if (not r.get("job_created") or not r.get("job_root_pid")
+                or r["guard"]["job_root_pid"]!=r["job_root_pid"]
+                or r["guard"]["deadline_ns"]!=base["deadline_ns"]):
+            raise ValueError("unbound guard or missing original Job")
     return r
 
 if __name__=="__main__":
@@ -142,11 +162,16 @@ if __name__=="__main__":
     parser.add_argument("folder",type=Path)
     parser.add_argument("--identity",nargs=2,metavar=("PAPER","CASE"))
     parser.add_argument("--revision")
+    parser.add_argument("--operation",help="check unique ledger operation, parent Job scope and original deadline")
     args=parser.parse_args()
     try:
-        if args.revision and not args.identity:raise ValueError("revision requires ledger identity")
-        row=snapshot(args.source,*args.identity,args.revision) if args.identity else json.loads(args.source.read_bytes())
+        if (args.revision or args.operation is not None) and not args.identity:
+            raise ValueError("operation and revision require ledger identity")
+        row=snapshot(args.source,*args.identity,args.revision,operation=args.operation) if args.identity else json.loads(args.source.read_bytes())
         result=inspect(row,args.folder)
+        if args.operation is not None:
+            result.update({k:row[k] for k in ("operation_id","job_root_pid","job_created",
+                                              "first_submit_ns","deadline_ns")})
     except (ValueError,KeyError,OSError,TypeError,AttributeError,sqlite3.Error) as exc:
         result=dict(classification="HOLD_RECONCILE",reason=str(exc),execution_performed=False,retry_authorized=False)
     print(json.dumps(result,indent=2))

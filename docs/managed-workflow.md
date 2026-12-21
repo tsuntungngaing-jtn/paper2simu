@@ -57,3 +57,42 @@ If the supervisor dies while the independent guard survives, the guard terminate
 ## Rollback
 
 Wait for supervised work to settle. Disable this service registration and restore the prior approved host configuration. Preserve the ledger, frozen inputs, original clocks, signatures and readbacks. Do not transfer a managed revision to an unregistered worker.
+
+## Trusted app-server clients
+
+An embedding client that owns both the original Codex app-server notification
+stream and the specific managed request can use server.host_archive.bind_archive.
+Pass its private subscription function, the originating thread ID, operation ID,
+enrollment digest, original accepted response and a function that calls workflow_stop
+on the same service and returns its decoded result. Retain the unsubscribe handle
+and detach at terminal status. Keep the service alive through cleanup and poll
+workflow_status for confirmed termination. A stop request alone proves no cleanup.
+
+Only connect the authenticated app-server stream. Never expose the callback to
+tool arguments, transcript text, arbitrary input or a shared event bus. The
+binding filters thread/archived and thread/deleted by exact thread ID. SessionEnd
+can also occur on idle cleanup. Turn completion, cancellation, transport exit
+and inactivity cannot establish an explicit archive. The ordinary case preflight
+has no Desktop lifecycle condition. A stock stdio server cannot subscribe to
+the original Desktop client by itself. A separate server instance cannot observe
+another client's archive. Do not advertise automatic Desktop stop without a
+verified host integration. The scoped manual workflow_stop route remains available
+for an enrolled request with its original capability.
+
+On Windows with the Codex CLI installed, set P2S_TEST_LOCAL_ARCHIVE=1 for
+tests/test_managed_workflow.py::test_loop[archive]. This optional integration
+uses two temporary threads in a private app-server home, no model turns, a real
+Windows Job, synthetic children and an in-process MCP SDK call.
+
+## Uncertain paired ledger
+
+From a consistent standalone ledger export and its corresponding copied Job
+folder, run the following read-only check. Add --revision INPUT_SHA256 only
+for a specific revision. Supply the original operation ID.
+
+    python -m server.clinic_reconcile COPY_DB COPY_FOLDER --identity PAPER CASE --operation OP
+
+The operation check binds the unique original case, revision parent, Job and
+absolute deadline. Missing processes or elapsed time cannot establish a terminal
+state. Review the independent guard, terminal, saved data and reopen evidence.
+Never edit the ledger or use this report to authorize another submission.

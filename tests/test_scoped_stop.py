@@ -74,3 +74,24 @@ def test_owner_loss_is_scoped(tmp_path):
                 time.sleep(.01)
             else:
                 pytest.fail("missing empty Job receipt")
+
+
+def test_archive_callback_filters_non_events_and_repeats():
+    from server.host_archive import bind_archive
+    callbacks=[]
+    calls=[]
+    def stop(**args):
+        calls.append(args)
+        return dict(state="STOP_REQUESTED")
+    accepted=dict(state="QUEUED_ONLY",stop_token="synthetic")
+    bind_archive(callbacks.append,"a","op","key",accepted,stop)
+    notify,=callbacks
+    for name in ("turn/completed","turn/interrupted","thread/closed","SessionEnd","idle","EOF"):
+        notify(dict(method=name,params=dict(threadId="a")))
+    event=dict(method="thread/archived",params=dict(threadId="a"))
+    notify(dict(event,id=7))
+    notify(dict(event,params=dict(threadId="b")))
+    assert not calls
+    notify(event)
+    notify(event)
+    assert calls==[dict(operation_id="op",enrollment_sha256="key",stop_token="synthetic")]

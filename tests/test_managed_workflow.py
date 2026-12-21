@@ -29,8 +29,12 @@ with patch('server.local_research.discover',return_value=Path.cwd()),patch(
     w.worker('independent')
 """
 
-@pytest.mark.parametrize("legacy",[False,True,"reboot","close","closed_after_release","explicit"])
+@pytest.mark.parametrize("legacy",[False,True,"reboot","close","closed_after_release","explicit","archive"])
 def test_loop(tmp_path,monkeypatch,request,legacy):
+    if legacy=="archive":
+        import os
+        if os.environ.get("P2S_TEST_LOCAL_ARCHIVE")!="1":
+            pytest.skip("optional isolated app-server event test")
     from server import java_study_stop
     from test_case_revision import synthetic_stop
     t=fx.Loop()
@@ -58,8 +62,8 @@ def test_loop(tmp_path,monkeypatch,request,legacy):
     m.wf.run(t.task,False,True)
     file=tmp_path/"host.json"
     key=m.prepare(t.task,file,drill=True)
-    service=m.Service(file,key,enable_stop=legacy=="explicit")
-    if legacy in ("close","closed_after_release","explicit"):
+    service=m.Service(file,key,enable_stop=legacy in ("explicit","archive"))
+    if legacy in ("close","closed_after_release","explicit","archive"):
         import time
         marker=tmp_path/"running"
         child="from pathlib import Path;import sys,time;Path(sys.argv[1]).touch();time.sleep(60)"
@@ -84,14 +88,23 @@ time.sleep(60)
                     break
                 time.sleep(.01)
             assert marker.exists()
-            if legacy=="explicit":
+            if legacy in ("explicit","archive"):
                 token=accepted["stop_token"]
                 assert service.stop("a",key,"forged")["state"]=="WRONG_IDENTITY"
                 assert service.stop("b",key,token)["state"]=="WRONG_IDENTITY"
                 assert service.call("a",key,False)==dict(state="IN_PROGRESS")
                 api=m.create(service)
                 args=dict(operation_id="a",enrollment_sha256=key,stop_token=token)
-                assert "STOP_REQUESTED" in str(asyncio.run(api.call_tool("workflow_stop",args)))
+                if legacy=="archive":
+                    from isolated_archive import exercise
+                    def stop(**kwargs):
+                        assert kwargs==args
+                        response=asyncio.run(api.call_tool("workflow_stop",kwargs))
+                        assert "STOP_REQUESTED" in str(response)
+                        return json.loads(response[0].text)
+                    exercise(tmp_path,accepted,key,stop)
+                else:
+                    assert "STOP_REQUESTED" in str(asyncio.run(api.call_tool("workflow_stop",args)))
                 result=service.future.result(timeout=10)
                 assert result["state"]=="OPERATION_STOPPED",result
                 assert service.stop("a",key,token)==service.call("a",key,False)==result

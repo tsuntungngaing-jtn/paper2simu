@@ -26,7 +26,7 @@ def answer(*items):
 
 
 @pytest.mark.skipif(os.name!="nt",reason="real Windows Jobs")
-@pytest.mark.parametrize("scenario",["pass","fresh","no_fields","expiry","no_evidence","offline","another"])
+@pytest.mark.parametrize("scenario",["pass","fresh","bound","no_fields","expiry","no_evidence","offline","another"])
 def test_prepared_then_research(scenario):
     fixture=cht.ChannelRebuild()
     fixture.setUp()
@@ -52,13 +52,25 @@ def test_prepared_then_research(scenario):
             t.doc.pop("template")
         if scenario=="another":
             t.cmd=[s.replace("100 if Path", "120 if Path") for s in t.cmd]
-        if scenario=="fresh":
+        if scenario in ("fresh","bound"):
             from server import case_flow, study_stop
             from test_case_revision import synthetic_stop
+            if scenario=="bound":
+                fixture.cfg["version"]="23.1.0"
+                t.proof["route"]="23.1.0"
+                t.cmd=[s.replace('api=MagicMock()', 'api=MagicMock(); api.__version__="0.37.0"')
+                        .replace('return_value="24.2"', 'return_value="23.1.0"')
+                        .replace("patch.object(w,", "patch.object(w.fr,")
+                        .replace("'no_gui'", "'hidden_gui'") for s in t.cmd]
             with patch.object(t,"baseline"):
                 fixture.start()
             plan,=local_cases.selected(t.f.path)
             plan.update(origin="NEW_FROM_PAPER",case_sha256=seeds[0]["parent_sha256"])
+            if scenario=="bound":
+                plan["version"]="23.1.0"
+                plan["reports"]=["bulk","tbase","pin","pout"]
+                t.cmd=[s.replace('{"bulk":[100 if Path','{"tbase":[200],"pin":[1200],"pout":[200],"bulk":[100 if Path')
+                       for s in t.cmd]
             t.f.write(plan)
             paper=local_cases.fr._hash(root/"paper.txt")
             (root/"selection.json").write_text(wf.encode(dict(round_id="synthetic",
@@ -68,6 +80,19 @@ def test_prepared_then_research(scenario):
                 selection="selection.json",paper_sha256=paper,built_sha256=plan["case_sha256"]))
             t.doc["metrics"]["bulk"].update(formula="fluid_temperature",
                 inputs=dict(fluid=dict(report="bulk",unit="K",selection="synthetic volume mean")))
+            if scenario=="bound":
+                def component(key,unit):
+                    return dict(report=key,unit=unit,selection="synthetic "+key)
+                common=dict(unit="1",definition="synthetic",source="fixture",scale_source="fixture")
+                metrics=t.doc.pop("metrics")
+                metrics["Nu"]=dict(common,formula="nu_wall_bulk",reference=10,scale_K=1000,
+                    inputs=dict(wall=component("tbase","K"),fluid=component("bulk","K")))
+                metrics["Darcy_f"]=dict(common,formula="darcy_pressure",reference=.2,scale_per_Pa=.0002,
+                    inputs=dict(inlet=component("pin","Pa"),outlet=component("pout","Pa")))
+                source=root/"scores.json"
+                source.write_text(wf.encode(dict(plan,metrics=metrics)))
+                t.doc["score_binding"]=dict(file=source.name,sha256=local_cases.fr._hash(source))
+                t.doc["round_evidence"]["metrics_source"]=source.name
             t.task.write_text(wf.encode(t.doc))
             t.folder=root/".paper2simu-science"/wf.digest(["paper","a"])[:24]
             def simulated_drill(path):
@@ -101,14 +126,14 @@ def test_prepared_then_research(scenario):
               patch.object(channel_revision,"command",return_value=fixture.fake) as build,
               patch.object(local_cases,"command",return_value=t.cmd) as solve):
             with redirect_stdout(io.StringIO()) as output:
-                if scenario=="fresh":
+                if scenario in ("fresh","bound"):
                     with patch.object(study_stop,"ensure",side_effect=simulated_drill):
                         code=case_flow.main(["new",str(t.task),"--execute"])
                     assert code==0,output.getvalue()[-700:]
                 else:
                     code=wf.main([str(t.task),"--built","--execute"])
             result=wf.read(t.folder/"improvement.json")
-            if scenario not in ("pass","fresh"):
+            if scenario not in ("pass","fresh","bound"):
                 expected={"expiry":"EXPIRED","offline":"CORRECTION_REVIEW"}.get(scenario,"NO_BOUND_TRIAL")
                 assert result["state"]==expected, result.get("reason")
                 assert agent.call_count==(2 if scenario=="another" else 1)
@@ -131,10 +156,17 @@ def test_prepared_then_research(scenario):
             assert result["best"]["events"]["reopen"]=="VERIFIED"
             assert result["best"]["trial_plan"]["falsifier"]
             assert result["research_summary"]["rejected"]==["repeated or unresolved point"]
+            if scenario=="bound":
+                first=result["history"][0]
+                assert first["scores"]["Nu"]["status"]=="FAIL"
+                assert all(h["events"]["reopen"]=="VERIFIED" for h in result["history"])
+                assert all(result["best"]["scores"][k]["status"]=="PASS" for k in metrics)
+                from server.score_binding import prepare_task
+                t.task=prepare_task(t.task)
             restored=improve_case.run(t.task,True)
             assert restored["state"]=="CONDITIONAL_PASS",restored.get("reason")
             assert restored["new_submissions"]==0
-            assert agent.call_count==build.call_count==1 and solve.call_count==(4 if scenario=="fresh" else 3)
+            assert agent.call_count==build.call_count==1 and solve.call_count==(4 if scenario in ("fresh","bound") else 3)
         base,rows=improve_case.history(root,local_cases.selected(t.f.path)[0])
         assert len(rows)==3 and all(r["active_at_close"]==0 and r["revision_of"]==base["input_sha256"]
             and r["first_submit_ns"]==base["first_submit_ns"] and r["deadline_ns"]==base["deadline_ns"]

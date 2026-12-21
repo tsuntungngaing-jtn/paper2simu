@@ -134,7 +134,11 @@ class Compare(unittest.TestCase):
                 case_flow.run("revise",self.r.task,True)
         with sqlite3.connect(self.r.db) as db:
             db.execute("update cases set data=?",(json.dumps(dict(self.original,state="SUBMITTED")),))
-        self.assertEqual(self.cli()[0],2)
+        code,result=self.cli()
+        self.assertEqual(code,2)
+        self.assertIn("baseline, state=SUBMITTED",result["error"])
+        self.assertIn(str(self.original["deadline_ns"]),result["error"])
+        self.assertIn("missing=terminal_state",result["error"])
 
     def test_simultaneous(self):
         from concurrent.futures import ThreadPoolExecutor

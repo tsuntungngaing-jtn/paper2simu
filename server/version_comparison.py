@@ -39,7 +39,18 @@ def _original(root, plan):
         for row in rows:
             if (row.get("state") not in ("CLOSED", "FAILED", "TIMEOUT")
                     or row.get("active_at_close") != 0 or not row.get("finished_ns")):
-                raise ValueError("paired Job active or ownership uncertain")
+                kind="baseline" if row is base else "revision"
+                missing=[]
+                if row.get("state") not in ("CLOSED","FAILED","TIMEOUT"):
+                    missing.append("terminal_state")
+                if row.get("active_at_close")!=0:
+                    missing.append("job_empty")
+                if not row.get("finished_ns"):
+                    missing.append("finished_ns")
+                raise ValueError(f"paired Job active or ownership uncertain ({kind}, "
+                    f"state={row.get('state')}, job={row.get('job_root_pid')}, "
+                    f"deadline_ns={base['deadline_ns']}, missing={','.join(missing)}). "
+                    "Read copied receipts with server.clinic_reconcile. No resubmission.")
     used = {r["input_sha256"] for r in rows}
     for r in rows:
         used.update((r.get("saved") or {}).values())
