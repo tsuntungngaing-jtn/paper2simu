@@ -180,7 +180,7 @@ def verify_profiles(fluid,axes,protected,ops):
             require(all(len(groups(m))==1 for m in (inside,wall)),"broken annular wall")
 
 
-def verify_beds(fluid,axes,layers,protected):
+def verify_beds(fluid,solid,axes,layers,protected):
     """Straight parallel post beds exchange through sleeved vias, never bare gaps."""
     if not layers or not any(op=="solid_cylinder" for op,_ in protected):
         return
@@ -198,7 +198,7 @@ def verify_beds(fluid,axes,layers,protected):
             disk=(axes[0][:,None]-x)**2+(axes[1][None,:]-y)**2<=(d/2)**2+1e-14
             sleeves |= disk & plane
         islands=sum(not any(i in (0,plane.shape[0]-1) or j in (0,plane.shape[1]-1)
-                            for i,j in part) for part in groups(solid[:,:,k]))
+                            for i,j in part) for part in groups(solid[:,:,left]))
         require(count==islands,"unbound island in post bed")
         if prev is not None:
             start,prior=prev
@@ -401,7 +401,7 @@ def volume(spec,script,parameters,*,return_solid=False):
         require(through==(keep>=0),"bypass around required layers" if keep<0 else
                 f"layer {keep} has no independent supply to return route")
     verify_profiles(fluid,axes,protected,ops)
-    verify_beds(fluid,axes,layers,protected)
+    verify_beds(fluid,solid,axes,layers,protected)
     if zones:
         area=sum(r["area_m2"] for r in zones.values() if r["role"]=="inlet")
     else:
