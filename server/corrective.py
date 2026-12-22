@@ -267,7 +267,7 @@ def run(path, report, folder, doc, out, finish, execute):
         if "residuals" in trial and loop.search.retain(out["best"],trial):
             trial["decision"] = "KEEP"
             out["best"] = trial
-        if (cfg.get("triad_review") is True and stamp in generated_plans
+        if (stamp in generated_plans
                 and "response_test" in generated_plans[stamp]):
             from .response_evidence import evaluate
             trial["test_result"]=evaluate(trial["trial_plan"]["response_test"],trial.get("residuals"))
@@ -402,6 +402,11 @@ def run(path, report, folder, doc, out, finish, execute):
             from .trial_policy import local_pivot
             local_response = local_pivot(cfg) and not agent_route
             routing = note.get("response_policy", {})
+            if (local_response and not controls and not study and not error
+                    and trial.get("test_result") and trial.get("axis")
+                    and trial["decision"]=="KEEP"):
+                routing = dict(route="review_definition", trigger="measured_response", axis=trial["axis"])
+                point,method = None,"DIAGNOSE"
             if error=="REOPEN_NOT_VERIFIED":
                 return finish("DIAGNOSE",reason=error)
             if routing.get("route")=="review_definition" and method=="DIAGNOSE":

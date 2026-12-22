@@ -133,8 +133,19 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
     note=adaptive_repair.inspect_result(root,doc,report,last)
     fields,anchor,block=eligible(dict(doc,solver=plan["solver"]),report,note,history)
     pivot=cfg.get("evidence_pivot") is True
+    measured = None
     if pivot:
+        from .measured_response import pair
+        candidates = fields
         fields,block=independent(fields,history,block)
+        if trigger is not None:
+            measured = pair(history, out["best"])
+            if measured and measured["field"] in candidates:
+                field = measured["field"]
+                fields[field] = candidates[field]
+                block = ""
+            else:
+                measured = None
     local=trigger is not None
     triad=local and cfg.get("triad_review") is True
     if local:
@@ -173,6 +184,8 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
         lines=[dict(page=i,excerpt=line.strip()) for i,page in enumerate(texts,1)
                for line in page.splitlines() if scope and line.strip().startswith(scope+" ")]
         payload.update(trigger=trigger, residuals=out["best"]["residuals"],paper=lines)
+        if measured:
+            payload["measured_pair"] = measured
         if triad:
             from . import response_evidence
             review=response_evidence.review(root,folder,contract,doc,report,plan,base,last,
@@ -229,11 +242,17 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
         note.update(field=choice["field"],changed_fields=[choice["field"]],
                     trial_plan=dict(choice,prior_asset=last["asset"],deadline_ns=base["deadline_ns"],
                                     estimated_ns=budget))
-        if triad:
+        if local:
+            from . import response_evidence
             note["trial_plan"]["response_test"]=response_evidence.prediction(payload["residuals"])
     if doc.get("study") and "construction" in doc:
         note["iteration_cap"]=plan["iterations"]
     record=folder/("decision-"+wf.digest(note)+".json")
+    if replay and not record.is_file() and local and not triad and point:
+        # Pre-upgrade decisions did not include response_test. Accept only the
+        # exact pre-existing immutable note, never retroactively infer a test.
+        note["trial_plan"].pop("response_test", None)
+        record=folder/("decision-"+wf.digest(note)+".json")
     if replay and not record.is_file():
         raise ValueError("missing original follow-up decision")
     revision_assets.immutable(record,wf.encode(note).encode())
@@ -290,6 +309,14 @@ def source_response(payload,doc):
             continue
         end=lo if sign*err>0 else hi
         value=x/2+end/2
+        measured = payload.get("measured_pair")
+        learned = measured and measured["field"] == k
+        if learned:
+            from .measured_response import estimate
+            fit = estimate(measured,x,residuals,target,sign,(lo,hi))
+            if not fit:
+                continue
+            value, slopes, predicted = fit
         gap=abs(value-x)/(hi-lo)
         if gap<.01:
             continue
@@ -297,7 +324,10 @@ def source_response(payload,doc):
                   hypothesis=f"p.{page} {statement} Basis: {f['basis']}",
                   prediction=f"Reduce |normalized {target} error| below {abs(err):.8g} without losing passing metrics",
                   falsifier=f"No reduction of {target} after independent reopen or regression of a passing metric")
-        proposals.append((round(gap,12),item))
+        if learned:
+            item["hypothesis"] += f" Paired assets {measured['assets']}, signed slopes {slopes}"
+            item["prediction"] += f". Estimated normalized residuals {predicted}"
+        proposals.append((1 if learned else round(gap,12),item))
     proposals.sort(key=lambda t:-t[0])
     return dict(diagnosis=payload["blocked"] or
                 ("Independent directional evidence" if proposals else "No distinct scoped directional evidence"),

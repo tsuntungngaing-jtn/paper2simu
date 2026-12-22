@@ -165,8 +165,18 @@ Do not add statements to the paper to activate this route. Unrecognized or
 conflicting statements do not authorize a direction. The policy uses the sign
 of the largest normalized residual and takes half the available distance toward
 the corresponding bound. It ranks by fractional displacement, breaking ties
-by key. It does not infer causality or validate field averages. Only previously
-unused, adjustable coordinates can be proposed. Review policy_calls and the
+by key. It does not infer causality or validate field averages. For a fresh hypothesis use an unused adjustable coordinate. Automatically
+evaluate each directional test after independent reopen. On rejection, restore
+the retained point and examine other source-backed hypotheses. On a supported
+KEEP that still misses the target, use the last two retained assets only if
+they differ in that coordinate alone. Predict all score changes with their
+signed secant slopes and limit the move to one observed step inside the original
+bounds. Reject a weak or contrary slope, a predicted loss of a passing metric,
+or no improvement in the worst absolute normalized residual. Prefer a viable
+measured step, then an independent direction. Repeat within the existing grant
+and original clock without waiting for a user to choose a parameter or time.
+Record a pending evidence gap when no supported move remains. Never use
+iteration recovery as a physical response sample. Review policy_calls and the
 decision files separately from researcher calls and measured trial decisions.
 ## FYP L1/L2 冻结队列
 

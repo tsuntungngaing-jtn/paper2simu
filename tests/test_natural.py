@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 @pytest.mark.skipif(os.name!="nt",reason="real Windows Jobs")
-@pytest.mark.parametrize("scenario",["weak","strong","conflict","triad","mismatch"])
+@pytest.mark.parametrize("scenario",["learn","steeper","weak","strong","conflict","triad","mismatch"])
 def test_natural_plateau(scenario):
     fixture=cht.ChannelRebuild()
     fixture.setUp()
@@ -40,6 +40,9 @@ def test_natural_plateau(scenario):
             "b'fixture'+json.dumps(cfg['model']).encode()") for v in fixture.fake]
         model="json.loads(Path('current.cas.h5').read_bytes()[7:])"
         response=f"150-400000*({model}['width_m']-.001)+50*(.006-{model}['length_m'])"
+        slope={"learn":270000,"steeper":320000}.get(scenario)
+        if slope:
+            response=response.replace("400000",str(slope))
         if scenario!="weak":
             response=response.replace("+50*","+50000*")
         t.cmd=[v.replace("import sys,os","import sys,os,json").replace("100 if Path",response+" if Path") for v in t.cmd]
@@ -67,7 +70,7 @@ def test_natural_plateau(scenario):
         t.doc["metrics"]["bulk"].update(formula="fluid_temperature",
             inputs=dict(fluid=dict(report="bulk",unit="K",selection="synthetic volume mean")))
         t.task.write_text(wf.encode(t.doc))
-        if scenario=="weak":
+        if scenario in ("weak","learn","steeper"):
             (root/"fyp.json").write_text(wf.encode(dict(paper="paper",cases={
                 t.task.name:dict(case_id="a",reference=dict(case_id="a",source="paper.txt",
                     metrics_sha256=wf.digest(t.doc["metrics"])))})))
@@ -98,12 +101,12 @@ def test_natural_plateau(scenario):
                 assert reviews[1]["previous_tests"][0]["result"]=="REFUTED_AT_POINT"
                 assert h[-1]["test_result"]["result"]=="SUPPORTED_AT_POINT"
             passed=scenario!="conflict"
-            n=4 if passed else 3
+            n=5 if slope is not None else 4 if passed else 3
             assert result["state"]==("CONDITIONAL_PASS" if passed else "NO_BOUND_TRIAL")
-            if scenario=="weak":
+            if scenario in ("weak","learn","steeper"):
                 assert json.loads(output.getvalue())["scientific_pass"],output.getvalue()[:800]
             assert (code==0)==passed
-            assert [r["decision"] for r in h]==["KEEP","REVERT","REVERT","REVERT"]+["KEEP"]*passed
+            assert [r["decision"] for r in h]==["KEEP","REVERT","REVERT","REVERT"]+["KEEP"]*(n-3)
             assert h[3]["axis"]=="length_m"
             if passed:
                 assert h[4]["axis"]=="width_m"
@@ -122,7 +125,12 @@ def test_natural_plateau(scenario):
             assert base["deadline_ns"]-base["first_submit_ns"]==14400*10**9
             decisions=[wf.read(Path(path)) for path in result["decisions"]]
             pivots=[d for d in decisions if "policy" in d]
-            assert [d["response_policy"]["trigger"] for d in pivots]==["flat_stalled","rejected_axis"]
+            assert [d["response_policy"]["trigger"] for d in pivots]==["flat_stalled","rejected_axis"]+["measured_response"]*(slope is not None)
+            if slope is not None:
+                assert h[5]["point"]["width_m"]==pytest.approx(.001+50/slope)
+                assert "signed slopes" in h[5]["trial_plan"]["hypothesis"]
+                assert h[3]["test_result"]["result"]=="REFUTED_AT_POINT"
+                assert h[5]["test_result"]["result"]=="SUPPORTED_AT_POINT"
             assert len(pivots[0]["policy"]["answer"]["trials"])==(2 if passed else 1)
             assert all(r["trial_plan"]["estimated_ns"]>0 for r in h[3:])
             restored=improve_case.run(t.task,True)
