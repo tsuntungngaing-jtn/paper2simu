@@ -133,3 +133,38 @@ Freeze paper inputs and comparison criteria, consult the installed version's man
 Do **not** activate those prompts merely by loading this skill for a non-reproduction execution job. Thresholds, paper matching, input ledger layers (`lock` / `tentative` / …), \(J=\max e_i/\tau\), trial matrix, conservation acceptance, grid studies and scientific claims belong to the packaged task prompts. No universal paper-error, residual, conservation or mesh-change threshold is built into this skill’s execution code. Optional checks calculate or collect evidence and judge only against the active task criteria.
 
 Older references describe optional validation/RSI workflows and historical policies. Reading an API reference does not activate its old acceptance gates. Use validation interfaces only when requested by the task. See [interface and migration notes](../docs/execution-acceptance-separation.md).
+
+### Optional evidence pivot for new response-v1 cases
+
+Before first submission, set improvement.trial_policy to response-v1,
+improvement.research_agent and improvement.evidence_pivot to true.
+Freeze paper, scoring, adjustable assumptions with basis and bounds, and a
+supported builder. Existing revision authority and original deadline apply.
+On ordinary assumption exhaustion or review_definition, check reopened scores
+and consult the researcher for an unused supported axis. Prepared follow-ups
+also filter used axes. Treat missing bindings as diagnostic only. Review the
+seed-research answer, decision point, history decisions and final state separately.
+Do not retrofit an existing submission. Excludes study and control pivots.
+
+### Local directional response for ordinary assumptions
+
+For a new ordinary task without a required researcher, choose the deterministic
+variant before first submission. Use this improvement fragment, omit research_agent
+and corrections, and preserve all existing authorizations.
+
+```json
+{"trial_policy":"response-v1","evidence_pivot":true,"pivot_strategy":"source-response-v1"}
+```
+
+The initial design still uses the existing proposal logic. A flat stalled response
+or a rejected directional trial triggers a fresh review of the incumbent. This
+variant recognizes only a single exact line in the frozen paper, such as
+"Fig. 8 bulk decreases with channel width." Here Fig. 8 must equal target_figure,
+bulk must be the metric key, and channel width must be a known field label or key.
+Do not add statements to the paper to activate this route. Unrecognized or
+conflicting statements do not authorize a direction. The policy uses the sign
+of the largest normalized residual and takes half the available distance toward
+the corresponding bound. It ranks by fractional displacement, breaking ties
+by key. It does not infer causality or validate field averages. Only previously
+unused, adjustable coordinates can be proposed. Review policy_calls and the
+decision files separately from researcher calls and measured trial decisions.
