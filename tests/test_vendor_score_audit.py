@@ -10,6 +10,17 @@ from server import fluent_round as fr, local_workers, score_binding, science_rev
     ("24.2","Ansys Fluent 2024 R2","24.2.0")])
 @pytest.mark.parametrize("variant",["enum","label","patch"])
 def test_reopen_score(tmp_path,monkeypatch,ver,label,exact,variant):
+    import os
+    if os.name != "nt":
+        from contextlib import contextmanager
+        @contextmanager
+        def locked_fixture(path):
+            before = path.read_bytes()
+            try:
+                yield
+            finally:
+                assert path.read_bytes() == before
+        monkeypatch.setattr("server.windows_job.lock_input", locked_fixture)
     class Observed:
         value=exact if variant=="enum" else exact[:-1]+"1"
         def __str__(self):

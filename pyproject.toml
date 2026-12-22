@@ -42,3 +42,4 @@ server = ["water21.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]

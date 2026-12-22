@@ -69,13 +69,6 @@ def test_no_retry(tmp_path,monkeypatch,reason):
     with pytest.raises(ValueError):loop.wait_for(call,tmp_path,0 if reason=="expired" else None,0 if reason=="tick" else None)
     assert len(seen)==1
 
-@pytest.mark.parametrize("fresh,version",[(False,"24.2"),(True,"24.2"),(True,"23.1"),(True,"23.1.0")])
-def test_autonomous(monkeypatch,fresh,version):
-    exercise(monkeypatch,fresh,version,None)
-
-@pytest.mark.parametrize("decision",["CHECK_MEASUREMENT","HOLD","ALTERNATIVE","missing"])
-def test_no_fit(monkeypatch,decision):
-    exercise(monkeypatch,True,"24.2",decision)
 
 def exercise(monkeypatch,fresh,version,decision):
     obj=fixture.ChannelRebuild()

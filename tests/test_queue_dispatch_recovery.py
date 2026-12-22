@@ -65,7 +65,8 @@ else: rt.manager.get_model(None).solve=crash
 rt.submit_study('std1','m',operation_id='interrupted',task_case_id='new-case')
 rt.executor.shutdown()
 """
-    child = subprocess.run([sys.executable,"-c",script,str(root),point],timeout=20)
+    import os
+    child = subprocess.run([sys.executable,"-c",script,str(root),point],timeout=20,env=os.environ.copy())
     assert child.returncode == 73
     row = c.get(operation_id="interrupted")
     assert not row["released"]

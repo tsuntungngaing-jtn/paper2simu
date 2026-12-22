@@ -27,6 +27,12 @@ jobs:
         run: python -m pip install -e ".[test,isolated]" build
       - name: Bind comparison fixtures to the checkout release manifest
         run: python scripts/ci_manifest.py
+      - name: Windows kernel integration
+        if: runner.os == 'Windows'
+        run: |
+          python -m pytest -q tests_windows --junitxml="${{ runner.temp }}/isolated-artifacts/windows-native.xml"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check_windows_native.py "${{ runner.temp }}/isolated-artifacts/windows-native.xml"
       - name: Full offline regression
         run: python -m pytest -q tests --junitxml="${{ runner.temp }}/isolated-artifacts/full.xml"
       - name: Focused coordination and isolation regression
