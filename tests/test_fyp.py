@@ -34,6 +34,9 @@ def test_009(tmp_path,capsys):
 
 @pytest.mark.parametrize("state",["RUNNING","TIMEOUT","NO_EXIT","DIAGNOSE","EXHAUSTED","CONDITIONAL_PASS","FAILED"])
 def test_queue(tmp_path,capsys,monkeypatch,state):
+    if __import__("os").name!="nt":
+        from server import windows_job
+        monkeypatch.setattr(windows_job,"process_identity",lambda pid: None if pid==99999999 else pytest.fail("unknown fixture PID"))
     name="D-M1" if state=="CONDITIONAL_PASS" else "CMC-V384"
     setup(tmp_path,[name,"D-M2","D-M3"])
     start=time.time_ns()-(14401 if state=="TIMEOUT" else 100)*10**9

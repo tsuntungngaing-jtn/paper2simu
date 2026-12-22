@@ -19,6 +19,8 @@ jobs:
           python-version: '3.11'
       - name: Install package and unit-test dependencies
         run: python -m pip install -e '.[test]'
+      - name: Bind comparison fixtures to the checkout release manifest
+        run: python scripts/ci_manifest.py
       - name: Run regression suite without COMSOL
         shell: bash
         run: |

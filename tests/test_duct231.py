@@ -45,6 +45,18 @@ class DuctTests(unittest.TestCase):
                                                            U_m_s=1.5,xi_out=10))
 
     def test_zero_and_reports(self):
+        if os.name!="nt":
+            from contextlib import contextmanager
+            @contextmanager
+            def locked_fixture(path):
+                before=path.read_bytes()
+                try:
+                    yield
+                finally:
+                    self.assertEqual(path.read_bytes(),before)
+            lock=patch("server.windows_job.lock_input",locked_fixture)
+            lock.start()
+            self.addCleanup(lock.stop)
         first,second = session_fixture(),session_fixture()
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)

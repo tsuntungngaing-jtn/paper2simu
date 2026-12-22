@@ -54,12 +54,14 @@ exit 0
 """
 
 def locate():
+    if not os.environ.get("SystemRoot"):
+        raise OSError("PowerShell system root unavailable")
     shell = Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
     env = os.environ.copy()
     env.pop("PSMODULEPATH", None)
     try:
         r = subprocess.run([str(shell),"-NoProfile","-NonInteractive","-Command",_DISCOVER],
-                           env=env, capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+                           env=env, capture_output=True, timeout=30, creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
     except subprocess.TimeoutExpired as e:
         raise OSError("Codex signature check timed out") from e
     if r.returncode:
@@ -73,7 +75,7 @@ def locate():
         if chosen and Path(chosen)!=path:
             continue
         try:
-            check=subprocess.run([str(path),"--version"],capture_output=True,timeout=8,creationflags=subprocess.CREATE_NO_WINDOW)
+            check=subprocess.run([str(path),"--version"],capture_output=True,timeout=8,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         except (OSError,subprocess.TimeoutExpired) as exc:
             errors.append((str(path),str(exc)))
             continue

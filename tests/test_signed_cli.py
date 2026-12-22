@@ -2,6 +2,7 @@ import os,unittest,subprocess,tempfile
 from pathlib import Path
 from unittest.mock import patch
 from server import codex_location as c
+@patch.dict(os.environ, SystemRoot=os.environ.get("SystemRoot", "/nonexistent/windows"))
 class Discovery(unittest.TestCase):
     def test_denied_then_runnable(self):
         with tempfile.TemporaryDirectory() as t:

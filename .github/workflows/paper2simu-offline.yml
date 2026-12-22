@@ -23,6 +23,8 @@ jobs:
           python-version: "3.12"
       - name: Install runtime and test dependencies
         run: python -m pip install -e ".[test]"
+      - name: Bind comparison fixtures to the checkout release manifest
+        run: python scripts/ci_manifest.py
       - name: Offline policy and provenance regression
         run: |
           python -m unittest tests.test_solver_router tests.test_reproduction_guard tests.test_grid_uncertainty_admission tests.test_native_convergence tests.test_release tests.test_closed_loop -v

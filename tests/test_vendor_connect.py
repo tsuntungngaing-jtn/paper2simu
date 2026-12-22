@@ -61,6 +61,7 @@ class Entries(unittest.TestCase):
             self.assertEqual(row["root"],str(folder))
             self.assertEqual(row["selection"],"COMSOL_ROOT")
 
+    @patch.dict(sys.modules, {} if os.name=="nt" else {"win32api":MagicMock(),"win32file":MagicMock()})
     def test_pc9_no_root_uses_original_fixed_drive_order(self):
         with tempfile.TemporaryDirectory() as d, patch("socket.gethostname",return_value=vc.PC9), \
                 patch.dict(os.environ,COMSOL_ROOT=""), patch("win32api.GetLogicalDriveStrings") as drives, \
@@ -98,6 +99,7 @@ class Entries(unittest.TestCase):
                     cli.native(["connect","--open",str(folder/"test")])
             self.assertEqual(json.loads((folder/"test/request.json").read_bytes())["root"],str(chosen))
 
+    @patch.dict(sys.modules, {} if os.name=="nt" else {"win32api":MagicMock(),"win32file":MagicMock()})
     def test_pc9_no_candidate(self):
         with patch("socket.gethostname",return_value=vc.PC9), patch.dict(os.environ,COMSOL_ROOT=""), \
                 patch("win32api.GetLogicalDriveStrings",return_value="\0"):
