@@ -18,7 +18,7 @@ def put(path,obj):
     path.write_text(json.dumps(obj),encoding="utf8")
 
 
-def legacy(root,pattern,doc=None):
+def legacy(root,pattern,doc=None,*,report_only=False):
     re,pid,child,empty = pattern
     storage=root/".paper2simu-local"
     storage.mkdir(parents=True)
@@ -69,11 +69,22 @@ def legacy(root,pattern,doc=None):
                            returned=dict(pid=job+2),readback=old.read_results(java))
                 for k in ("ready","returned"):
                     put(folder/(k+".json"),row[k])
+            if not index and report_only:
+                science=root/".paper2simu-science"/wf.digest([paper,case])[:24]
+                science.mkdir(parents=True)
+                binding=dict(operation=op,metrics=doc["metrics"])
+                (science/"submitted.json").write_bytes(wf.encode(binding).encode())
+                row["science_snapshot_sha256"]=wf.digest(binding)
             put(folder/"terminal-c2.json",row)
             row["terminal_sha256"]=old.sha(folder/"terminal-c2.json")
             key=[socket.gethostname(),doc["paper"],doc["case_id"],doc["operation_id"],"comsol",
                  job,row["job_created"],stamp]
-            db.execute("INSERT INTO case_timings VALUES(?,?)",(json.dumps(key),json.dumps(dict(job_key=key))))
+            if not index and report_only:
+                put(science/"report.json",dict(paper=paper,case=case,operation=op,binding=binding,
+                    native_events=dict(job_key=key),deadline_ns=end,task_sha256=wf.digest(doc),
+                    submitted=1,native_asset=stamp,native_state="CLOSED"))
+            else:
+                db.execute("INSERT INTO case_timings VALUES(?,?)",(json.dumps(key),json.dumps(dict(job_key=key))))
             table="case_revisions" if index else "cases"
             db.execute(f"INSERT INTO {table} VALUES(?,?,?,?)",(paper,case,stamp if index else op,json.dumps(row)))
     return task,file
@@ -191,3 +202,34 @@ def test_enrolled_clock_queue(tmp_path,monkeypatch):
     assert dispatch(second,launch)["state"]=="OBSERVE_ORIGINAL"
     with pytest.raises(ValueError,match="already bound"):
         queue.claim_round(tmp_path/"copy",frozen,"different")
+
+
+@pytest.mark.parametrize("fault",["valid","host","revision","snapshot","wrong_case","missing","conflict"])
+def test_revision_only_timing(tmp_path,monkeypatch,fault):
+    probes(monkeypatch)
+    task,file=legacy(tmp_path,PATTERN[2],report_only=True)
+    path,=tmp_path.glob(".paper2simu-science/*/report.json")
+    report=wf.read(path)
+    if fault=="valid":
+        before=old.sha(file)
+        result=old.audit(task,before)
+        assert result["jobs"][0]["report_sha256"]==old.sha(path)
+        assert result["jobs"][1]["classification"]=="LEGACY_EXPIRED"
+        assert old.sha(file)==before
+        return
+    if fault=="host":
+        report["native_events"]["job_key"][0]="another-host"
+    if fault=="revision":
+        report["native_events"]["job_key"][5]=PATTERN[2][2]
+    if fault=="snapshot":
+        put(path.parent/"submitted.json",{})
+    if fault=="wrong_case":
+        report["case"]="other"
+    if fault=="missing":
+        del report["native_events"]
+    if fault=="conflict":
+        with closing(sqlite3.connect(file)) as db,db:
+            db.execute("insert into case_timings select * from case_timings")
+    put(path,report)
+    with pytest.raises((ValueError,KeyError)):
+        old.audit(task)

@@ -113,7 +113,32 @@ def audit(task, expected=None):
             key = wf.decode(job)
             require(key == wf.decode(event)["job_key"], "timing mismatch")
             timings.append(key)
+    # Older ordinary workflows recorded only revisions in case_timings.
+    # Only the baseline may be corroborated by its original scientific report.
+    report_sha = None
+    if len(timings) == len(rows)-1:
+        science = task.parent/".paper2simu-science"/wf.digest([paper,case])[:24]
+        report_file = direct(science/"report.json")
+        report_sha = sha(report_file)
+        report = wf.read(report_file)
+        snapshot = direct(science/"submitted.json")
+        require(base["state"] == "CLOSED" and len(rows)>1
+                and sha(snapshot)==base["science_snapshot_sha256"]==wf.digest(report["binding"])
+                and wf.read(snapshot)==report["binding"]
+                and report["binding"]["metrics"]==doc["metrics"]
+                and (report["paper"],report["case"],report["operation"])==identity
+                and report["native_asset"]==base["input_sha256"]
+                and report["native_state"]==base["state"] and report["submitted"]==1
+                and report["deadline_ns"]==base["deadline_ns"]
+                and report["task_sha256"]==wf.digest(doc)
+                and sha(report_file)==report_sha, "unbound baseline report")
+        key = report["native_events"]["job_key"]
+        require(key not in timings and key[5:8]==[base["job_root_pid"],base["job_created"],base["input_sha256"]],
+                "report cannot replace a missing or conflicting revision")
+        timings.append(key)
     jobs = [terminal(r,storage,timings,time.time_ns()) for r in rows]
+    if report_sha:
+        jobs[0].update(host_evidence="report.json",report_sha256=report_sha)
     require(len(timings)==len(rows) and len({tuple(j["job_key"]) for j in jobs})==len(rows)
             and all(a["finished_ns"] <= b["started_ns"] for a,b in zip(rows,rows[1:]))
             and fingerprint()==pin, "overlap or inconsistent snapshot")

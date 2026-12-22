@@ -71,7 +71,7 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
         doc=dict(t.doc,case_id=name,operation_id="new"+str(pattern[0]))
         put(folder/t.task.name,doc)
         (folder/"paper.txt").write_text(source)
-        task,file=legacy(tmp_path/name,pattern,doc)
+        task,file=legacy(tmp_path/name,pattern,doc,report_only=True)
         (task.parent/"paper.txt").write_text(source)
         cases[folder.name]=dict(case_id=name,operation_id=doc["operation_id"],task=t.task.name,
             task_sha256=m.sha(folder/t.task.name),legacy_task=str(task),legacy_task_sha256=m.sha(task),

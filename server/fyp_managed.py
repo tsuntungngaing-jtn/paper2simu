@@ -58,6 +58,10 @@ def validate(file, frozen, owner=None):
                 "changed paper, case, metrics or reused operation")
         require(case["ledger_sha256"] and len(case["ledger_sha256"])==64, "unbound legacy ledger")
         prior = audit(legacy,case["ledger_sha256"])
+        report_sha = prior["jobs"][0].get("report_sha256")
+        if report_sha and owner is None:
+            case.setdefault("legacy_report_sha256",report_sha)
+        require(case.get("legacy_report_sha256")==report_sha,"changed baseline report")
         legacy_jobs.extend(prior["jobs"])
         for job in prior["jobs"]:
             key = tuple(job["job_key"][5:7])
