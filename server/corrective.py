@@ -185,6 +185,8 @@ def run(path, report, folder, doc, out, finish, execute):
                     or req.get("parent_sha256",parent)!=parent or req.get("input_sha256")):
         return finish("NO_REVISION_AUTHORITY")
     binding = failed_binding(root,base) if base["state"]=="FAILED" else None
+    from . import physics_agent
+    physics = physics_agent.active(root,cfg)
     auto = not cfg.get("corrections")
     study = bool(auto and doc.get("study") and "construction" in doc and plan["solver"]=="fluent")
     cap = plan.get("iterations")
@@ -237,7 +239,7 @@ def run(path, report, folder, doc, out, finish, execute):
             error="REOPEN_NOT_VERIFIED"
         trial["elapsed_s"]=max(0,row["finished_ns"]-row.get("started_ns",first))/1e9
         trial["method"] = "baseline" if row is base else pool[stamp][1]["domain"]
-        if seeded or cfg.get("evidence_pivot") is True:
+        if physics or seeded or cfg.get("evidence_pivot") is True:
             trial["finished_ns"]=row["finished_ns"]
         if seeded and stamp in seeds:
             trial["trial_plan"] = dict(cfg.get("trial_costs",{}).get(stamp,{}),
@@ -271,6 +273,13 @@ def run(path, report, folder, doc, out, finish, execute):
                 and "response_test" in generated_plans[stamp]):
             from .response_evidence import evaluate
             trial["test_result"]=evaluate(trial["trial_plan"]["response_test"],trial.get("residuals"))
+            test=trial["trial_plan"]["response_test"]
+            if "expected_value" in test and "residuals" in trial:
+                actual=float(trial["scores"][test["target"]]["actual"])
+                expected=test["expected_value"]
+                trial["test_result"].update(actual=actual,expected=expected,
+                    prediction_error=None if expected is None else actual-expected,
+                    scope="score response only; mechanism unverified")
         trial["selected_after"] = out["best"]["asset"] if out["best"] else None
         estimate = max(estimate,row["finished_ns"]-row.get("started_ns",first))
         replay = len(seen)<len(rows)
@@ -300,7 +309,7 @@ def run(path, report, folder, doc, out, finish, execute):
         if extending:
             if report["binding"].get("trial_policy_sha256") != wf.digest(cfg):
                 return finish("REVISION_MISMATCH", reason="Changed seed policy")
-            if cfg.get("evidence_pivot") is True:
+            if physics or cfg.get("evidence_pivot") is True:
                 from .science_review import checked_scores
                 scores,findings=checked_scores(science,row,trial["events"])
                 if error or findings or scores!=trial["scores"] or trial["events"].get("reopen")!="VERIFIED":
@@ -314,7 +323,7 @@ def run(path, report, folder, doc, out, finish, execute):
                 return finish("INPUT_CHANGED" if wf.read(path)!=doc else "STOP_RECEIPT_UNAVAILABLE")
             from . import seed_research, adaptive_repair
             try:
-                note = seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan)
+                note = seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,observed_row=row)
             except (OSError,RuntimeError,ValueError,KeyError,TypeError) as exc:
                 if not replay and managed_job.remaining(end)<=0:
                     return finish("EXPIRED")
@@ -416,6 +425,12 @@ def run(path, report, folder, doc, out, finish, execute):
                      and (cfg.get("research_agent") is True or local_response) and not controls and not study
                      and not point and (method=="EXHAUSTED" or
                         (method=="DIAGNOSE" and routing.get("route")=="review_definition")))
+            if (physics and not controls and not study and not error
+                    and not note.get("unresolved") and not selected_control
+                    and not any(trial["point"].get(k)!=v for k,v in note["locked"].items())
+                    and method!="NUMERICAL_REBUILD"):
+                pivot=True
+                local_response=False
             if pivot:
                 agent_route=False
                 if not replay and not execute:

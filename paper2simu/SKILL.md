@@ -134,6 +134,34 @@ Do **not** activate those prompts merely by loading this skill for a non-reprodu
 
 Older references describe optional validation/RSI workflows and historical policies. Reading an API reference does not activate its old acceptance gates. Use validation interfaces only when requested by the task. See [interface and migration notes](../docs/execution-acceptance-separation.md).
 
+### Research Agent decisions for new authorized cases
+
+For a new FYP L1/L2 task with an existing revision grant, bind the original paper,
+metric definitions and supported uncertain physical inputs before first submission.
+Use this improvement fragment when preparing the new ordinary task.
+
+```json
+{"trial_policy":"response-v1","pivot_strategy":"physics-agent-v1","research_agent":true}
+```
+
+The same strategy can be used on other ordinary papers. FYP queues using
+response-v1 without a strategy use this route unless research is disabled.
+Keep explicit legacy policies and frozen cases intact. Supply physically
+justified bounds and SI bindings for eligible material, source, transport,
+boundary and geometry assumptions. Never manufacture a degree of freedom
+by unlocking a reported value or running a different condition.
+
+The read-only researcher should decide from the original language, reopened
+values, prior predictions and falsifiers. Compare competing mechanisms, explain
+the proposed step, predict a signed response and identify the most discriminating
+saved-field check. Re-evaluate after each eligible measurement without waiting
+for a user to choose a time, hypothesis or value. Controller checks quotes and
+bindings. Physical relevance and adequacy require scientific review. A correct
+direction alone does not confirm the mechanism. Record prediction errors and
+any calibration separately. Keep the original time budget, numerical recovery
+and vetoes. Missing researcher, unsupported bindings and unresolved evidence
+remain pending. Never silently substitute a local sweep for a required decision.
+
 ### Optional evidence pivot for new response-v1 cases
 
 Before first submission, set improvement.trial_policy to response-v1,
@@ -148,7 +176,7 @@ Do not retrofit an existing submission. Excludes study and control pivots.
 
 ### Local directional response for ordinary assumptions
 
-For a new ordinary task without a required researcher, choose the deterministic
+Only for tasks explicitly using the deterministic local policy, freeze that
 variant before first submission. Use this improvement fragment, omit research_agent
 and corrections, and preserve all existing authorizations.
 

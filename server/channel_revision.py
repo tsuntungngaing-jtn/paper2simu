@@ -79,6 +79,9 @@ def candidate(root, doc, report, plan, point):
     expected = deepcopy(model)
     from .array_geometry import SLOTS
     units = {**UNITS,**SLOTS} if "geometry" in model else UNITS
+    from .physics_agent import active
+    if active(root, doc.get("improvement", {})) and "geometry" not in model:
+        units = {**units, "bottom_w_m2":"W/m2"}
     for name, value in point.items():
         variable = report["inputs"][name]["variable"]
         if name not in units or variable["unit"] != units[name]:

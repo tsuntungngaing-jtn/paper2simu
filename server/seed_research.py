@@ -132,7 +132,9 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
     cfg=doc["improvement"]
     note=adaptive_repair.inspect_result(root,doc,report,last)
     fields,anchor,block=eligible(dict(doc,solver=plan["solver"]),report,note,history)
-    pivot=cfg.get("evidence_pivot") is True
+    from . import physics_agent
+    physics=physics_agent.active(root,cfg)
+    pivot=not physics and cfg.get("evidence_pivot") is True
     measured = None
     if pivot:
         from .measured_response import pair
@@ -147,7 +149,7 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
             else:
                 measured = None
     local=trigger is not None
-    triad=local and cfg.get("triad_review") is True
+    triad=(local or physics) and cfg.get("triad_review") is True
     if local:
         anchor=out["best"]["point"]
         if any(anchor[k]!=v for k,v in note["locked"].items()):
@@ -172,7 +174,7 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
     if uncertainty_plan.enabled():
         payload["iteration_review"]=uncertainty_plan.context(root,doc,folder,last,history,out)
         payload["iteration_review"]["baseline_plan"]=report.get("r4_plan")
-    if local:
+    if local or triad:
         # Inspect complete lines, including contrary evidence beyond the top ten hits.
         import hashlib
         path=root/doc["paper_file"]
@@ -197,6 +199,14 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
             if review["issues"]:
                 payload["eligible"]={}
                 payload["blocked"]=block="; ".join(review["issues"])
+    if physics:
+        physics_agent.context(root,doc,report,out,payload,observed_row)
+        anchor=payload["anchor"]
+        if payload["blocked"] or not payload["eligible"]:
+            out["research_summary"]=dict(diagnosis="No eligible physical trial",
+                next_check="Verify locks, measurement scope, alternative mechanisms and available builders",
+                rejected=[], blocker=payload["blocked"] or "No remaining supported adjustable mechanism")
+            return dict(point=None,method="NO_BOUND_TRIAL")
     key=wf.digest([contract,payload])
     cache=folder/("seed-research-"+key+".json")
     if cache.exists():
@@ -218,16 +228,24 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
             advice=sensitivity(fields,anchor,history)
             if advice:
                 payload["advisory_only_normalized_residuals"]=advice
-            answer=research_agent.consult(payload,base["deadline_ns"],prompt=PROMPT,schema=SCHEMA,
+            answer=research_agent.consult(payload,base["deadline_ns"],prompt=physics_agent.PROMPT if physics else PROMPT,
+                                          schema=physics_agent.schema() if physics else SCHEMA,
                                           watch_end_tick=managed_job.ceiling(base))
             record=dict(request=key,answer=answer,advisory=advice)
+            if physics:
+                record["mode"]="CODEX"
         except (OSError, RuntimeError, ValueError) as exc:
             out["research_failure"]=dict(request=key,kind=type(exc).__name__,detail=str(exc)[:240],
                                          deadline_ns=base["deadline_ns"])
             raise
     if local and record!=dict(request=key,answer=source_response(payload,doc),mode="source-response-v1"):
         raise ValueError("source response changed")
-    point,choice,rejected=select(answer,payload,history,cfg)
+    if physics:
+        if record.get("mode")!="CODEX":
+            raise ValueError("missing researcher decision")
+        point,choice,rejected=physics_agent.choose(answer,payload,history,cfg)
+    else:
+        point,choice,rejected=select(answer,payload,history,cfg)
     revision_assets.immutable(cache,wf.encode(record).encode())
     if local:
         out.setdefault("policy_calls",[]).append(dict(file=str(cache),mode=record["mode"],replay=replay))
