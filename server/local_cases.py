@@ -309,10 +309,11 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
         if job.active():
             if guard and watch.remaining()<=guard.margin:
                 row.setdefault("stop_requested_ns",time.time_ns())
+            row["cleanup_reason"] = "deadline" if watch.stopped else "worker protocol cleanup"
             job.terminate()
         from .standalone import wait_empty
         wait_empty(job)
-        if watch.stopped is not None:
+        if job.active()==0:
             row['empty_observed_ns'] = time.time_ns()
         row.update(active_at_close=job.active(), exit_code=job.exit_code())
         if guard:

@@ -9,7 +9,7 @@ from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
-from . import managed_job
+from . import managed_job, trial_policy
 from . import assumption_search as search
 from . import case_revision, local_cases, revision_assets, round_events
 from . import science_workflow as wf
@@ -377,8 +377,8 @@ def run(path, execute=False, *, supplement=None):
                              else search.propose(bounds, out["history"], out["best"]))
         if point is None:
             # A depleted proposal generator is not evidence of a physically admissible point.
-            if not (execute and dynamic and auto_channel and cfg.get("research_agent") is True
-                    and pool and len(rows)>=len(pool) and out["best"] and
+            if not (execute and dynamic and auto_channel and (cfg.get("research_agent") is True or trial_policy.local_pivot(cfg))
+                    and len(rows)>=len(pool) and out["best"] and
                     all(any(t["point"]==v["point"] for t in out["history"]) for v in pool.values())):
                 return finish("EXHAUSTED")
         model = None

@@ -219,8 +219,11 @@ def main(argv=None):
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args(argv)
     try:
-        result = run(args.mode, args.task, args.execute, args.observations)
+        from .fyp import dispatch
+        result = dispatch(run, args.mode, args.task, args.execute, args.observations)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))
+        if "workflow_complete" in result:
+            return 0 if result["scientific_pass"] else 124 if result["case"]["action"]=="EXPIRED_UNMET" else 3
         if result.get("state", result.get("native_state")) in ("EXPIRED", "TIMEOUT"):
             return 124
         if args.execute:

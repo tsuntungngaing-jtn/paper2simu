@@ -1,0 +1,139 @@
+"""Frozen paper queue. The native ledger remains the only submission authority."""
+import json
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+
+from . import local_cases as local, science_workflow as wf
+from .improve_case import history
+from .round_events import describe
+
+
+def decide(base, rows, result, now):
+    last = rows[-1] if rows else base
+    start, end = base.get("first_submit_ns"), base.get("deadline_ns")
+    out = dict(first_submit_ns=start, deadline_ns=end,
+               remaining_s=max(0, end-now)/1e9 if end else None,
+               operation=last.get("operation_id"), terminal=last.get("state"),
+               stop_reason=last.get("stop_clock") or last.get("error"),
+               complete=False, physical_pass=False, allow_skip=False)
+    def pending(action, missing):
+        return dict(out, action=action, missing=missing)
+    from .windows_job import process_identity
+    for row in [base, *rows]:
+        if row["state"] not in ("FAILED","TIMEOUT","CLOSED"):
+            return pending("OBSERVE_ORIGINAL","native exit")
+        if (type(row.get("exit_code")) is not int or row.get("active_at_close") != 0
+                or not row.get("empty_observed_ns") or not row.get("job_created")
+                or not row.get("job_root_pid") or row.get("deadline_ns")!=end or row.get("first_submit_ns")!=start
+                or process_identity(row["job_root_pid"]) == row["job_created"]):
+            return pending("RECONCILE","exit, owner identity and empty Job observation")
+    if not start or not end or end-start != local.FOUR_HOURS_NS:
+        return pending("RECONCILE","original clock")
+    follow = result.get("improvement") or {}
+    state = follow.get("state") or result.get("verdict")
+    out.update(reason=state, evidence=result.get("report"), next_review=follow.get("next_review"))
+    if rows and result.get("report") and not follow.get("history"):
+        journal = Path(result["report"]).with_name("improvement.json")
+        if journal.exists():
+            recorded = wf.read(journal)
+            if recorded["state"] == state:
+                follow = recorded
+    trials = follow.get("history", [])
+    if trials:
+        out["rounds"] = [{k:t.get(k) for k in ("asset","decision","scores","trial_plan","test_result","axis")} for t in trials]
+    if state in ("PASS","CONDITIONAL_PASS") and last["state"]=="CLOSED":
+        if (last["exit_code"]==0 and last.get("finished_ns",end+1)<=end
+                and describe(last)["reopen"]=="VERIFIED"
+                and (not rows or (len(trials)==len(rows)+1 and
+                     trials[-1]["asset"]==last["input_sha256"]))):
+            return dict(out, complete=True, physical_pass=True, action=state)
+        return pending("RECONCILE","matching independently reopened score")
+    if state in ("PASS","CONDITIONAL_PASS"):
+        return pending("RECONCILE","unverified passing receipt")
+    if now>=end and (last["state"]=="TIMEOUT" or state or last["state"]=="FAILED"):
+        return dict(out, complete=True, action="EXPIRED_UNMET")
+    if last["state"]=="FAILED":
+        return pending("RECOVER_NUMERICS","same model convergence and verified restart")
+    return pending("BLOCKED_REDIAGNOSE",follow.get("reason") or follow.get("actions") or
+                   "Recheck saved fields, sections, units and averaging. Need a source-backed untried axis, predicted response and falsifier.")
+
+
+def dispatch(run, mode, path, execute, observations):
+    path = Path(path).resolve()
+    root = path.parent
+    manifest = root/"fyp.json"
+    dbfile = root/".fyp.sqlite3"
+    if not execute:
+        return run(mode,path,execute,observations)
+    doc = wf.read(path)
+    identity = local.identity(doc)
+    if not manifest.exists() and not dbfile.exists():
+        if doc.get("fyp") or doc.get("level") in ("L1","L2") or any(x.startswith(("cand-","fyp")) for x in identity):
+            raise ValueError("missing frozen fyp.json")
+        return run(mode,path,execute,observations)
+    frozen = wf.read(manifest)
+    cases = frozen["cases"]
+    if not cases or len({v["case_id"].casefold() for v in cases.values()})!=len(cases) or identity[:2]!=(frozen["paper"].casefold(),cases[path.name]["case_id"].casefold()):
+        raise ValueError("frozen case mismatch")
+    with closing(sqlite3.connect(dbfile,timeout=0)) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS journal(pin,name,event)")
+        db.execute("BEGIN IMMEDIATE")
+        pin = wf.digest([list(cases), frozen])
+        done = {}
+        for old,name,event in db.execute("SELECT * FROM journal ORDER BY rowid"):
+            if pin!=old:
+                raise ValueError("frozen register changed")
+            done[name]=json.loads(event)
+        current=next((k for k in cases if not done.get(k,{}).get("complete")),None)
+        if current!=path.name:
+            raise ValueError(f"no resubmission or skip, current={current}")
+        def save(event):
+            done[path.name]=event
+            db.execute("INSERT INTO journal VALUES(?,?,?)",(pin,path.name,json.dumps(event)))
+            db.commit()
+            closed=all(done.get(k,{}).get("complete") for k in cases)
+            return dict(case=event,workflow_complete=closed,
+                        scientific_pass=closed and all(done[k]["physical_pass"] for k in cases),
+                        remaining=[k for k in cases if not done.get(k,{}).get("complete")])
+        case=cases[path.name]
+        ref=case.get("reference")
+        if not ref and case.get("reference_file"):
+            evidence=root/case["reference_file"]
+            if evidence.is_file() and wf.digest(wf.read(evidence))==case["reference_sha256"]:
+                ref=wf.read(evidence)
+        if not ref or ref.get("case_id")!=case["case_id"] or not ref.get("source") or not doc.get("metrics") or ref.get("metrics_sha256")!=wf.digest(doc["metrics"]):
+            return save(dict(action="BLOCKED_REFERENCE",missing=case["case_id"],complete=False))
+        try:
+            if mode not in ("new","revise"):
+                raise ValueError("use new or revise")
+            plan,=local.selected(root/doc["plan"])
+            if local.identity(plan)!=identity:
+                raise ValueError("plan mismatch")
+            def ledger():
+                return history(root,plan) if (root/".paper2simu-local/cases.sqlite3").exists() else (None,[])
+            base,rows=ledger()
+            if base:
+                if base.get("plan_sha256")!=local.fr.content_digest(plan):
+                    raise ValueError("changed original plan")
+                check=decide(base,rows,{},time.time_ns())
+                if check["action"] in ("OBSERVE_ORIGINAL","RECONCILE") or (
+                        check["action"]=="EXPIRED_UNMET" and base["state"]!="CLOSED"):
+                    return save(check)
+                if mode=="new":
+                    from .improve_case import run as improve
+                    result=improve(path, time.time_ns()<base["deadline_ns"])
+                    base,rows=ledger()
+                    return dict(save(decide(base,rows,{"improvement":result},time.time_ns())),native=result)
+            elif mode!="new":
+                raise ValueError("missing baseline")
+            result=run(mode,path,execute,observations)
+            base,rows=ledger()
+            if not base:
+                raise ValueError("missing receipt")
+            event=decide(base,rows,result if mode=="new" else {"improvement":result},time.time_ns())
+            return dict(save(event),native=result)
+        except Exception as exc:
+            save(dict(action="BLOCKED_REVIEW",missing=str(exc),complete=False))
+            raise

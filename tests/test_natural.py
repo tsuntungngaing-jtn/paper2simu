@@ -67,6 +67,10 @@ def test_natural_plateau(scenario):
         t.doc["metrics"]["bulk"].update(formula="fluid_temperature",
             inputs=dict(fluid=dict(report="bulk",unit="K",selection="synthetic volume mean")))
         t.task.write_text(wf.encode(t.doc))
+        if scenario=="weak":
+            (root/"fyp.json").write_text(wf.encode(dict(paper="paper",cases={
+                t.task.name:dict(case_id="a",reference=dict(case_id="a",source="paper.txt",
+                    metrics_sha256=wf.digest(t.doc["metrics"])))})))
         t.folder=root/".paper2simu-science"/wf.digest(["paper","a"])[:24]
         def simulated_drill(path):
             base,=local_cases.run(t.f.path,status=True)
@@ -96,6 +100,8 @@ def test_natural_plateau(scenario):
             passed=scenario!="conflict"
             n=4 if passed else 3
             assert result["state"]==("CONDITIONAL_PASS" if passed else "NO_BOUND_TRIAL")
+            if scenario=="weak":
+                assert json.loads(output.getvalue())["scientific_pass"],output.getvalue()[:800]
             assert (code==0)==passed
             assert [r["decision"] for r in h]==["KEEP","REVERT","REVERT","REVERT"]+["KEEP"]*passed
             assert h[3]["axis"]=="length_m"
