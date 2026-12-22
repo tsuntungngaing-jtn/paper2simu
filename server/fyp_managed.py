@@ -62,6 +62,11 @@ def validate(file, frozen, owner=None):
         if report_sha and owner is None:
             case.setdefault("legacy_report_sha256",report_sha)
         require(case.get("legacy_report_sha256")==report_sha,"changed baseline report")
+        proof = prior["jobs"][0].get("task_proof")
+        if proof and owner is None:
+            case.setdefault("legacy_task_proof",proof)
+        if proof and proof["source_task"]!=proof["selected_task"]:
+            require(case.get("legacy_task_proof")==proof,"changed historical task linkage")
         legacy_jobs.extend(prior["jobs"])
         for job in prior["jobs"]:
             key = tuple(job["job_key"][5:7])

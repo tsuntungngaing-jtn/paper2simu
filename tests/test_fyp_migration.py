@@ -18,15 +18,27 @@ def put(path,obj):
     path.write_text(json.dumps(obj),encoding="utf8")
 
 
-def legacy(root,pattern,doc=None,*,report_only=False):
+def legacy(root,pattern,doc=None,*,report_only=False,compiled=False):
     re,pid,child,empty = pattern
     storage=root/".paper2simu-local"
     storage.mkdir(parents=True)
     task=root/"old.json"
     doc=dict(doc or dict(case_id=f"Re{re}",paper="fixture",metrics={"bulk":100}),
              operation_id=f"old{re}",paper_file="paper.txt")
-    put(task,doc)
     (root/"paper.txt").write_text("fixture")
+    if compiled:
+        from server import campaign
+        task=root/"task.json"
+        doc.update(plan="plan.json",trial_policy="response-v1",revision={"authorized":True})
+        doc.pop("improvement",None)
+        doc.pop("ordinary_recovery",None)
+        put(root/"plan.json",dict(paper=doc["paper"],case_id=doc["case_id"],
+                                 operation_id=doc["operation_id"],recipe="recipe.java"))
+    put(task,doc)
+    if compiled:
+        selected=campaign.compile_task(task)
+        assert selected.name.startswith("ordinary-")
+        doc=wf.read(selected)
     paper,case,op=old.local.identity(doc)
     file=storage/"cases.sqlite3"
     end=(empty or 1797700000000000000)-100
@@ -73,6 +85,12 @@ def legacy(root,pattern,doc=None,*,report_only=False):
                 science=root/".paper2simu-science"/wf.digest([paper,case])[:24]
                 science.mkdir(parents=True)
                 binding=dict(operation=op,metrics=doc["metrics"])
+                effective=doc
+                if compiled:
+                    binding.update(diagnostic_readbacks={},approved_task=selected.name,
+                                   approved_task_sha256=old.sha(selected),
+                                   trial_policy_sha256=wf.digest(doc["improvement"]))
+                    effective=dict(doc,diagnostic_readbacks={})
                 (science/"submitted.json").write_bytes(wf.encode(binding).encode())
                 row["science_snapshot_sha256"]=wf.digest(binding)
             put(folder/"terminal-c2.json",row)
@@ -81,7 +99,7 @@ def legacy(root,pattern,doc=None,*,report_only=False):
                  job,row["job_created"],stamp]
             if not index and report_only:
                 put(science/"report.json",dict(paper=paper,case=case,operation=op,binding=binding,
-                    native_events=dict(job_key=key),deadline_ns=end,task_sha256=wf.digest(doc),
+                    native_events=dict(job_key=key),deadline_ns=end,task_sha256=wf.digest(effective),
                     submitted=1,native_asset=stamp,native_state="CLOSED"))
             else:
                 db.execute("INSERT INTO case_timings VALUES(?,?)",(json.dumps(key),json.dumps(dict(job_key=key))))
@@ -233,3 +251,57 @@ def test_revision_only_timing(tmp_path,monkeypatch,fault):
     put(path,report)
     with pytest.raises((ValueError,KeyError)):
         old.audit(task)
+
+
+def test_five_historical_reports_cli(tmp_path,monkeypatch,capsys):
+    probes(monkeypatch)
+    original=[]
+    compiled=[]
+    for pattern in PATTERN:
+        task,_=legacy(tmp_path/str(pattern[0]),pattern,report_only=True,compiled=True)
+        selected,=task.parent.glob("ordinary-*.json")
+        original.append(str(task))
+        compiled.append(str(selected))
+    before={p:p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    for paths in (original,compiled):
+        assert old.main(paths)==0
+        audits=[json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        assert len(audits)==5
+        assert sum(j["classification"]=="LEGACY_CLOSED" for a in audits for j in a["jobs"])==7
+        for a,path in zip(audits,compiled):
+            proof=a["jobs"][0]["task_proof"]
+            assert proof["selected_task"]==Path(path).name
+            assert proof["document_sha256"]!=proof["report_task_sha256"]
+            assert proof["transformation"]=="FROZEN_DIAGNOSTIC_READBACKS"
+    assert before=={p:p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("fault",["source","compiled","extra","renamed","unbound","snapshot","policy"])
+def test_compilation_hold(tmp_path,monkeypatch,capsys,fault):
+    probes(monkeypatch)
+    task,_=legacy(tmp_path,PATTERN[2],report_only=True,compiled=True)
+    selected,=tmp_path.glob("ordinary-*.json")
+    report,=tmp_path.glob(".paper2simu-science/*/report.json")
+    doc=wf.read(selected)
+    forged=dict(doc,unrelated=True,diagnostic_readbacks={})
+    if fault=="source":
+        put(task,dict(wf.read(task),physics={"changed":True}))
+    if fault=="compiled":
+        put(selected,doc)  # same decoded object, wrong immutable bytes
+    if fault=="extra":
+        put(report,dict(wf.read(report),task_sha256=wf.digest(forged)))
+    if fault=="renamed":
+        path=tmp_path/"ordinary-00000000000000000000.json"
+        path.write_bytes(selected.read_bytes())
+        selected=path
+    if fault=="unbound":
+        fake=tmp_path/("ordinary-"+wf.digest(forged)[:20]+".json")
+        fake.write_bytes(wf.encode(forged).encode())
+        put(report,dict(wf.read(report),task_sha256=wf.digest(forged)))
+        selected=fake
+    if fault=="snapshot":
+        put(report.parent/"submitted.json",dict(wf.read(report)["binding"],diagnostic_readbacks={"x":1}))
+    if fault=="policy":
+        put(task,dict(wf.read(task),trial_policy="other"))
+    assert old.main([str(selected)])==2
+    assert json.loads(capsys.readouterr().out)["state"]=="HOLD_RECONCILE"

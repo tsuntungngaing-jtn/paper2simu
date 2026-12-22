@@ -80,6 +80,71 @@ def terminal(row, storage, timings, now):
                 clock_elapsed=now>=end, retry_authorized=False, independent_reader="NOT_VERIFIED")
 
 
+def _ordinary_document(source):
+    """Read-only projection of 55e98b9 campaign.compile_task. Never run the compiler."""
+    from copy import deepcopy
+    doc = deepcopy(source)
+    require(doc.get("plan") and not doc.get("environment_block")
+            and doc.get("revision",{}).get("authorized",True) is True
+            and not doc.get("revision",{}).get("input_sha256"), "ineligible original task")
+    revision = doc.setdefault("revision",{})
+    revision["authorized"] = True
+    revision.setdefault("stop_receipt","stop-drill/stop.json")
+    revision.setdefault("reason","Original case: correct observed implementation discrepancies then evaluate supported assumptions")
+    cfg = doc.setdefault("improvement",{})
+    version = "response-v1"
+    if (not doc.get("prepared_study") and not doc.get("calibration_plan")
+            and version in (doc.get("autonomy",{}).get("trial_policy"), doc.get("trial_policy"),
+                            cfg.get("trial_policy"))):
+        cfg.setdefault("trial_policy",version)
+    cfg.setdefault("max_revisions","until_deadline")
+    cfg.setdefault("policy","adaptive-22")
+    cfg.setdefault("parameter_learning","study-v3" if doc.get("construction") else "paired-v1")
+    doc["ordinary_recovery"] = True
+    return doc
+
+
+def _report_task(task, doc, frozen, expected):
+    """Bind the original, immutable compiled bytes and in-memory report task."""
+    compiled_input = task.name.startswith("ordinary-")
+    source = direct(task.with_name("task.json")) if compiled_input else task
+    original = wf.read(source) if compiled_input else doc
+    diagnostics = frozen.get("diagnostic_readbacks", {})
+    require(isinstance(diagnostics,dict), "invalid frozen diagnostics")
+
+    def effective(raw):
+        if "diagnostic_readbacks" not in frozen:
+            return raw
+        values = raw.get("diagnostic_readbacks",{})
+        require(isinstance(values,dict) and all(k not in diagnostics or
+                wf.encode(v)==wf.encode(diagnostics[k]) for k,v in values.items()),
+                "conflicting diagnostic definition")
+        return dict(raw,diagnostic_readbacks={**values,**diagnostics})
+
+    # First reports use the unmodified task. On replay only the frozen
+    # diagnostics are merged, including a present but empty object.
+    selected, raw = source, original
+    if compiled_input or expected not in (wf.digest(original),wf.digest(effective(original))):
+        raw = _ordinary_document(original)
+        selected = source.with_name("ordinary-"+wf.digest(raw)[:20]+".json")
+        require(not compiled_input or task==selected, "wrong compiled task path")
+        require(direct(selected).read_bytes()==wf.encode(raw).encode("utf8"),
+                "compiled task differs from historical projection")
+        require(local.identity(original)==local.identity(raw) and raw["metrics"]==original["metrics"],
+                "changed compilation identity")
+    if "approved_task" in frozen or "approved_task_sha256" in frozen:
+        require(frozen["approved_task"]==selected.name and frozen["approved_task_sha256"]==sha(selected),
+                "frozen task approval mismatch")
+    if "trial_policy_sha256" in frozen:
+        require(wf.digest(raw["improvement"])==frozen["trial_policy_sha256"], "changed trial policy")
+    merged = effective(raw)
+    digest = wf.digest(raw)
+    require(expected==digest or expected==wf.digest(merged),"unbound effective task digest")
+    return dict(source_task=source.name,source_sha256=sha(source),selected_task=selected.name,
+                selected_sha256=sha(selected),document_sha256=digest,report_task_sha256=expected,
+                transformation="DIRECT" if expected==digest else "FROZEN_DIAGNOSTIC_READBACKS")
+
+
 def audit(task, expected=None):
     """One standalone legacy database, including every revision. Never create WAL files."""
     task = direct(task)
@@ -130,15 +195,15 @@ def audit(task, expected=None):
                 and report["native_asset"]==base["input_sha256"]
                 and report["native_state"]==base["state"] and report["submitted"]==1
                 and report["deadline_ns"]==base["deadline_ns"]
-                and report["task_sha256"]==wf.digest(doc)
                 and sha(report_file)==report_sha, "unbound baseline report")
+        task_proof = _report_task(task,doc,report["binding"],report["task_sha256"])
         key = report["native_events"]["job_key"]
         require(key not in timings and key[5:8]==[base["job_root_pid"],base["job_created"],base["input_sha256"]],
                 "report cannot replace a missing or conflicting revision")
         timings.append(key)
     jobs = [terminal(r,storage,timings,time.time_ns()) for r in rows]
     if report_sha:
-        jobs[0].update(host_evidence="report.json",report_sha256=report_sha)
+        jobs[0].update(host_evidence="report.json",report_sha256=report_sha,task_proof=task_proof)
     require(len(timings)==len(rows) and len({tuple(j["job_key"]) for j in jobs})==len(rows)
             and all(a["finished_ns"] <= b["started_ns"] for a,b in zip(rows,rows[1:]))
             and fingerprint()==pin, "overlap or inconsistent snapshot")
