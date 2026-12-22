@@ -112,9 +112,35 @@ class Workflow(unittest.TestCase):
         self.doc["metrics"]["T"]["reference"] = 112
         self.assertEqual(self.go()["verdict"], "INPUT_CHANGED")
 
+    def test_auxiliary_rise_cannot_override_frozen_temperature(self):
+        self.doc["metrics"]["T"]["reference"] = 310
+        # Against 300 K, the rise is 20 K vs 10 K. Only T was requested.
+        self.row["readback"]["quantities"] = {
+            "T": {"reopened": 320}, "rise": {"reopened": 20}
+        }
+        report = self.go(built=True)
+        self.assertEqual(set(report["metrics"]), {"T"})
+        self.assertEqual(report["verdict"], "PASS")
+        self.assertEqual(report["queue"], [])
+        self.assertIsNone(wf.continue_authorized(self.path, report, True))
+        self.doc["metrics"]["rise"] = dict(METRIC, reference=10)
+        self.assertEqual(self.go()["verdict"], "INPUT_CHANGED")
+        self.assertEqual(self.calls, 1)
+
     def test_unbound_history(self):
         self.current = self.row
-        self.assertEqual(self.go()["verdict"], "POSTHOC")
+        for value in (114, 115, 175):
+            self.row["readback"]["quantities"]["T"]["reopened"] = value
+            report = self.go()
+            self.assertEqual(report["verdict"], "POSTHOC")
+            self.assertEqual(report["metrics"]["T"]["status"], "NOT_RUN")
+            comparison = report["diagnostic_comparisons"]["T"]
+            self.assertEqual(comparison["actual"], value)
+            self.assertFalse({"status", "error"} & comparison.keys())
+            self.assertEqual(report["queue"], [])
+            self.assertEqual([s["status"] for s in report["stages"]
+                              if s["owner"] == "A07"], ["NOT_RUN"])
+            self.assertIsNone(wf.continue_authorized(self.path, report, True))
         self.assertEqual(self.calls, 0)
 
     def test_failed_metrics(self):

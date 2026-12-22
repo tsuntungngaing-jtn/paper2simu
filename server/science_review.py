@@ -243,6 +243,16 @@ def checked_scores(doc, row, events):
     return evaluate(doc.get("metrics", {}), {} if findings or unresolved else row), findings
 
 
+def posthoc_comparisons(scores):
+    """Keep observations separate from acceptance when no pre-submit snapshot exists."""
+    fields = ("unit", "source", "definition", "reference", "actual", "reason")
+    comparisons = {name: {k: item[k] for k in fields if k in item}
+                   for name, item in scores.items()}
+    pending = {name: dict(status="NOT_RUN", reason="No pre-submit metric snapshot")
+               for name in scores}
+    return pending, comparisons
+
+
 def remediation(root, doc, results, searches):
     event = doc.get("_observed_native", {})
     state = event.get("state")

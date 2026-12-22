@@ -258,7 +258,11 @@ class Revisions(unittest.TestCase):
     def test_audit(self):
         self.baseline()
         self.asset.write_bytes(b"mock")
-        self.assertEqual(case_flow.run("audit", self.task)["verdict"], "POSTHOC")
+        audit = case_flow.run("audit", self.task)
+        self.assertEqual(audit["verdict"], "POSTHOC")
+        self.assertTrue(audit["scores"])
+        self.assertEqual({s["status"] for s in audit["scores"].values()}, {"NOT_RUN"})
+        self.assertEqual(audit["diagnostic_comparisons"].keys(), audit["scores"].keys())
         with self.assertRaises(ValueError):
             case_flow.run("new", self.task, True)
 

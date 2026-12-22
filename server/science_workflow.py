@@ -364,6 +364,9 @@ def run(path, execute=False, built=False, *, supplement=None):
                       or (native.get("transient") or {}).get("contract")!=native.get("time_contract")
                       or (native.get("transient") or {}).get("reopened_s")!=binding["transient"]["target_s"]))
     scores, findings = checked_scores(doc, {} if changed or incomplete_time else native, events)
+    if posthoc:
+        from .science_review import posthoc_comparisons
+        scores, comparisons = posthoc_comparisons(scores)
     passed = (
         (native.get("solver") != "fluent" or events["termination"] == "CONVERGED" or "iteration_limit" not in native.get("returned",{}))
         and not changed
@@ -372,7 +375,7 @@ def run(path, execute=False, built=False, *, supplement=None):
         and bool(scores)
         and all(v["status"] == "PASS" for v in scores.values())
     )
-    queue, repair = remediation(
+    queue, repair = ([], None) if posthoc else remediation(
         root, dict(doc, _findings=findings, _conditional_context={
             "decisions": decisions,
             "matched": linked and pin.exists() and not (posthoc or changed or missing or incomplete or undefined or offline)
@@ -510,9 +513,9 @@ def run(path, execute=False, built=False, *, supplement=None):
     stage(
         "A07",
         "逐项评价",
-        "PAIR_PENDING" if pair and closed else "PASS" if passed else "RETRY" if closed else "NOT_RUN",
+        "NOT_RUN" if posthoc else "PAIR_PENDING" if pair and closed else "PASS" if passed else "RETRY" if closed else "NOT_RUN",
         scores,
-        "从已保存解核对提取" if closed and not passed else "",
+        "从已保存解核对提取" if closed and not passed and not posthoc else "",
     )
     stage(
         "A06/A09",
@@ -539,6 +542,7 @@ def run(path, execute=False, built=False, *, supplement=None):
         "searches": searches,
         "model": artifact,
         "metrics": scores,
+        **({"diagnostic_comparisons": comparisons} if posthoc else {}),
         "queue": queue,
         "submitted": native.get("submissions", 0),
         "native_state": state,
@@ -598,7 +602,7 @@ def run(path, execute=False, built=False, *, supplement=None):
     from .review_handoff import review
     report["review_handoff"] = review(doc, report, native, execute)
     publish(folder, report, doc)
-    if closed and not changed and supplement is None:
+    if closed and not changed and not posthoc and supplement is None:
         try:
             from .round_review import baseline
             baseline(root,doc,report,native,events,findings,folder)

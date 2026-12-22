@@ -190,7 +190,8 @@ def run(mode, path, execute=False, observations=None):
         not pin.exists() or local.fr._hash(pin) != row["science_snapshot_sha256"]
     ):
         raise ValueError("original science snapshot changed")
-    if pin.exists():
+    bound = pin.exists()
+    if bound:
         frozen = science.read(pin)
         if (
             frozen["asset_sha256"] != row["input_sha256"]
@@ -200,8 +201,11 @@ def run(mode, path, execute=False, observations=None):
         doc["diagnostic_readbacks"] = {**doc.get("diagnostic_readbacks", {}),
                                        **frozen.get("diagnostic_readbacks", {})}
     scores, findings = checked_scores(doc, row, info)
+    if not bound:
+        from .science_review import posthoc_comparisons
+        scores, result["diagnostic_comparisons"] = posthoc_comparisons(scores)
     result.update(
-        verdict="AUDIT_ONLY" if pin.exists() else "POSTHOC",
+        verdict="AUDIT_ONLY" if bound else "POSTHOC",
         scores=scores, diagnosis=findings,
     )
     return result
