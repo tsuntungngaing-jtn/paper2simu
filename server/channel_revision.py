@@ -33,7 +33,7 @@ REPORTS = {
 }
 
 
-def candidate(root, doc, report, plan, point):
+def candidate(root, doc, report, plan, point, *, physical=None):
     """The template must reproduce the submitted build, changing only the named slots."""
     source = (root / plan["case"]).parent
     index = read(source / "manifest.json")
@@ -93,7 +93,21 @@ def candidate(root, doc, report, plan, point):
         if node[parts[-1]] != variable["value"]:
             raise ValueError("template baseline value mismatch")
         node[parts[-1]] = value
-    if render(root, doc, {**values, **point}) != expected or expected == model:
+    if render(root, doc, {**values, **point}) != expected:
+        raise ValueError("candidate changes unrelated fields")
+    if physical:
+        from .physical_models import VERSION, FLUENT, positive
+        if doc["improvement"].get("pivot_strategy")!=VERSION or "geometry" in model:
+            raise ValueError("unbound discovery route")
+        for name,value in physical.items():
+            if name not in FLUENT or name in doc["inputs"] or not positive(value):
+                raise ValueError("invalid physical property")
+            node=expected
+            *parts,key=name.split(".")
+            for part in parts:
+                node=node[part]
+            node[key]=value
+    if expected == model:
         raise ValueError("candidate changes unrelated fields or no field")
     channel.compile_case(expected)
     return {"model": expected, "version": version, "solver": "fluent", "solve": False, **extra}

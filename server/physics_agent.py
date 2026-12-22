@@ -23,7 +23,7 @@ identify missing evidence and the next read-only discriminating check. No tools 
 def active(root, cfg):
     strategy = cfg.get("pivot_strategy")
     return (cfg.get("trial_policy") == "response-v1" and cfg.get("research_agent") is not False
-            and (strategy == "physics-agent-v1" or
+            and (strategy in ("physics-agent-v1","physics-discovery-v1") or
                  (strategy is None and (root/"fyp.json").is_file())))
 
 

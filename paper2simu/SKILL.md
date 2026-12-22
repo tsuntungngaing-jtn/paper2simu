@@ -136,20 +136,29 @@ Older references describe optional validation/RSI workflows and historical polic
 
 ### Research Agent decisions for new authorized cases
 
-For a new FYP L1/L2 task with an existing revision grant, bind the original paper,
-metric definitions and supported uncertain physical inputs before first submission.
-Use this improvement fragment when preparing the new ordinary task.
+For new authorized ordinary FYP L1/L2 cases, use the following improvement
+settings when freezing a task with a supported native builder. Preserve the
+original revision grant and the first-submission clock. Record any reported
+or fixed native values in inputs or improvement.fixed_fields. Keep the paper,
+metrics, selections, conditions and known assumptions immutable.
 
 ```json
-{"trial_policy":"response-v1","pivot_strategy":"physics-agent-v1","research_agent":true}
+{"trial_policy":"response-v1","pivot_strategy":"physics-discovery-v1","research_agent":true}
 ```
 
-The same strategy can be used on other ordinary papers. FYP queues using
-response-v1 without a strategy use this route unless research is disabled.
-Keep explicit legacy policies and frozen cases intact. Supply physically
-justified bounds and SI bindings for eligible material, source, transport,
-boundary and geometry assumptions. Never manufacture a degree of freedom
-by unlocking a reported value or running a different condition.
+After verified reopen, identify missing physical mechanisms from the actual
+paper and model even if inputs is empty. The researcher can propose one
+linked material record, a boundary change or a new constitutive law from
+the native inventory. Compare alternatives against earlier response errors.
+A second automated read-only pass looks for contrary evidence before a build.
+Do not ask the user to choose the experiment or its timing. Use the retained
+asset as the starting point. Keep or revert the full experiment as one unit.
+See [L3/L4 scientific discovery](../docs/physical-discovery.md) for supported
+bindings, evidence requirements, exclusions and replay.
+
+Existing physics-agent-v1 and unversioned FYP response-v1 cases keep their
+registered-variable policy. Preserve explicit opt-outs and existing frozen
+tasks. Never add an authorization or switch a running contract in place.
 
 The read-only researcher should decide from the original language, reopened
 values, prior predictions and falsifiers. Compare competing mechanisms, explain

@@ -188,6 +188,7 @@ def run(path, report, folder, doc, out, finish, execute):
     from . import physics_agent
     physics = physics_agent.active(root,cfg)
     auto = not cfg.get("corrections")
+    discover = physics and auto and cfg.get("pivot_strategy")=="physics-discovery-v1"
     study = bool(auto and doc.get("study") and "construction" in doc and plan["solver"]=="fluent")
     cap = plan.get("iterations")
     pool = candidates(root,doc,plan,base)
@@ -382,7 +383,10 @@ def run(path, report, folder, doc, out, finish, execute):
                 impl.enrich(root,doc,note)
                 point,method=impl.choose(doc,out,note)
                 selected_control=point is not None or method!="NO_FURTHER_SUPPORTED_CONTROL" or not note["fields"]
-            if selected_control:
+            if (discover and not controls and not study and not error and not note["unresolved"]
+                    and all(trial["point"].get(k)==v for k,v in note["locked"].items())):
+                point,method=None,"DISCOVER"
+            elif selected_control:
                 pass
             elif policy:
                 note,point,method=adaptive_repair.propose(doc,report,out,note,policy=policy)
@@ -446,8 +450,12 @@ def run(path, report, folder, doc, out, finish, execute):
                         or note["unresolved"] or trial["events"].get("reopen")!="VERIFIED"):
                     return finish("DIAGNOSE",reason="Verify source, scores and reopened fields")
                 try:
-                    note=seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,
-                                               trigger=routing if local_response else None, observed_row=row)
+                    if discover:
+                        from . import discovery
+                        note=discovery.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note)
+                    else:
+                        note=seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,
+                                                   trigger=routing if local_response else None, observed_row=row)
                 except (OSError,RuntimeError,ValueError,KeyError,TypeError) as exc:
                     return finish("REVISION_MISMATCH" if replay else "CORRECTION_REVIEW",reason=str(exc)[:240])
                 point,method=note["point"],note["method"]
