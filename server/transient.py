@@ -188,7 +188,7 @@ class Monitor:
                 tfail,nlfail=count(b"tfail"),count(b"nlfail")
                 self.shrinking=self.shrinking+1 if self.last_step and h<self.last_step else 0
                 self.last_step=h
-                last=t,time.monotonic(),step,None
+                last=t,time.perf_counter(),step,None
             if last is None:
                 return
             if self.samples and (last[0]<self.samples[-1][0] or last[2]<self.samples[-1][2]):
@@ -258,7 +258,7 @@ def advance(worker,plan,deadline):
             if not current<end<=c["target_s"]:
                 raise ValueError("nonadvancing time grid")
             index+=1
-            start=time.monotonic()
+            start=time.perf_counter()
             worker.process.stdin.write(f"ADVANCE {worker.key} {end} {controller.cap or 0}\n".encode("ascii"))
             worker.process.stdin.flush()
             worker.receive("POINT "+str(index))
@@ -267,7 +267,7 @@ def advance(worker,plan,deadline):
             if file.resolve(strict=True)!=file or not file.stat().st_size or file.stat().st_nlink!=1:
                 raise ValueError("invalid transient checkpoint")
             stamp=_hash(file)
-            now=time.monotonic()
+            now=time.perf_counter()
             rate=(end-current)/(now-start)
             receipt=dict(index=index,reopened_s=end,prior_s=current,checkpoint=file.name,
                          sha256=stamp,operation=plan["operation_id"],recipe=plan["case_sha256"],

@@ -126,6 +126,10 @@ def validate_answer(answer):
         or answer["action"] not in ("default","trial")):
         raise ValueError("invalid agent response")
 
+class ConsultationFailed(RuntimeError):
+    """A required consultation did not produce a validated response."""
+
+
 def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,replay):
     latest = out["history"][-1]
     pivot = (point is None and method=="EXHAUSTED" and
@@ -236,7 +240,7 @@ def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,
                     out["research_failure"]=dict(kind=type(exc).__name__,
                         detail=str(exc)[:400] if isinstance(exc,(TimeoutError,PermissionError)) else type(exc).__name__,
                         deadline_ns=until)
-                raise RuntimeError("Required Codex consultation failed") from exc
+                raise ConsultationFailed("Required Codex consultation failed") from exc
             record.update(mode="LOCAL_RULES",error=str(exc)[:160],
                           answer=dict(action="default",field="",value=0,
                                       query=review["query"],

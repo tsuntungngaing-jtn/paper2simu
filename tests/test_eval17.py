@@ -44,4 +44,6 @@ class Empty(template.Adaptive):
         state=science_workflow.read(folder/'improvement.json')
         self.assertEqual(state['state'],'HOLD_AGENT_REVIEW')
         self.assertEqual(state['agent_review']['mode'],'LOCAL_RULES')
+        self.assertFalse(state['agent_review']['applied'])
+        self.assertEqual(state['agent_review']['next_action'],'RETRY_REQUIRED_CONSULTATION')
         self.assertEqual((build.call_count,solve.call_count),(0,2))

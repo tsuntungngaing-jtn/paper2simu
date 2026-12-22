@@ -7,7 +7,7 @@ class Campaign(unittest.TestCase):
     def setUp(self):
         t=tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
-        self.root=Path(t.name)
+        self.root=Path(t.name).resolve(strict=True)
         self.p=self.root/'campaign.json'
         self.spec=dict(authorized=True,tasks=[])
         for n in ('a','b'):

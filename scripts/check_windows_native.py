@@ -3,6 +3,7 @@ import sys
 from xml.etree import ElementTree
 
 REQUIRED = {
+    'test_loop[archive]',
     'test_autonomous[False-24.2]',
     'test_autonomous[True-23.1.0]',
     'test_autonomous[True-23.1]',
