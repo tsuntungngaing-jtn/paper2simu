@@ -123,6 +123,9 @@ def original_locks(folder, report, variables):
 def run(path, execute=False, *, supplement=None):
     path = Path(path).resolve(strict=True)
     root = path.parent
+    if execute:
+        from .fyp_managed import protect
+        protect(path.parent)
     source_doc = wf.read(path)
     doc = dict(source_doc)
     cfg = doc.get("improvement", {})

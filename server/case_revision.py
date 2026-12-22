@@ -222,6 +222,9 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
         raise ValueError("managed tasks retain their original route")
     path = Path(path).resolve(strict=True)
     parent = path.parent
+    if execute:
+        from .fyp_managed import protect
+        protect(path.parent)
     plans = local.selected(path)
     if len(plans) != 1:
         raise ValueError("expected one revised plan in the original directory")

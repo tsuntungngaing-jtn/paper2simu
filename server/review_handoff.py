@@ -44,7 +44,10 @@ def review(doc, report, row, execute):
             or doc["improvement"].get("max_revisions") == 0):
         return dict(result, action="DIAGNOSE_ONLY")
     axes = sorted(report.get("binding", {}).get("adjustable", {}))
-    if not axes and not (doc.get("controls") or doc["improvement"].get("corrections")
+    cfg = doc["improvement"]
+    discover = (cfg.get("trial_policy") == "response-v1" and cfg.get("research_agent") is not False
+                and cfg.get("pivot_strategy") == "physics-discovery-v1")
+    if not axes and not (discover or doc.get("controls") or doc["improvement"].get("corrections")
                          or report.get("binding", {}).get("repair_source")):
         return dict(result, action="NO_BOUND_TRIAL")
     return dict(result, action="REVIEW_TRIAL", frozen_axes=axes, next_required=[

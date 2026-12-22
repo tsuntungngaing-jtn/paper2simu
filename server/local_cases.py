@@ -387,6 +387,9 @@ def run(path, status=False):
                        or (env.get("PAPER2SIMU_COORDINATION_DB") and env.get("PAPER2SIMU_OPERATION_ID"))):
         raise ValueError("managed tasks retain their original route")
     path = Path(path).resolve(strict=True)
+    if not status:
+        from .fyp_managed import protect
+        protect(path.parent)
     plans = selected(path)
     if not status:
         from .clinic_approval import gate

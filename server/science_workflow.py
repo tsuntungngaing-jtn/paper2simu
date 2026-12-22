@@ -58,6 +58,9 @@ def undefined_metrics(metrics):
 
 def run(path, execute=False, built=False, *, supplement=None):
     path = path.resolve(strict=True)
+    if execute:
+        from .fyp_managed import protect
+        protect(path.parent)
     from .managed_job import binding as managed_binding
     owner = managed_binding.get()
     if owner and owner.task != path:

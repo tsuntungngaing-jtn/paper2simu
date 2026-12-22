@@ -60,13 +60,18 @@ def decide(base, rows, result, now):
                    "Recheck saved fields, sections, units and averaging. Need a source-backed untried axis, predicted response and falsifier.")
 
 
-def dispatch(run, mode, path, execute, observations):
+def dispatch(run, mode, path, execute, observations, *, owner=None):
+    if owner is not None:
+        from .fyp_managed import dispatch as managed_dispatch
+        return managed_dispatch(owner,run)
     path = Path(path).resolve()
     root = path.parent
     manifest = root/"fyp.json"
     dbfile = root/".fyp.sqlite3"
     if not execute:
         return run(mode,path,execute,observations)
+    from .fyp_managed import protect
+    protect(root)
     doc = wf.read(path)
     identity = local.identity(doc)
     if not manifest.exists() and not dbfile.exists():

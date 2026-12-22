@@ -11,4 +11,4 @@ if __name__=="__main__":
     try:
         create(service).run(transport="stdio")
     finally:
-        service.close()
+        service.disconnect()

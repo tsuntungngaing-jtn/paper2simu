@@ -207,6 +207,9 @@ def enrolled(file, key, operation):
         root=Path(cfg["root"])
         require(root.is_absolute() and root.resolve(strict=True)==root and root.drive.endswith(":")
                 and not file.is_relative_to(root), "WRONG_ROOT")
+        from .fyp_managed import register
+        if "fyp_sha256" in cfg or register(root).exists():
+            pin(register(root),cfg["fyp_sha256"])
         files={}
         for name, stamp in cfg["artifacts"].items():
             path=root/name
@@ -418,6 +421,12 @@ class Service:
                                 terminal_sha256=row["terminal_sha256"],deadline_ns=row.get("deadline_ns"))
         return dict(state="HOLD_RECONCILE",reason="STOP_WITHOUT_CONFIRMED_JOB_TERMINAL")
 
+    def disconnect(self):
+        # The stdio observer may disappear while an enrolled Job is running.
+        # Keep the supervisor, guard and deadline alive until work has settled.
+        self.pool.shutdown(wait=True,cancel_futures=False)
+        self.close()
+
     def close(self):
         self.closed.set()
         with self.lock:
@@ -433,7 +442,11 @@ class Service:
                     return dict(state="STOPPED_BEFORE_RUN")
                 if self.closed.is_set():
                     return dict(state="HOST_CLOSED")
-                result=run(owner)
+                if "fyp_sha256" in owner.cfg:
+                    from .fyp import dispatch
+                    result=dispatch(run,"new",owner.task,True,None,owner=owner)
+                else:
+                    result=run(owner)
                 if self.cancel.is_set():
                     return self.stopped(owner)
                 return dict(state="HOST_CLOSED") if self.closed.is_set() else result
@@ -457,7 +470,7 @@ class Service:
             if self.cancel.is_set():
                 return self.future.result() if self.future.done() else dict(state="STOP_REQUESTED")
             if self.future is None or (start and self.future.done()
-                    and self.future.result()["state"]=="HOLD_APPROVAL"):
+                    and self.future.result()["state"] in ("HOLD_APPROVAL","BLOCKED_REDIAGNOSE","OBSERVE_ORIGINAL")):
                 if not start:
                     return dict(state="NO_LOCAL_REQUEST")
                 import secrets
@@ -507,6 +520,9 @@ def prepare(task, output, *, peer=None, original=None, drill=False):
     cfg=dict(host=socket.gethostname(),sid=account(),operation_id=doc.get("operation_id",op),paper=paper,case_id=case,
              action="RUN_AND_REVIEW",task=task.name,root=str(root),r4=uncertainty_plan.enabled(),
              allow_stop_drill=drill)
+    from .fyp_managed import register
+    if register(root).exists():
+        cfg["fyp_sha256"]=sha(register(root))
     if "paired_nu" in doc:
         paths.append(root/"nu-setup.json")
     if peer:

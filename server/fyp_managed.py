@@ -1,0 +1,235 @@
+"""Enrolled FYP queue. Invoked inside Service.work's original host mutex."""
+from contextlib import closing
+from contextvars import ContextVar
+import json
+from pathlib import Path
+import socket
+import sqlite3
+import time
+
+from . import campaign, science_workflow as wf, local_cases as local
+from .fyp_legacy import audit, direct, require, sha, terminal
+
+active = ContextVar("active_fyp_root", default=None)
+
+
+def register(root):
+    return root.parent / "fyp.json"
+
+
+def protect(root):
+    if (register(root).exists() or (root.parent/".fyp.sqlite3").exists()) and active.get()!=root:
+        raise ValueError("use enrolled FYP workflow_run")
+
+
+def validate(file, frozen, owner=None):
+    parent = file.parent
+    require(frozen["authorized"] is True and frozen["authorization_ref"].strip()
+            and frozen["host"] == socket.gethostname() and frozen["root"] == str(parent)
+            and frozen["round_id"].strip() and (owner is None or owner.cfg["action"]=="RUN_AND_REVIEW"),
+            "unbound new round")
+    cases = frozen["cases"]
+    require(cases and len({k.casefold() for k in cases}) == len(cases), "duplicate selection")
+    ids, operations, jobs = set(), set(), set()
+    legacy_jobs = []
+    for name, case in cases.items():
+        require(Path(name).name == name and name not in (".",".."), "invalid case directory")
+        task = direct(parent/name/case["task"])
+        require(task.parent==parent/name, "task outside selected directory")
+        doc = wf.read(task)
+        identity = local.identity(doc)
+        require(case["operation_id"].strip() and case["case_id"].strip() and
+                identity == local.identity(dict(case,paper=frozen["paper"])) and
+                identity[1] not in ids and identity[2] not in operations and
+                sha(task) == case["task_sha256"], "duplicate or changed selection")
+        ids.add(identity[1])
+        operations.add(identity[2])
+        ref = case["reference"]
+        require(doc["metrics"] and ref["case_id"] == case["case_id"] and ref["source"].strip()
+                and wf.digest(doc["metrics"]) == ref["metrics_sha256"] and
+                sha(direct(task.parent/doc["paper_file"])) == frozen["paper_sha256"],
+                "missing frozen reference")
+        legacy = direct(Path(case["legacy_task"]))
+        old = wf.read(legacy)
+        require(not legacy.is_relative_to(parent) and sha(legacy) == case["legacy_task_sha256"]
+                and local.identity(old)[:2] == identity[:2] and local.identity(old)[2] != identity[2]
+                and wf.digest(old["metrics"]) == ref["metrics_sha256"]
+                and sha(direct(legacy.parent/old["paper_file"])) == frozen["paper_sha256"],
+                "changed paper, case, metrics or reused operation")
+        require(case["ledger_sha256"] and len(case["ledger_sha256"])==64, "unbound legacy ledger")
+        prior = audit(legacy,case["ledger_sha256"])
+        legacy_jobs.extend(prior["jobs"])
+        for job in prior["jobs"]:
+            key = tuple(job["job_key"][5:7])
+            require(key not in jobs and job["deadline_ns"] <= time.time_ns(), "overlap or old clock still open")
+            jobs.add(key)
+        if owner and name == owner.root.name:
+            require(task == owner.task and identity == owner.identity, "wrong enrollment")
+    require(operations.isdisjoint(j["job_key"][3].strip().casefold()
+                                   for j in legacy_jobs), "operation already used")
+    if owner:
+        require(owner.root.name in cases, "unselected case")
+
+
+def claim_round(parent, frozen, pin):
+    # All rounds in this host workspace share the same durable operation registry.
+    registry = parent.parent/".fyp-owners.sqlite3"
+    if registry.exists():
+        direct(registry)
+    with closing(sqlite3.connect(registry,timeout=0)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS owners(id TEXT PRIMARY KEY,pin TEXT)")
+        db.execute("BEGIN IMMEDIATE")
+        keys = [("round",frozen["round_id"])]
+        keys.extend(("op",case["operation_id"]) for case in frozen["cases"].values())
+        for kind, value in keys:
+            key = wf.digest([kind,frozen["paper"].casefold(),value.strip().casefold()])
+            db.execute("INSERT OR IGNORE INTO owners VALUES(?,?)",(key,pin))
+            require(db.execute("SELECT pin FROM owners WHERE id=?",(key,)).fetchone()==(pin,),
+                    "round or operation already bound")
+
+
+def neighbors(parent, cases, current, done):
+    """A future case cannot hide a previous release outside this journal."""
+    from .windows_job import process_identity
+    for name,case in cases.items():
+        if name == current:
+            continue
+        record = done.get(name,{})
+        rows = campaign.ledger_rows(parent/name/case["task"])
+        if not record.get("complete"):
+            require(not rows, "unregistered neighboring Job")
+            continue
+        require(rows and record["terminal_chain"] == [r["terminal_sha256"] for r in rows],
+                "neighboring ledger changed")
+        for row in rows:
+            folder = Path(row["folder"])
+            require(folder.parent == parent/name/".paper2simu-local"
+                    and row["workflow_owner"] == record["owner"]
+                    and sha(direct(folder/"terminal-c2.json"))==row["terminal_sha256"]
+                    and row["active_at_close"]==0 and row["empty_observed_ns"]
+                    and process_identity(row["job_root_pid"]) != row["job_created"],
+                    "neighboring Job unresolved")
+
+
+def observe(owner, rows):
+    from . import windows_job
+    for row in rows:
+        if row["state"] not in ("CLOSED","TIMEOUT","FAILED"):
+            return "OBSERVE_ORIGINAL"
+        require(row.get("workflow_owner")==owner.key and local.identity(row)==owner.identity
+                and row["first_submit_ns"]==rows[0]["first_submit_ns"]
+                and row["deadline_ns"]==rows[0]["deadline_ns"]
+                and row["submissions"]==1 and type(row["active_at_close"]) is int
+                and row["active_at_close"]==0 and row.get("empty_observed_ns")
+                and windows_job.process_identity(row["job_root_pid"]) != row["job_created"],
+                "unresolved owner or Job")
+        if row["state"]=="CLOSED":
+            owner.check(row,rows[0])
+        elif row["state"]=="TIMEOUT":
+            require(row is rows[-1], "job after timeout")
+            terminal(row,owner.root/".paper2simu-local",None,time.time_ns())
+            return "EXPIRED_UNMET"
+        else:
+            raise ValueError("HOLD_RECOVER_NUMERICS: verify failed Job before recovery")
+
+
+def dispatch(owner, run):
+    from .fyp import decide
+    file = direct(register(owner.root))
+    pin = owner.cfg["fyp_sha256"]
+    require(sha(file)==pin, "changed FYP register")
+    frozen = wf.read(file)
+    name = owner.root.name
+    dbfile = file.parent/".fyp.sqlite3"
+    if dbfile.exists():
+        direct(dbfile)
+    with closing(sqlite3.connect(dbfile,timeout=0)) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS journal(pin,name,event)")
+        db.execute("BEGIN IMMEDIATE")
+        done = {}
+        for old,key,data in db.execute("SELECT * FROM journal ORDER BY rowid"):
+            require(old==pin, "changed register")
+            done[key] = wf.decode(data)
+        cases = frozen["cases"]
+        current = next((k for k in cases if not done.get(k,{}).get("complete")),None)
+        require(current==name and done.get(name,{}).get("owner",owner.key)==owner.key,
+                f"no skip, duplicate or owner change, current={current}")
+
+        def save(event):
+            event.update(owner=owner.key,round_id=frozen["round_id"])
+            if event.get("complete"):
+                event["terminal_chain"] = [r["terminal_sha256"] for r in rows]
+            done[name] = event
+            db.execute("INSERT INTO journal VALUES(?,?,?)",(pin,name,json.dumps(event,allow_nan=False)))
+            db.commit()
+            remaining = [k for k in cases if not done.get(k,{}).get("complete")]
+            return dict(state=event["action"],case=event,remaining=remaining,
+                        workflow_complete=not remaining,
+                        scientific_pass=not remaining and all(done[k]["physical_pass"] for k in cases))
+
+        try:
+            validate(file,frozen,owner)
+            neighbors(file.parent,cases,name,done)
+            claim_round(file.parent,frozen,pin)
+            previous = done.get(name,{})
+            rows = campaign.ledger_rows(owner.task)
+            require(bool(rows)==bool(previous.get("reserved")), "unbound or lost native ledger")
+            status = observe(owner,rows)
+            if status or (rows and time.time_ns()>=rows[0]["deadline_ns"]):
+                return save(decide(rows[0],rows[1:],{"verdict":status or "EXPIRED"},time.time_ns())
+                            | {"reserved":True})
+            if not rows:
+                save(dict(action="RESERVED",complete=False,reserved=True))
+                db.execute("BEGIN IMMEDIATE")
+            token = active.set(owner.root)
+            try:
+                result = run(owner)
+            finally:
+                active.reset(token)
+            rows = campaign.ledger_rows(owner.task)
+            require(rows,"missing native receipt")
+            status = observe(owner,rows)
+            verdict = dict(verdict=result["state"],improvement=result.get("correction"),
+                           report=str(owner.folder/"report.md"))
+            if status:
+                verdict = {"verdict":status}
+            event = decide(rows[0],rows[1:],verdict,time.time_ns())
+            return dict(save(dict(event,reserved=True)),native=result)
+        except Exception as exc:
+            save(dict(action="HOLD_RECONCILE",missing=str(exc),complete=False,
+                      reserved=done.get(name,{}).get("reserved",False)))
+            raise
+
+
+
+def prepare(selection, expected):
+    """Compile the host-reviewed ordered selection without submitting or enrolling."""
+    require(sha(direct(selection))==expected,"selection digest")
+    spec=wf.read(selection)
+    parent=Path(spec["root"])
+    file=parent/"fyp.json"
+    cases={}
+    for item in spec["selected"]:
+        name=item["directory"]
+        require(name not in cases and Path(name).name==name and name not in (".",".."),"duplicate directory")
+        legacy=direct(Path(item["legacy_task"]))
+        task=direct(parent/name/item["task"])
+        require(task.parent==parent/name and sha(task)==item["task_sha256"]
+                and sha(legacy)==item["legacy_task_sha256"],"changed task")
+        cases[name]={k:v for k,v in item.items() if k!="directory"}
+    frozen={k:v for k,v in spec.items() if k!="selected"}
+    frozen.update(cases=cases,selection_sha256=expected)
+    validate(file,frozen)
+    # Preserve the exact authorized order. wf.encode sorts mapping keys.
+    with file.open("x",encoding="utf8") as stream:
+        json.dump(frozen,stream,indent=2,allow_nan=False)
+    return sha(file)
+
+
+if __name__=="__main__":
+    import argparse
+    parser=argparse.ArgumentParser(description=prepare.__doc__)
+    parser.add_argument("selection",type=Path)
+    parser.add_argument("sha256")
+    args=parser.parse_args()
+    print(prepare(args.selection.absolute(),args.sha256))
