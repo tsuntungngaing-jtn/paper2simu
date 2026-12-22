@@ -264,11 +264,18 @@ def supervise(bridge, scope, run, job, folder, record, binding):
     bridge.observe_phase = phase_event
     stop = threading.Event()
     limit = scope["expires_ns"]
-    monotonic_limit = time.monotonic_ns() + limit - time.time_ns()
+    # On Windows before Python 3.13 monotonic_ns can tick in ~16 ms
+    # steps. Sample wall time first so pairing the clocks cannot shorten
+    # the interval. The independent absolute limit remains in force.
+    def ceiling(deadline):
+        remaining = deadline - time.time_ns()
+        return time.perf_counter_ns() + remaining
+
+    monotonic_limit = ceiling(limit)
 
     def expire():
         while not stop.is_set():
-            left = min(limit-time.time_ns(), monotonic_limit-time.monotonic_ns())
+            left = min(limit-time.time_ns(), monotonic_limit-time.perf_counter_ns())
             if left <= 0:
                 owner.owned_stop(binding["job_id"], run)
                 return
@@ -293,7 +300,7 @@ def supervise(bridge, scope, run, job, folder, record, binding):
                 _, attempt = bridge.clock.attempt(scope["operation_id"])
                 first = attempt["start"]["at_ns"]
                 limit = min(limit, first + FOUR_HOURS_NS)
-                monotonic_limit = min(monotonic_limit, time.monotonic_ns()+limit-time.time_ns())
+                monotonic_limit = min(monotonic_limit, ceiling(limit))
                 binding.update(first_submit_ns=first, deadline_ns=limit)
                 binding["state"] = "SUBMISSION_BARRIER"
                 publish(record, binding)
@@ -321,7 +328,7 @@ def supervise(bridge, scope, run, job, folder, record, binding):
         if settlement_error is not None:
             raise settlement_error
         if (not ended or job.exit_code() != 0 or owner.stop_requested_ns is not None
-                or time.time_ns() >= limit or time.monotonic_ns() >= monotonic_limit):
+                or time.time_ns() >= limit or time.perf_counter_ns() >= monotonic_limit):
             raise RuntimeError("owned job stopped or incomplete; reconcile original operation")
         saved = read(folder/"saved.json")
         if (fresh is None or saved != {n: _hash(folder/n) for n in ("result.cas.h5","result.dat.h5")}):

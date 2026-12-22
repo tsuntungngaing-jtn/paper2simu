@@ -109,6 +109,21 @@ class RoundTests(unittest.TestCase):
     def test_read_timeout(self):
         self.check_timeout("reopen")
 
+    def test_coarse_tick_cannot_stop_reopen_early(self):
+        # Emulate the legacy Windows tick changing just after submission.
+        publish = fr.publish
+        offset = 0
+
+        def write(path, value):
+            nonlocal offset
+            publish(path, value)
+            if path.name == "release.json":
+                offset = 15_625_000
+
+        with patch.object(fr, "time", wraps=time) as clock, patch.object(fr, "publish", write):
+            clock.monotonic_ns.side_effect = lambda: time.monotonic_ns() + offset
+            self.check_timeout("reopen")
+
     def test_exit_timeout(self):
         self.check_timeout("exit")
 
