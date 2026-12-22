@@ -247,9 +247,30 @@ def observe_reopen(job, folder, solve_pid):
     return dict(data, created_at=birth, iteration_evidence="UNKNOWN" if delta is None else "MEASURED_ZERO")
 
 
+def _wall_clock():
+    """UTC nanoseconds for both deadline sampling and the actual stop receipt."""
+    import sys
+    if sys.platform != "win32" or sys.version_info >= (3, 13):
+        return time.time_ns
+    # Older Windows Python uses a tick-quantized wall clock. Pairing it
+    # with QPC can misdate a stop even when QPC measured the full interval.
+    import ctypes
+    read = ctypes.WinDLL("kernel32").GetSystemTimePreciseAsFileTime
+    read.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
+    read.restype = None
+
+    def utc_ns():
+        ticks = ctypes.c_uint64()
+        read(ctypes.byref(ticks))
+        return (ticks.value - 116444736000000000) * 100
+
+    return utc_ns
+
+
 def supervise(bridge, scope, run, job, folder, record, binding):
     """External to the solver. Native timer ends on return. Wall timer does not."""
-    owner = NativeOwnedController(job, job_id=binding["job_id"],
+    utc_ns = _wall_clock()
+    owner = NativeOwnedController(job, job_id=binding["job_id"], now_ns=utc_ns,
                                   operation_id=scope["operation_id"], native_run_id=run)
     bridge.owned_stop = owner.owned_stop
     bridge.verify_terminal = owner.verify_terminal
@@ -268,14 +289,14 @@ def supervise(bridge, scope, run, job, folder, record, binding):
     # steps. Sample wall time first so pairing the clocks cannot shorten
     # the interval. The independent absolute limit remains in force.
     def ceiling(deadline):
-        remaining = deadline - time.time_ns()
+        remaining = deadline - utc_ns()
         return time.perf_counter_ns() + remaining
 
     monotonic_limit = ceiling(limit)
 
     def expire():
         while not stop.is_set():
-            left = min(limit-time.time_ns(), monotonic_limit-time.perf_counter_ns())
+            left = min(limit-utc_ns(), monotonic_limit-time.perf_counter_ns())
             if left <= 0:
                 owner.owned_stop(binding["job_id"], run)
                 return
@@ -304,7 +325,7 @@ def supervise(bridge, scope, run, job, folder, record, binding):
                 binding.update(first_submit_ns=first, deadline_ns=limit)
                 binding["state"] = "SUBMISSION_BARRIER"
                 publish(record, binding)
-                if time.time_ns() >= limit or owner.stop_requested_ns is not None:
+                if utc_ns() >= limit or owner.stop_requested_ns is not None:
                     raise TimeoutError("expired at start barrier")
                 publish(folder/"release.json", dict(operation_id=scope["operation_id"], deadline_ns=limit))
                 started = True
@@ -328,7 +349,7 @@ def supervise(bridge, scope, run, job, folder, record, binding):
         if settlement_error is not None:
             raise settlement_error
         if (not ended or job.exit_code() != 0 or owner.stop_requested_ns is not None
-                or time.time_ns() >= limit or time.perf_counter_ns() >= monotonic_limit):
+                or utc_ns() >= limit or time.perf_counter_ns() >= monotonic_limit):
             raise RuntimeError("owned job stopped or incomplete; reconcile original operation")
         saved = read(folder/"saved.json")
         if (fresh is None or saved != {n: _hash(folder/n) for n in ("result.cas.h5","result.dat.h5")}):

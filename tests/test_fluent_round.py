@@ -106,6 +106,17 @@ class RoundTests(unittest.TestCase):
     def test_save_timeout(self):
         self.check_timeout("save")
 
+    def test_precise_windows_wall_clock(self):
+        # Exercise the older Python branch even on newer Windows runners.
+        with patch.object(sys, "version_info", (3, 12)):
+            utc_ns = fr._wall_clock()
+        before = time.time_ns()
+        time.sleep(.03)
+        sample = utc_ns()
+        time.sleep(.03)
+        self.assertLessEqual(before, sample)
+        self.assertLessEqual(sample, time.time_ns())
+
     def test_read_timeout(self):
         self.check_timeout("reopen")
 
