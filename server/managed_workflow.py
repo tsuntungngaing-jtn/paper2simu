@@ -15,9 +15,14 @@ from .managed_job import require
 from .windows_job import lock_input
 
 
-def _submitted(task):
+def _submitted(task,owner=None):
     from .unreleased_revision import submitted
-    return submitted(task.parent,campaign.ledger_rows(task))
+    raw=campaign.ledger_rows(task)
+    rows=submitted(task.parent,raw)
+    if owner is not None:
+        from .unreleased_revision import excluded_points
+        owner.excluded_points=excluded_points(raw)
+    return rows
 
 
 def account():
@@ -286,7 +291,7 @@ def run(owner):
     owner.in_preflight=True
     task=owner.task
     doc=wf.read(task)
-    rows=_submitted(task)
+    rows=_submitted(task,owner)
     if len(rows)==1 and progress.unreleased(owner,rows[0]):
         rows=[]
     if rows:

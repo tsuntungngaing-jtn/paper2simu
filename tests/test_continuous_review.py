@@ -79,3 +79,27 @@ def test_refine_retains_parent(tmp_path):
     path.write_bytes(b"changed")
     with pytest.raises(ValueError):
         build(point)
+
+
+def test_failed_build_exclusion_by_prefix(tmp_path):
+    from server.unreleased_revision import excluded_points
+    from server.workflow_progress import action
+    rows=[dict(input_sha256="base"),dict(input_sha256="rejected",unreleased_sha256="seal",
+          attempted_point=dict(x=1)),dict(input_sha256="next")]
+    excluded=excluded_points(rows)
+    assert excluded=={"base":[dict(x=1)]}
+    result=action(dict(state="REVIEW_FAILED_BUILD"),dict(phase="CLOSED",deadline_ns=70))
+    assert result["step"]=="REVIEW_FAILED_BUILD" and not result["case_complete"]
+    ctx=dict(failed_build_points_do_not_repeat=excluded["base"],parent_state={})
+    trials=[dict(mechanism="model",changes=[dict(field="x",value=i)],parameters=[],
+            direction="increase",expected_value=2,target="T") for i in (1,2)]
+    answers=[dict(diagnosis="check",next_check="inspect",trials=trials),
+             dict({k:True for k in d.REVIEW["required"]},reason="review")]
+    def validate(t,ctx):
+        return 1,dict(x=t["changes"][0]["value"])
+    with patch.object(d,"ask",side_effect=answers),patch.object(d,"validate",validate), \
+            patch.object(d.response_evidence,"prediction",return_value={}):
+        chosen=d.search(tmp_path,dict(agent_calls=[]),dict(deadline_ns=77),"contract",
+            ctx,False,5,{},dict(point={},asset="base",residuals=[]),dict(x=dict(value=0)))
+    assert chosen["point"]==dict(x=2)
+    assert chosen["research"]["rejected"]==["previously failed preparation"]

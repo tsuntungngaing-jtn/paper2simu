@@ -75,3 +75,15 @@ def submitted(root,rows):
         else:
             result.append(row)
     return result
+
+
+def excluded_points(verified_rows):
+    """Call only after submitted verifies seals. Keep the original replay prefix."""
+    result={}
+    previous=None
+    for row in verified_rows:
+        if "unreleased_sha256" not in row:
+            previous=row.get("input_sha256")
+        elif row.get("attempted_point") and previous:
+            result.setdefault(previous,[]).append(row["attempted_point"])
+    return result

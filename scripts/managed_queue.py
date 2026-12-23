@@ -114,6 +114,8 @@ async def supervise(profiles, *, once=False):
             await asyncio.sleep(5)
             continue
         deadline = control.get("deadline_ns")
+        if control.get("step")=="REVIEW_FAILED_BUILD" and deadline and time.time_ns()<deadline:
+            continue
         if control.get("step") not in ("HOLD_EVIDENCE","HOLD_BUDGET") or not deadline:
             return 3
         if time.time_ns()>=deadline:

@@ -385,6 +385,8 @@ def run(path, report, folder, doc, out, finish, execute):
                 impl.enrich(root,doc,note)
                 physical_trial = stamp in generated_plans
                 point,method=impl.choose(doc,out,note,physical_trial=physical_trial)
+                if paired and point and point in getattr(managed_job.binding.get(),"excluded_points",{}).get(stamp,[]):
+                    point,method=None,"CONTROL_ALREADY_TRIED"
                 exhausted_control=(enabled(doc) and not error and not point and not note["unresolved"]
                     and not trial.get("diagnosis") and out["best"] and
                     (method in ("NO_FURTHER_SUPPORTED_CONTROL","CONTROL_ALREADY_TRIED")
@@ -629,6 +631,10 @@ def run(path, report, folder, doc, out, finish, execute):
         if receipt["state"] not in ("CLOSED","FAILED","REPLAY"):
             return finish(receipt["state"])
         _,rows = loop.history(root,plan)
+        if (discover and not receipt["new_submissions"] and receipt["state"]=="FAILED"
+                and receipt.get("revision",{}).get("unreleased_sha256")
+                and receipt["revision"].get("attempted_point")==point and len(rows)==len(seen)):
+            return finish("REVIEW_FAILED_BUILD", reason="Verified zero submissions. Exclude the failed point.")
         if len(rows)<=len(seen) or rows[len(seen)]["input_sha256"]!=target:
             return finish("RECONCILE_LEDGER")
         row = rows[len(seen)]

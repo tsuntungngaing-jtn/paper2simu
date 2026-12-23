@@ -118,6 +118,9 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
              remaining_at_observation_ns=base["deadline_ns"]-row["finished_ns"],estimated_ns=budget)
     physics_agent.context(root,doc,report,out,ctx,row)
     ctx["strategy"]=models.VERSION
+    excluded=getattr(managed_job.binding.get(),"excluded_points",{}).get(history[-1]["asset"])
+    if excluded:
+        ctx["failed_build_points_do_not_repeat"]=excluded
     if doc["improvement"].get("triad_review"):
         if plan["solver"]!="fluent" or doc.get("template_type")!="channel":
             raise ValueError("missing channel for requested source/native review")
@@ -163,6 +166,9 @@ def search(folder,out,base,contract,ctx,replay,budget,note,best,slots,*,pivot=Fa
     for t in answer["trials"]:
         try:
             page,state=validate(t,ctx)
+            point={**best["point"],**{k:state.get(k,s["value"]) for k,s in slots.items()}}
+            if point in ctx.get("failed_build_points_do_not_repeat",[]):
+                raise ValueError("previously failed preparation")
             if pivot and any(t["mechanism"]==old.get("mechanism") or t["changes"]==old.get("changes")
                              for old in ctx["exhausted"]["proposals"]):
                 raise ValueError("repeat of exhausted mechanism or changes")
@@ -174,7 +180,6 @@ def search(folder,out,base,contract,ctx,replay,budget,note,best,slots,*,pivot=Fa
                 or not all(review[k] is True for k in REVIEW["required"] if k!="reason")):
             rejected.append(review.get("reason","missing counterevidence review"))
             continue
-        point={**best["point"],**{k:state.get(k,s["value"]) for k,s in slots.items()}}
         test=response_evidence.prediction(best["residuals"])
         test.update(target=t["target"],direction=t["direction"],expected_value=t["expected_value"])
         trial=dict(t,field=t["changes"][0]["field"],page=page,level="L4" if t["parameters"] else "L3",state=state,

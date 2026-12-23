@@ -386,6 +386,8 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
             row["correction_contract"] = contract
             row["parent_state"] = base["state"]
             row["parent_binding"] = correction[2]
+            if len(correction)==9:
+                row["attempted_point"]=correction[6]
         if base.get("watch_end_tick") is not None:
             row["watch_end_tick"]=managed_job.ceiling(base)
             if time.perf_counter_ns()>=row["watch_end_tick"]:raise TimeoutError("original clock expired")
