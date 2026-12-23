@@ -96,7 +96,11 @@ def worker(phase):
         intent=read(d/'intent.json')
         need(d.name=='continuation' and phase in ('advance','verify') and os.getppid()>0,'wrong stage')
         version=plan['version']
-        s=fr.launch(False) if version=='23.1' else pf.launch_fluent(product_version='24.2',mode='solver',dimension=3,precision='double',processor_count=1,ui_mode='no_gui',start_watchdog=False,cwd=str(d))
+        from .clinic_urf import PROFILES
+        need(version in PROFILES,"unknown checkpoint route")
+        if version=="25.2":
+            need(pf.__version__==PROFILES[version][1],"changed PyFluent version")
+        s=fr.launch(False) if version in ('23.1','23.1.0') else pf.launch_fluent(product_version=version,mode='solver',dimension=3,precision='double',processor_count=1,ui_mode='no_gui',start_watchdog=False,cwd=str(d))
         try:
             need(str(s.get_fluent_version())==read(d.parent/'ready.json')['version'],'solver changed')
             first=phase=='advance'
@@ -144,7 +148,7 @@ def worker(phase):
                 s.transcript.unregister_callback(token)
                 need(not stream.invalid and (stream.end or stream.last==plan['iterations']),'ambiguous stream')
                 fr.publish(d/'residuals.json',dict(start=before,lines=stream.lines))
-                if version=='23.1':save231(s,d/'result.cas.h5')
+                if version in ('23.1','23.1.0'):save231(s,d/'result.cas.h5')
                 else:s.settings.file.write_case_data(file_name=str(d/'result.cas.h5'))
                 after=stream.last
                 need(type(after)==int and before<after<=plan['iterations'],'no progress')

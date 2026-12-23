@@ -84,11 +84,11 @@ def stage(parent, folder, plan):
         from .vendor_connect import PC7, PC8
         import socket
         version = plan.get("version") or {PC7:"24.2", PC8:"23.1.0"}.get(socket.gethostname().upper())
-        if version not in ("24.2", "23.1", "23.1.0"):
-            raise ValueError("expected a prepared Fluent 24.2 or 23.1 case")
+        if version not in ("25.2", "24.2", "23.1", "23.1.0"):
+            raise ValueError("expected a prepared Fluent 25.2, 24.2 or 23.1 case")
         plan["version"] = version
         if (plan.get("duct") is not None or plan.get("profile") is not None):
-            if version == "24.2" or plan.get("profile") != duct231.PROFILE:
+            if version in ("24.2","25.2") or plan.get("profile") != duct231.PROFILE:
                 raise ValueError("duct profile mismatch")
             plan.setdefault("reports", duct231.REPORTS)
         source = (parent / plan["case"]).resolve(strict=True)

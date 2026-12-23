@@ -127,12 +127,16 @@ def _comsol(plan,independent):
         native.close_pipes()
 
 
-def fluent242(plan, mode):
+def fluent_modern(plan, mode):
     import ansys.fluent.core as pf
     from .windows_job import lock_input
     root = Path.cwd()
     output = root/"result.cas.h5"
-    session = pf.launch_fluent(product_version="24.2", mode="solver", dimension=3,
+    target = plan["version"]
+    from .clinic_urf import PROFILES
+    if target=="25.2" and getattr(pf,"__version__",None)!=PROFILES[target][1]:
+        raise ValueError("Fluent 25.2 requires the reviewed PyFluent 0.40.1 environment")
+    session = pf.launch_fluent(product_version=target, mode="solver", dimension=3,
         precision="double", processor_count=1, ui_mode="no_gui", cwd=str(root),
         start_timeout=90, start_watchdog=False)
     try:
@@ -140,8 +144,8 @@ def fluent242(plan, mode):
         from .clinic_urf import ALIASES,release as canonical_release
         observed=session.get_fluent_version()
         version=str(observed)
-        vendor_242=canonical_release(observed)!=version
-        if canonical_release(observed) not in ALIASES["24.2"]:
+        vendor_label=canonical_release(observed)!=version
+        if canonical_release(observed) not in ALIASES[target]:
             raise ValueError("unexpected Fluent version")
         if mode == "reopen":
             with lock_input(output), lock_input(root/"result.dat.h5"):
@@ -161,7 +165,7 @@ def fluent242(plan, mode):
                 delta = None if None in (before,after) else after-before
                 from .round_events import elapsed
                 elapsed(root,"post-time.json",plan,post_start)
-                identity = dict(version="24.2.0",version_display=version) if vendor_242 else dict(version=version)
+                identity = dict(version=canonical_release(observed),version_display=version) if vendor_label else dict(version=version)
                 fr.publish(root/"readback.json", dict(pid=os.getpid(),**identity,raw=values,
                            counter_observations=observation, iterations_before=before,iterations_after=after,additional_iterations=delta))
                 fr.wait_for(root/"observed.json")
@@ -195,8 +199,8 @@ def worker(mode):
                 comsol(plan, independent=True)
             else:
                 comsol(plan)
-        elif plan["version"] == "24.2":
-            fluent242(plan,mode)
+        elif plan["version"] in ("24.2","25.2"):
+            fluent_modern(plan,mode)
         else:
             fr.worker(mode)
     except BaseException:

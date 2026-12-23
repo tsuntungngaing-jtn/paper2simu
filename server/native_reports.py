@@ -83,6 +83,13 @@ def verify(settings,plan):
     if "report_map" in plan:
         validate(plan["report_map"],plan["reports"])
         configure(settings.solution.report_definitions,plan["report_map"],legacy=legacy)
+    if plan.get("viscous")=="realizable-ke-ewt":
+        visc=settings.setup.models.viscous
+        treatment=visc.near_wall_treatment.wall_treatment
+        if (plan["version"]!="25.2" or visc.model.get_state()!="k-epsilon"
+                or visc.k_epsilon_model.get_state()!="realizable" or treatment.is_active() is not True
+                or treatment.get_state()!="enhanced-wall-treatment"):
+            raise ValueError("realizable k-epsilon enhanced wall treatment readback mismatch")
     if plan.get("viscous")=="sst":
         sst(settings.setup.models.viscous)
 

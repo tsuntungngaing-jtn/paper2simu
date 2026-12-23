@@ -29,7 +29,7 @@ cfg=json.loads(Path("input.json").read_bytes())
 assert cfg['solve'] is False
 legacy=cfg["version"].startswith("23")
 api=MagicMock()
-api.__version__="0.37.0" if legacy else "0.43.0"
+api.__version__="0.37.0" if legacy else "0.40.1" if cfg["version"]=="25.2" else "0.43.0"
 session=api.launch_fluent.return_value
 session.get_fluent_version.return_value=cfg['version']
 s=session.settings

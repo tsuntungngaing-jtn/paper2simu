@@ -109,6 +109,10 @@ def exercise(monkeypatch,fresh,version,decision):
         monkeypatch.setattr(r,"refs",lambda *args:dict(hits=[dict(id="X",locator="p1",source_sha256="a"*64,status="candidate",summary="fixture")]))
         if fresh:
             t.f.write(dict(t.f.plan,case_id="A",case="generated/prepared.cas.h5",version=version))
+            if version=="25.2":
+                t.proof["route"]=version
+                t.cmd=[s.replace('session.get_fluent_version.return_value="24.2"',
+                    'api.__version__="0.40.1"\nsession.get_fluent_version.return_value="25.2"') for s in t.cmd]
             if version.startswith("23"):
                 t.proof["route"]=version
                 t.cmd=[s.replace('with patch.dict(sys.modules,mods),','with patch.dict(sys.modules,mods),patch.object(w.fr,"command",lambda mode: [sys.executable,"-I","-B","-c",sys.argv[3],sys.argv[1],mode,sys.argv[3]]),').replace('session.get_fluent_version.return_value="24.2"',

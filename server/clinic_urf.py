@@ -1,12 +1,12 @@
 """Fresh Fluent setup only. No solve, no implicit method changes or TUI fallback."""
 import math
 
-PROFILES={"23.1":("23.1.0","0.37.0"),"23.1.0":("23.1.0","0.37.0"),"24.2":("24.2","0.43.0")}
-ALIASES={"23.1.0":{"23.1","23.1.0","2023 R1","2023R1"},"24.2":{"24.2","24.2.0","2024 R2","2024R2"}}
+PROFILES={"23.1":("23.1.0","0.37.0"),"23.1.0":("23.1.0","0.37.0"),"24.2":("24.2","0.43.0"),"25.2":("25.2","0.40.1")}
+ALIASES={"23.1.0":{"23.1","23.1.0","2023 R1","2023R1"},"24.2":{"24.2","24.2.0","2024 R2","2024R2"},"25.2":{"25.2","25.2.0","2025 R2","2025R2"}}
 
 def release(observed):
     label=str(observed)
-    exact={"Ansys Fluent 2023 R1":"23.1.0","Ansys Fluent 2024 R2":"24.2.0"}.get(label)
+    exact={"Ansys Fluent 2023 R1":"23.1.0","Ansys Fluent 2024 R2":"24.2.0","Ansys Fluent 2025 R2":"25.2.0"}.get(label)
     if exact and getattr(observed,"value",None)==exact:
         return exact
     return label

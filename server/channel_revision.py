@@ -56,7 +56,7 @@ def candidate(root, doc, report, plan, point, *, physical=None):
     model = baseline["model"]
     version = baseline["version"]
     if (
-        version not in ("23.1", "23.1.0", "24.2")
+        version not in ("23.1", "23.1.0", "24.2", "25.2")
         or plan.get("version", version) != version
         or baseline["solver"] != "fluent"
         or baseline["solve"] is not False
@@ -201,7 +201,7 @@ def check(folder, cfg, job):
     version = str(status["observed_version"])
     legacy = cfg["version"].startswith("23.1")
     from .clinic_urf import ALIASES
-    versions = ALIASES["23.1.0" if legacy else "24.2"]
+    versions = ALIASES["23.1.0" if legacy else cfg["version"]]
     from .cad_route import matched
     if (
         status["solver"] != "fluent"
@@ -224,6 +224,7 @@ def check(folder, cfg, job):
         or status["outputs"] != ["prepared.cas.h5"]
         or status.get("iterate_returned")
         or version not in versions
+        or (cfg["version"]=="25.2" and status.get("api_version")!="0.40.1")
         or status["ui_mode"] != ("hidden_gui" if legacy else "no_gui")
         or status["coupled"] != ["Coupled", "Coupled"]
         or not matched(folder,status["mesh"],model)

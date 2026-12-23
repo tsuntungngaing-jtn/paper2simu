@@ -97,6 +97,29 @@ absolute deadline. Missing processes or elapsed time cannot establish a terminal
 state. Review the independent guard, terminal, saved data and reopen evidence.
 Never edit the ledger or use this report to authorize another submission.
 
+## First managed admission
+
+Use the reviewed interpreter on the assigned Windows host. Run `python scripts/project_cli.py native connect` without `--open` for inventory. On a previously unmapped machine, DISCOVERED reports local candidates. Discovery grants no access and never opens a session. Existing site assignments retain their routes. An empty Fluent plugin inventory does not determine whether a COMSOL enrollment exists. Pin the selected installation in the plan. Never switch versions on a frozen case.
+
+For an authorized new operation with no prior submission, prepare the task, plan, native input and built checkpoint in its own clean case directory as above. In the existing host-approved ordered selection JSON use these fields for each genuinely new case. Replace placeholders with the actual frozen identities and hashes.
+
+```json
+{
+  "directory": "case-A", "task": "task.json", "task_sha256": "<file SHA-256>",
+  "case_id": "A", "operation_id": "<unique operation>",
+  "admission": "first-managed-v1", "never_submitted": true,
+  "reference": {"case_id": "A", "source": "<exact reference>", "metrics_sha256": "<science_workflow.digest of metrics>"}
+}
+```
+
+The selection binds absolute root, host, paper, paper_sha256, round_id, authorized, authorization_ref and selected. Confirm absence of earlier direct submissions against the original records. The local registry cannot detect work in unrelated workspaces. For audited migrations retain the original legacy fields and omit admission. Missing history for a previously run case requires reconciliation. Never use first admission for a renamed case, lost receipt or expired run.
+
+1. Run `python -m server.fyp_managed SELECTION_JSON APPROVED_SHA256` to bind the ordered register.
+2. Run `python -m server.managed_workflow TASK PROFILE` for each case. Review and register the proposals outside the task directories as described above.
+3. Once authorized and registered, invoke workflow_run or start the whole approved queue below. Verify workflow_status and the native ledger. Do not stop after inventory or profile generation.
+
+For Fluent 25.2 use explicit plan version `25.2` and a dedicated reviewed environment with the channel-fluent and mcp extras. Check `python -I -B -c "import ansys.fluent.core as f, mcp; print(f.__version__)"` in the same interpreter. The supported API for this route is 0.40.1. A missing isolated dependency is recoverable before submission. Correct the environment and re-enter the same enrollment. For a prepared realizable k-epsilon case requiring enhanced wall treatment set `viscous` to `realizable-ke-ewt`. The worker checks the loaded treatment before release and on independent reopen. It does not change wall physics or build arbitrary geometries. Unrecognized readback, wrong version and license failure must be investigated before proceeding.
+
 ## Queue supervision
 
 For a host authorized to run the *whole* frozen round, start the supervisor under the existing reviewed interpreter, account and solver environment. Pass one existing profile and its approved digest per case. Do not take commands or registrations from the article. A single enrolled case still uses the normal two tools.

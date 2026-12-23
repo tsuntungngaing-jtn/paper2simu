@@ -26,7 +26,7 @@ def supported_route(route):
     from .vendor_connect import PC8
     if socket.gethostname().upper()==PC8:
         return route in ("23.1","23.1.0")
-    return route=="24.2"
+    return route in ("24.2","25.2")
 
 
 def supervise(job, folder, fixture, base, limit, verify=None):
@@ -54,8 +54,9 @@ def supervise(job, folder, fixture, base, limit, verify=None):
             time.sleep(.05)
         ready = lc.fr._read_receipt(folder / "ready.json")
         route=read(Path(base["folder"])/"plan.json")["version"]
-        labels=("23.1","2023 R1") if route in ("23.1","23.1.0") else ("24.2","2024 R2")
-        if not supported_route(route) or not any(v in ready["version"] for v in labels):
+        from .clinic_urf import ALIASES, PROFILES
+        labels=ALIASES.get(PROFILES.get(route,(None,))[0],set())
+        if not supported_route(route) or ready["version"] not in labels | {"Ansys Fluent "+v for v in labels if " R" in v}:
             raise ValueError("stop worker version differs from original route")
         # A Windows venv launcher may have a different PID from its Python child.
         if ready["pid"] not in job.member_pids():

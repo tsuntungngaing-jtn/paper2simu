@@ -5,7 +5,7 @@ from test_study_stop import (
 
 
 @pytest.mark.parametrize("worker,code,valid", [(2, 124, True), (3, 124, False), (2, 0, False)])
-@pytest.mark.parametrize("route", ["24.2","23.1"])
+@pytest.mark.parametrize("route", ["24.2","23.1","25.2"])
 def test_stop_receipt(tmp_path, worker, code, valid, route, monkeypatch, request):
     import win32job
     from server.windows_job import OwnedJob

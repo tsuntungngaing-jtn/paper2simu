@@ -8,7 +8,7 @@ from test_case_revision import synthetic_stop
 from server import discovery, java_study_stop, research_agent
 
 
-@pytest.mark.parametrize("controls",[False,True,"reverted","lost","lost_pid"])
+@pytest.mark.parametrize("controls",[False,True,"reverted","lost","lost_pid","first"])
 def test_fyp_managed(tmp_path,monkeypatch,request,controls):
     parent=tmp_path/"round"
     parent.mkdir()
@@ -83,6 +83,11 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
         doc=dict(t.doc,case_id=name,operation_id="new"+str(pattern[0]))
         put(folder/t.task.name,doc)
         (folder/"paper.txt").write_text(source)
+        if controls=="first":
+            cases[folder.name]=dict(case_id=name,operation_id=doc["operation_id"],task=t.task.name,
+                task_sha256=m.sha(folder/t.task.name),admission="first-managed-v1",never_submitted=True,
+                reference=dict(case_id=name,source="fixture",metrics_sha256=m.wf.digest(doc["metrics"])))
+            continue
         task,file=legacy(tmp_path/name,pattern,{k:v for k,v in doc.items() if k!="controls"},report_only=True,compiled=True)
         (task.parent/"paper.txt").write_text(source)
         cases[folder.name]=dict(case_id=name,operation_id=doc["operation_id"],task=t.task.name,
@@ -101,6 +106,17 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
     with pytest.raises(ValueError,match="unbound"):
         queue.prepare(selection,m.sha(selection))
     put(selection,spec)
+    if controls=="first":
+        for bad in (dict(never_submitted=False),dict(ledger_sha256="c"*64),dict(admission="unknown")):
+            put(selection,dict(spec,selected=[dict(spec["selected"][0],**bad)]))
+            with pytest.raises(ValueError):
+                queue.prepare(selection,m.sha(selection))
+        put(selection,spec)
+        storage=root/".paper2simu-local"
+        storage.mkdir()
+        with pytest.raises(ValueError,match="existing history"):
+            queue.prepare(selection,m.sha(selection))
+        storage.rmdir()
     assert queue.prepare(selection,m.sha(selection))==m.sha(reg)
     with pytest.raises(FileExistsError):
         queue.prepare(selection,m.sha(selection))

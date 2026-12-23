@@ -49,6 +49,19 @@ def validate(file, frozen, owner=None):
                 and wf.digest(doc["metrics"]) == ref["metrics_sha256"] and
                 sha(direct(task.parent/doc["paper_file"])) == frozen["paper_sha256"],
                 "missing frozen reference")
+        if owner and name == owner.root.name:
+            require(task == owner.task and identity == owner.identity, "wrong enrollment")
+        if case.get("admission") == "first-managed-v1":
+            require(case.get("never_submitted") is True and
+                    not any(k.startswith("legacy") or k=="ledger_sha256" for k in case)
+                    and not doc.get("revision",{}).get("input_sha256"),
+                    "first admission requires a genuinely unsubmitted operation")
+            if owner is None:
+                require(not (parent/".fyp.sqlite3").exists()
+                        and not (task.parent/".paper2simu-local").exists()
+                        and not campaign.ledger_rows(task), "existing history requires reconciliation")
+            continue
+        require("admission" not in case, "unknown FYP admission")
         legacy = direct(Path(case["legacy_task"]))
         old = wf.read(legacy)
         require(not legacy.is_relative_to(parent) and sha(legacy) == case["legacy_task_sha256"]
@@ -72,8 +85,6 @@ def validate(file, frozen, owner=None):
             key = tuple(job["job_key"][5:7])
             require(key not in jobs and job["deadline_ns"] <= time.time_ns(), "overlap or old clock still open")
             jobs.add(key)
-        if owner and name == owner.root.name:
-            require(task == owner.task and identity == owner.identity, "wrong enrollment")
     require(operations.isdisjoint(j["job_key"][3].strip().casefold()
                                    for j in legacy_jobs), "operation already used")
     if owner:
@@ -90,6 +101,15 @@ def claim_round(parent, frozen, pin):
         db.execute("BEGIN IMMEDIATE")
         keys = [("round",frozen["round_id"])]
         keys.extend(("op",case["operation_id"]) for case in frozen["cases"].values())
+        # A renamed directory or new operation must not turn a recorded case into
+        # a first submission. Audited migrations may still bind a new operation.
+        for case in frozen["cases"].values():
+            if "case_id" in case:
+                case_key=wf.digest(["case",frozen["paper"].strip().casefold(),case["case_id"].strip().casefold()])
+                db.execute("INSERT OR IGNORE INTO owners VALUES(?,?)",(case_key,pin))
+                if case.get("admission")=="first-managed-v1":
+                    require(db.execute("SELECT pin FROM owners WHERE id=?",(case_key,)).fetchone()==(pin,),
+                            "case already registered; reconcile prior history")
         for kind, value in keys:
             key = wf.digest([kind,frozen["paper"].casefold(),value.strip().casefold()])
             db.execute("INSERT OR IGNORE INTO owners VALUES(?,?)",(key,pin))
@@ -247,10 +267,8 @@ def prepare(selection, expected):
     for item in spec["selected"]:
         name=item["directory"]
         require(name not in cases and Path(name).name==name and name not in (".",".."),"duplicate directory")
-        legacy=direct(Path(item["legacy_task"]))
         task=direct(parent/name/item["task"])
-        require(task.parent==parent/name and sha(task)==item["task_sha256"]
-                and sha(legacy)==item["legacy_task_sha256"],"changed task")
+        require(task.parent==parent/name and sha(task)==item["task_sha256"],"changed task")
         cases[name]={k:v for k,v in item.items() if k!="directory"}
     frozen={k:v for k,v in spec.items() if k!="selected"}
     frozen.update(cases=cases,selection_sha256=expected)

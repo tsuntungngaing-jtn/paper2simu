@@ -3,6 +3,14 @@ import sys
 from xml.etree import ElementTree
 
 REQUIRED = {
+    'test_first_fluent252',
+    'test_fyp_managed[first]',
+    'test_worker[25.2]',
+    'test_setup[25.2-0.40.1-relaxation_factor]',
+    'test_autonomous[True-25.2]',
+    'test_stop_receipt[25.2-2-124-True]',
+    'test_stop_receipt[25.2-3-124-False]',
+    'test_stop_receipt[25.2-2-0-False]',
     'test_fyp_managed[False]',
     'test_fyp_managed[True]',
     'test_fyp_managed[reverted]',

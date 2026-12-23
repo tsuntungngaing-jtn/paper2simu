@@ -33,7 +33,9 @@ def build(p,cfg,update):
     if "urf" in cfg:
         from .clinic_urf import validate
         validate(cfg)
-    from .clinic_urf import release
+    from .clinic_urf import release, PROFILES, ALIASES
+    if cfg["version"]=="25.2" and getattr(pyfluent,"__version__",None)!=PROFILES["25.2"][1]:
+        raise ValueError("unverified Fluent 25.2 API")
     path=Path("channel.msh").resolve()
     if "compare" not in cfg:
         update("MESH_CREATED",mesh=write_mesh(p,path))
@@ -42,6 +44,8 @@ def build(p,cfg,update):
         dimension=3,precision="double",processor_count=1,ui_mode=ui,
         cwd=str(path.parent),start_timeout=90,start_watchdog=False)
     try:
+        if cfg["version"]=="25.2" and release(session.get_fluent_version()) not in ALIASES["25.2"]:
+            raise ValueError("unexpected Fluent version")
         update("CONNECTED",ui_mode=ui,route="fluent_pyfluent",api_version=getattr(pyfluent,"__version__",None),
                observed_version=release(session.get_fluent_version()),cores=1,precision="double",start_watchdog=False)
         if "compare" in cfg:

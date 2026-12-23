@@ -4,13 +4,13 @@ from test_clinic import (
 )
 
 
-@pytest.mark.parametrize("v",["23.1","23.1.0","24.2"])
+@pytest.mark.parametrize("v",["23.1","23.1.0","24.2","25.2"])
 def test_worker(v):
     t=fx.Ordinary()
     t.setUp()
     try:
         t.write(dict(t.plan,version=v))
-        script=f"version={v!r}\nlegacy={v!='24.2'}\n"+BODY
+        script=f"version={v!r}\nlegacy={v.startswith('23.')}\n"+BODY
         cmd=[sys.executable,"-B","-I","-c",script,str(fx.ROOT),"solve",script]
         with patch.object(lc,"command",return_value=cmd) as launch:
             code,(r,)=t.invoke()

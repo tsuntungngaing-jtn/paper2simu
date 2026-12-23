@@ -5,7 +5,8 @@ from test_c2 import (
 
 
 @pytest.mark.parametrize("version,api,node",[("23.1","0.37.0","under_relaxation"),
-    ("23.1.0","0.37.0","under_relaxation"),("24.2","0.43.0","relaxation_factor")])
+    ("23.1.0","0.37.0","under_relaxation"),("24.2","0.43.0","relaxation_factor"),
+    ("25.2","0.40.1","relaxation_factor")])
 def test_setup(version,api,node):
     c=fixture.ChannelRebuild()
     c.setUp()

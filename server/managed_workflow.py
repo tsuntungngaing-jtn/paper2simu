@@ -296,6 +296,13 @@ def run(owner):
             return dict(state="EXPIRED",deadline_ns=rows[0]["deadline_ns"])
     else:
         require(owner.cfg["action"]=="RUN_AND_REVIEW","ORIGINAL_LEDGER_REQUIRED")
+        if owner.plan["solver"]=="fluent" and owner.plan["version"]=="25.2":
+            from .vendor_connect import isolated_api
+            from .clinic_urf import PROFILES
+            probe=isolated_api()
+            if probe["api"]!=PROFILES["25.2"][1]:
+                return dict(state="HOLD_PREPARATION",
+                            reason=f"isolated worker needs ansys-fluent-core 0.40.1: {probe}")
     try:
         owner.boot=boot_marker()
     except ValueError:

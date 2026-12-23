@@ -219,6 +219,10 @@ iteration recovery as a physical response sample. Review policy_calls and the
 decision files separately from researcher calls and measured trial decisions.
 ## FYP L1/L2 冻结队列
 
+已获准走受管队列时先按[首次建案与主机选择](../docs/managed-workflow.md#first-managed-admission)区分首次工况和历史迁移。真正从未提交的工况使用 first-managed-v1，不调用旧案审计探测不存在的文件。历史直调、缺回执、已提交或到期均不得改标首次。主机发现、Fluent 插件清单、受管登记和实际求解分别核对。已完成授权及登记的整轮直接调用 managed_queue.py 并跟踪原账。不得用预检代替 workflow_run，也不得改走下列普通队列绕过受管登记。
+
+以下命令仅适用于原本使用普通队列的任务。
+
 每篇共用一个原任务目录和 fyp.json。按登记顺序在 cases 中以任务文件名为键，逐项录入 case_id 和 reference。reference 的 case_id 必须相同，source 标明同图、同工况和统计口径，metrics_sha256 用 server.science_workflow.digest(task["metrics"]) 计算。缺参考保留该行，不拿相邻图值补齐。根字段 paper 与任务一致。任务显式标记 fyp 为 true。先核对登记完整性和原文来源，禁止删除或重排记录。
 
 执行 python scripts/case_flow.py new TASK --execute。先用 resume 观察原 Job，观察窗退出不得清理监督进程。以 .fyp.sqlite3 的 remaining、workflow_complete 和 scientific_pass 分开报告。退出码 3 查当前阻断，124 查原截止，2 查错误。仅按 remaining 首项工作。数值恢复沿用同一物理输入。每轮先用独立重开场反证边界、截面及平均定义，再从原文提出未试的单变量、预测及否证条件。记录原始差值、留退、剩余预算和下一步。使用已有授权的 until_deadline 配置，不能扩大旧授权。各工况完成后对照同一指标随工况的趋势、量纲及物理方向，单列条件校准与反常点。阻断和到期均不可称科学通过。
