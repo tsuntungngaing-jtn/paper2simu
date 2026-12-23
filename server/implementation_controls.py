@@ -17,6 +17,11 @@ def validate(doc, root, plan):
     recipe = (root/plan["recipe"]).read_bytes()
     for c in controls:
         k = c["key"]
+        if "post_physics" in c and (c.get("role")!="resolution"
+                or type(c["post_physics"]) is not int or not c["initial"]<c["post_physics"]<=c["upper"]
+                or doc.get("improvement",{}).get("trial_policy")!="response-v1"
+                or doc.get("improvement",{}).get("pivot_strategy")!="physics-discovery-v1"):
+            raise ValueError("invalid post-physics resolution")
         if k in doc.get("inputs", {}) or not c.get("source") or not re.fullmatch(r"[A-Za-z_]\w*", k):
             raise ValueError("control overlaps physical input or lacks source")
         v = c["initial"]
@@ -58,6 +63,17 @@ def choose(doc, out, note, *, physical_trial=False):
     if "residuals" not in latest:
         return None,"DIAGNOSE"
     if physical_trial:
+        plan=latest.get("trial_plan",{})
+        if (latest.get("decision")=="KEEP" and plan.get("state")
+                and latest["events"]["reopen"]=="VERIFIED" and not plan.get("resolution_check")):
+            for c in controls:
+                if "post_physics" not in c or latest["point"][c["key"]]>=c["post_physics"]:
+                    continue
+                point,method=option(out,note,c,latest["point"],c["post_physics"],
+                                    "numerics","RETAINED_RESOLUTION")
+                if point:
+                    note["retained"]=dict(asset=latest["asset"],point=latest["point"],state=plan["state"])
+                    return point,method
         # The physical branch already exhausted or retired resolution trials.
         # REVERT can restore a coarser incumbent. Do not replay its rejected
         # refinement from the original recipe and lose the physical changes.
@@ -86,6 +102,32 @@ def option(out,note,c,center,value,domain,method):
     note["implementation"]=dict(key=k,domain=domain,source=c["source"],method=method,
         input=center[k],output=value,query=evidence["query"],basis="observed mismatch" if domain=="flow" else "numerical sensitivity only")
     return point,method
+
+
+def refine(folder,doc,plan,base,point,note,build):
+    import hashlib
+    from . import science_workflow as wf
+    parent=note["retained"]
+    key=note["field"]
+    c=next(x for x in doc["controls"] if x["key"]==key)
+    if (plan["solver"]!="comsol" or c["role"]!="resolution"
+            or not re.fullmatch("[0-9a-f]{64}",parent["asset"])
+            or not parent["point"][key]<c["post_physics"]<=c["upper"]
+            or point!={**parent["point"],key:c["post_physics"]}
+            or note["trial_plan"]["prior_asset"]!=parent["asset"]
+            or note["trial_plan"]["state"]!=parent["state"]):
+        raise ValueError("invalid retained resolution change")
+    raw=(folder/("repair-"+parent["asset"]+".java")).read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=parent["asset"]:
+        raise ValueError("retained recipe changed")
+    data=revision_assets.java_recipe(raw,{key:parent["point"][key]},point)
+    stamp=hashlib.sha256(data).hexdigest()
+    path=folder/("repair-"+stamp+".java")
+    if build:
+        revision_assets.immutable(path,data)
+    return dict(origin="NEW_FROM_PAPER",parent_sha256=base["input_sha256"],
+                domain="numerics",source="retained resolution "+wf.digest(note),
+                recipe=str(path),sha256=stamp)
 
 
 def enrich(root,doc,note):

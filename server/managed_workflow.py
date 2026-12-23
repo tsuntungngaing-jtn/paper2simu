@@ -15,6 +15,16 @@ from .managed_job import require
 from .windows_job import lock_input
 
 
+def _submitted(task,owner=None):
+    from .unreleased_revision import submitted
+    raw=campaign.ledger_rows(task)
+    rows=submitted(task.parent,raw)
+    if owner is not None:
+        from .unreleased_revision import excluded_points
+        owner.excluded_points=excluded_points(raw)
+    return rows
+
+
 def account():
     import win32api, win32con, win32security as sec
     token = sec.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
@@ -281,7 +291,7 @@ def run(owner):
     owner.in_preflight=True
     task=owner.task
     doc=wf.read(task)
-    rows=campaign.ledger_rows(task)
+    rows=_submitted(task,owner)
     if len(rows)==1 and progress.unreleased(owner,rows[0]):
         rows=[]
     if rows:
@@ -333,7 +343,7 @@ def run(owner):
             report,_=wf.run(task,False)
         else:
             report, _=wf.run(task,execute=not rows,built=False)
-        current=campaign.ledger_rows(task)
+        current=_submitted(task)
         result=dict(state=report["verdict"],native_state=report["native_state"],
                     baseline_verdict=report["verdict"],deadline_ns=report.get("deadline_ns"))
         if not current or report["native_state"]!="CLOSED":
@@ -405,7 +415,7 @@ def run(owner):
                 drill.ensure(task)
         managed_job.check_open()
         follow=wf.continue_authorized(task,report,True)
-        for row in campaign.ledger_rows(task):
+        for row in _submitted(task):
             if row["terminal_sha256"]!=owner.parent:
                 owner.check(row,base)
         return dict(result,state=follow["state"],correction=follow)
@@ -440,7 +450,7 @@ class Service:
     def stopped(self,owner):
         # Only report a witnessed interruption in this enrollment and request.
         if owner is not None:
-            rows=campaign.ledger_rows(owner.task)
+            rows=_submitted(owner.task)
             if rows:
                 row=rows[-1]
                 current=getattr(owner,"current_row",{})
@@ -485,9 +495,10 @@ class Service:
         return run(owner)
 
     def drive(self,owner):
+        from .review_evidence import refresh
         owner.entry=self.entry
         prior=progress.receipt(owner)
-        rows=campaign.ledger_rows(owner.task)
+        rows=_submitted(owner.task)
         if rows:
             if rows[-1]["state"] not in ("CLOSED","FAILED","TIMEOUT"):
                 return progress.status(owner)
@@ -499,8 +510,11 @@ class Service:
             if control["case_complete"]:
                 return progress.status(owner)
             if (control["step"] in ("HOLD_EVIDENCE","HOLD_BUDGET")
-                    and control["deadline_ns"] and time.time_ns()<control["deadline_ns"]):
+                    and control["deadline_ns"] and time.time_ns()<control["deadline_ns"]
+                    and not refresh(owner,rows,prior)):
                 return progress.status(owner)
+        elif rows and not expired(rows[0]):
+            refresh(owner,rows,None)
         progress.checkpoint(owner,"DISPATCH",prior_submissions=sum(r.get("submissions",0) for r in rows))
         try:
             result=self.dispatch(owner)
@@ -509,7 +523,7 @@ class Service:
             result=dict(state="HOLD_APPROVAL" if pending else "HOLD_RECONCILE",reason=str(exc),
                         failure=progress.failure(exc,"workflow_run"))
         try:
-            rows=campaign.ledger_rows(owner.task)
+            rows=_submitted(owner.task)
             native=progress.observe(owner,rows)
         except Exception as exc:
             native=dict(phase="UNVERIFIED")
@@ -517,6 +531,7 @@ class Service:
                         original_error=result.get("reason"),original_failure=result.get("failure"))
         control=progress.action(result,native)
         record=progress.checkpoint(owner,control["step"],state=result["state"],control=control,
+                                   review_key=wf.digest([1,getattr(owner,"supplement",None)]),
                                    ledger=wf.digest(rows),observation=native,failure=result.get("failure"),
                                    remaining=result.get("remaining"),workflow_complete=result.get("workflow_complete"),
                                    scientific_pass=result.get("scientific_pass"),
@@ -649,7 +664,7 @@ def prepare(task, output, *, peer=None, original=None, drill=False):
     if original:
         prior=Path(original).resolve(strict=True)
         old=wf.read(prior)
-        base=campaign.ledger_rows(task)[0]
+        base=_submitted(task)[0]
         require(base.get("s09_profile")==sha(prior),"WRONG_ORIGINAL_OWNER")
         cfg.update(action="RESUME_ONLY",original_enrollment=str(prior),original_sha256=sha(prior),
                    parent_terminal_sha256=base["terminal_sha256"],operation_id=old["operation_id"])

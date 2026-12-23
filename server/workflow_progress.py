@@ -157,6 +157,8 @@ def action(result, native):
         step = "RECOVER_RESEARCH_TOOL"
     elif follow.get("state") == "INSUFFICIENT_TIME":
         step = "HOLD_BUDGET"
+    elif closed and follow.get("state")=="REVIEW_FAILED_BUILD":
+        step = "REVIEW_FAILED_BUILD"
     elif follow.get("state") in ("NO_BOUND_TRIAL","NO_FURTHER_SUPPORTED_CONTROL",
                              "CONTROL_ALREADY_TRIED","NO_RELEVANT_REFERENCE","SOURCE_CONFLICT"):
         step = "HOLD_EVIDENCE"
@@ -175,7 +177,8 @@ def action(result, native):
 
 
 def status(owner):
-    rows = campaign.ledger_rows(owner.task)
+    from .unreleased_revision import submitted
+    rows = submitted(owner.root,campaign.ledger_rows(owner.task))
     record = receipt(owner)
     native = observe(owner, rows)
     phase = native["phase"]

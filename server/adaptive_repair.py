@@ -263,6 +263,9 @@ def materialize(root, folder, doc, report, plan, base, point, contract, note, bu
     if note["method"]=="PHYSICAL_DISCOVERY":
         from .physical_models import rebuild
         return rebuild(root,folder,doc,report,plan,base,point,contract,note,build)
+    if note["method"]=="RETAINED_RESOLUTION":
+        from .implementation_controls import refine
+        return refine(folder,doc,plan,base,point,note,build)
     numeric = note["method"]=="NUMERICAL_REBUILD"
     field = "iterations" if numeric else note["field"]
     item = dict(origin="NEW_FROM_PAPER", parent_sha256=base["input_sha256"],

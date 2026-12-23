@@ -297,8 +297,9 @@ def run(path, report, folder, doc, out, finish, execute):
         if limit!="until_deadline" and len(seen)>=limit:
             return finish("BUDGET_EXHAUSTED")
         budget = estimate+int(reserve*10**9)
+        paired = discover and controls and enabled(doc) and not study
         out["comparable_trial_s"]=estimate/1e9
-        if not replay and left<=budget and (auto or not enabled(doc)):
+        if not replay and left<=budget and (auto or not enabled(doc)) and not paired:
             return finish("INSUFFICIENT_TIME")
         issues = [v["domain"] for v in trial.get("diagnosis",[])]
         if trial["events"]["termination"]=="LIMIT_UNCONFIRMED":
@@ -384,6 +385,8 @@ def run(path, report, folder, doc, out, finish, execute):
                 impl.enrich(root,doc,note)
                 physical_trial = stamp in generated_plans
                 point,method=impl.choose(doc,out,note,physical_trial=physical_trial)
+                if paired and point and point in getattr(managed_job.binding.get(),"excluded_points",{}).get(stamp,[]):
+                    point,method=None,"CONTROL_ALREADY_TRIED"
                 exhausted_control=(enabled(doc) and not error and not point and not note["unresolved"]
                     and not trial.get("diagnosis") and out["best"] and
                     (method in ("NO_FURTHER_SUPPORTED_CONTROL","CONTROL_ALREADY_TRIED")
@@ -398,6 +401,16 @@ def run(path, report, folder, doc, out, finish, execute):
                         return finish("DIAGNOSE",reason="Resolve saved score or measurement mismatch")
                 selected_control=(physical_trial or point is not None
                                   or method!="NO_FURTHER_SUPPORTED_CONTROL" or not note["fields"])
+            if paired and exhausted_control:
+                from .trial_budget import select
+                try:
+                    budget=select(folder,contract,doc,out,[base,*rows[:len(seen)]],
+                                  int(reserve*10**9),budget,left,replay,execute)
+                except (OSError,ValueError,KeyError,TypeError) as exc:
+                    return finish("REVISION_MISMATCH", reason=str(exc)[:240])
+                out["comparable_trial_s"]=(budget-int(reserve*10**9))/1e9
+            if paired and not replay and managed_job.remaining(end)<=budget:
+                return finish("INSUFFICIENT_TIME")
             if (discover and not controls and not study and not error and not note["unresolved"]
                     and all(trial["point"].get(k)==v for k,v in note["locked"].items())):
                 point,method=None,"DISCOVER"
@@ -528,6 +541,11 @@ def run(path, report, folder, doc, out, finish, execute):
                     prediction=routing.get("prediction", "Resolve observed discrepancy: "+method),
                     falsifier=routing.get("falsifier", "Unresolved discrepancy or invalid reopened result"),
                     next_check=routing.get("next_check"))
+                if method=="RETAINED_RESOLUTION":
+                    note["trial_plan"].update(resolution_check=True,field=note["field"],
+                        state=note["retained"]["state"],mechanism="resolution sensitivity",
+                        prediction="Retained physical response persists after refinement",
+                        falsifier="Reopened signed discrepancy changes sign or grows")
             note.update(contract=contract,point=point,method=method)
             record = folder/("decision-"+wf.digest(note)+".json")
             if replay and not record.is_file():
@@ -563,7 +581,7 @@ def run(path, report, folder, doc, out, finish, execute):
             addition = candidates(root,doc,plan,base,item)
             require(item["sha256"] not in pool,"duplicate generated input")
             pool.update(addition)
-            if pivot:
+            if pivot or method=="RETAINED_RESOLUTION":
                 generated_plans[item["sha256"]]=note["trial_plan"]
             if replay:
                 row = rows[len(seen)]
@@ -613,6 +631,10 @@ def run(path, report, folder, doc, out, finish, execute):
         if receipt["state"] not in ("CLOSED","FAILED","REPLAY"):
             return finish(receipt["state"])
         _,rows = loop.history(root,plan)
+        if (discover and not receipt["new_submissions"] and receipt["state"]=="FAILED"
+                and receipt.get("revision",{}).get("unreleased_sha256")
+                and receipt["revision"].get("attempted_point")==point and len(rows)==len(seen)):
+            return finish("REVIEW_FAILED_BUILD", reason="Verified zero submissions. Exclude the failed point.")
         if len(rows)<=len(seen) or rows[len(seen)]["input_sha256"]!=target:
             return finish("RECONCILE_LEDGER")
         row = rows[len(seen)]

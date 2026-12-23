@@ -10,6 +10,8 @@ metadata:
 
 # Paper2Simu — solver execution
 
+Before freezing a comparison, inspect authorized author MPH files with [native history](../docs/native-history.md). Compare the actions before the relevant compute and evaluation with the final model tree. Record any uncertainty about the published statistic. During managed 024 correction follow [continuous review](../docs/continuous-review.md) and [trial budgeting](../docs/trial-budget.md). On a veto, investigate another mechanism. On an evidence hold, assign read-only evidence collection immediately. Polling alone does not satisfy that step. Keep the same case deadline, original scoring, independent reopen and per-metric strict <15% test.
+
 Use the 024 workflow for acceptance. Before submission record the user's requested outcomes and the paper evidence for each case, series, unit, statistic, time window and denominator. Keep inferred targets explicitly provisional and report auxiliary comparisons separately. Never turn agent-selected sample points, transformed variables or solver iteration counts into user requirements. Only frozen in-scope metrics drive scientific scoring and correction. A diagnostic discrepancy alone cannot overturn a pass or trigger another solve.
 
 This is the canonical skill entrypoint. Root and ComsoFlent entries route here without additional acceptance policy. Preserve original attribution in NOTICE.md and LICENSE. This external agent harness is not an official solver product and does not install a Fluent connector.

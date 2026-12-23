@@ -107,6 +107,8 @@ def perform(db, key, row, parent, storage, plan):
         row["save_receipt_present"] = (Path(row["folder"]) / "saved.json").is_file()
     from .clinic_reconcile import seal
     seal(row)
+    from . import unreleased_revision
+    unreleased_revision.seal(row)
     persist()
 
 
@@ -274,6 +276,12 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
             if exists
             else []
         )
+        from .unreleased_revision import submitted
+        raw_history=history
+        history=submitted(parent,[base,*raw_history])[1:]
+        if any(r.get("workflow_owner") and not r.get("submissions")
+               and r["input_sha256"]==stamp for r in raw_history):
+            raise ValueError("FAILED_BUILD_REQUIRES_CHANGED_INPUT")
         total = 1 + sum(row["submissions"] for row in history)
         same = next((r for r in history if r["input_sha256"] == stamp), None)
         active = next(
@@ -378,6 +386,8 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
             row["correction_contract"] = contract
             row["parent_state"] = base["state"]
             row["parent_binding"] = correction[2]
+            if len(correction)==9:
+                row["attempted_point"]=correction[6]
         if base.get("watch_end_tick") is not None:
             row["watch_end_tick"]=managed_job.ceiling(base)
             if time.perf_counter_ns()>=row["watch_end_tick"]:raise TimeoutError("original clock expired")
