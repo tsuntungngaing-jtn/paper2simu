@@ -39,7 +39,7 @@ def validate(doc, root, plan):
     revision_assets.java_recipe(recipe,initial(doc),initial(doc))
 
 
-def choose(doc, out, note):
+def choose(doc, out, note, *, physical_trial=False):
     """Do not score a boundary violation or infer a correction from a missing measurement."""
     from .science_inputs import lookup
     latest = out["history"][-1]
@@ -57,6 +57,11 @@ def choose(doc, out, note):
         return None,"DIAGNOSE"
     if "residuals" not in latest:
         return None,"DIAGNOSE"
+    if physical_trial:
+        # The physical branch already exhausted or retired resolution trials.
+        # REVERT can restore a coarser incumbent. Do not replay its rejected
+        # refinement from the original recipe and lose the physical changes.
+        return None,"NO_FURTHER_SUPPORTED_CONTROL"
     from .trial_policy import enabled, control_plateau
     if enabled(doc) and control_plateau(out["history"], controls):
         note["response_policy"] = dict(route="review_definition",

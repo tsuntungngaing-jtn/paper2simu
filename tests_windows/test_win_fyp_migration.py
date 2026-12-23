@@ -8,7 +8,7 @@ from test_case_revision import synthetic_stop
 from server import discovery, java_study_stop, research_agent
 
 
-@pytest.mark.parametrize("controls",[False,True])
+@pytest.mark.parametrize("controls",[False,True,"reverted"])
 def test_fyp_managed(tmp_path,monkeypatch,request,controls):
     parent=tmp_path/"round"
     parent.mkdir()
@@ -43,7 +43,11 @@ def test_fyp_managed(tmp_path,monkeypatch,request,controls):
     script=CHILD[:CHILD.index("v=float(")]+'''source=Path("NativeRecipe.java").read_text()
 temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]" in source else "130"
 '''+CHILD[CHILD.index("sys.argv[2]="):]
-    if controls:
+    if controls=="reverted":
+        # Synthetic scalar with the observed Re100 error shape, not a Darcy calculation.
+        script=script.replace('else "130"', 'else "483.378" if "*/2.0;" in source else "477.939"')
+        script=script.replace('else "131"', 'else "485"')
+    elif controls:
         script=script.replace('else "130"', 'else "121.19" if "*/2.0;" in source else "121.2015"')
     cmd=[sys.executable,"-I","-B","-c",script,str(fx.fx.ROOT),
          fx.fx.JAVA.replace("mean_temperature_K","bulk"),READER.replace("mean_temperature_K","bulk")]
@@ -55,6 +59,8 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
             return dict(scope_matches=True,consistent=True,unfrozen=True,no_double_count=True,reason="fixture")
         proposal=hypothesis(False)
         calls.append(len(ctx["history"]))
+        if controls=="reverted":
+            assert ctx["anchor"]["grid"]==1 and ctx["history"][1]["decision"]=="REVERT"
         if len(calls)==1:
             proposal=dict(proposal,kind="boundary",parameters=[],mechanism="supply",
                           quote="Alternative net flux 9500 W/m2.",expected_value=120 if controls else 123.5,
@@ -119,7 +125,7 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
     service.disconnect()  # observer EOF after acceptance does not cancel the Job
     result=service.future.result()
     print(result.get("state"),result.get("reason"),calls)
-    assert result["state"]=="CONDITIONAL_PASS",result
+    assert result["state"]=="CONDITIONAL_PASS",(result.get("native"),result.get("case",{}).get("missing"))
     assert result["remaining"]==["Re100","Re500","Re800","Re1000"] and not result["workflow_complete"]
     assert calls==([2,3] if controls else [1,2])
     assert result["request"]["entry"]=="mcp.workflow_run"
@@ -127,14 +133,29 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
     if controls:
         assert result["native"]["correction"]["control_review"]["same_scores"]
         history=result["case"]["rounds"]
-        assert float(history[0]["scores"]["bulk"]["error"])==pytest.approx(.1543)
+        if controls=="reverted":
+            assert [float(t["scores"]["bulk"]["error"]) for t in history[:2]]==pytest.approx([3.5518,3.6036])
+            assert [t["decision"] for t in history]==["KEEP","REVERT","REVERT","KEEP"]
+            assert history[1]["selected_after"]==history[0]["asset"]==history[2]["selected_after"]
+        else:
+            assert float(history[0]["scores"]["bulk"]["error"])==pytest.approx(.1543)
         assert history[-1]["test_result"] and history[-2]["test_result"]
     assert [r["decision"] for r in result["case"]["rounds"]][-2:]==["REVERT","KEEP"]
     rows=m.campaign.ledger_rows(t.task)
-    assert len(rows)==3+int(controls) and all(r["independent_sha256"] for r in rows)
+    assert len(rows)==(4 if controls else 3) and all(r["independent_sha256"] for r in rows)
+    assert len({r["first_submit_ns"] for r in rows})==1
+    assert all(r["state"]=="CLOSED" and r["submissions"]==1 and
+               r["exit_code"]==r["active_at_close"]==0 and r["guard"]["state"]=="DISARMED"
+               for r in rows)
     if controls:
         from pathlib import Path
-        assert all("*/2.0;" in (Path(r["folder"])/"NativeRecipe.java").read_text() for r in rows[1:])
+        recipes=[(Path(r["folder"])/"NativeRecipe.java").read_text() for r in rows]
+        assert "*/2.0;" in recipes[1]
+        if controls=="reverted":
+            assert all("*/1;" in source for source in recipes[2:])
+            assert "9500[W/m^2]" in recipes[2] and "(10[W/(m^2*K)])" in recipes[3]
+        else:
+            assert all("*/2.0;" in source for source in recipes[2:])
     assert len({r["deadline_ns"] for r in rows})==1
     import sqlite3
     from contextlib import closing

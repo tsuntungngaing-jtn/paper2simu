@@ -5,6 +5,7 @@ from xml.etree import ElementTree
 REQUIRED = {
     'test_fyp_managed[False]',
     'test_fyp_managed[True]',
+    'test_fyp_managed[reverted]',
     'test_loop[archive]',
     'test_autonomous[False-24.2]',
     'test_autonomous[True-23.1.0]',

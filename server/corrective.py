@@ -382,7 +382,8 @@ def run(path, report, folder, doc, out, finish, execute):
             exhausted_control=False
             if controls:
                 impl.enrich(root,doc,note)
-                point,method=impl.choose(doc,out,note)
+                physical_trial = stamp in generated_plans
+                point,method=impl.choose(doc,out,note,physical_trial=physical_trial)
                 exhausted_control=(enabled(doc) and not error and not point and not note["unresolved"]
                     and not trial.get("diagnosis") and out["best"] and
                     (method in ("NO_FURTHER_SUPPORTED_CONTROL","CONTROL_ALREADY_TRIED")
@@ -395,7 +396,8 @@ def run(path, report, folder, doc, out, finish, execute):
                         adjustable=sorted(note["fields"]),reopen=trial["events"]["reopen"])
                     if findings or scores!=trial["scores"] or trial["events"]["reopen"]!="VERIFIED":
                         return finish("DIAGNOSE",reason="Resolve saved score or measurement mismatch")
-                selected_control=point is not None or method!="NO_FURTHER_SUPPORTED_CONTROL" or not note["fields"]
+                selected_control=(physical_trial or point is not None
+                                  or method!="NO_FURTHER_SUPPORTED_CONTROL" or not note["fields"])
             if (discover and not controls and not study and not error and not note["unresolved"]
                     and all(trial["point"].get(k)==v for k,v in note["locked"].items())):
                 point,method=None,"DISCOVER"
