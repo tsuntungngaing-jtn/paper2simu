@@ -219,6 +219,8 @@ iteration recovery as a physical response sample. Review policy_calls and the
 decision files separately from researcher calls and measured trial decisions.
 ## FYP L1/L2 冻结队列
 
+已获独立版本授权、位于 .paper2simu-comparisons 下且有本实验 fyp.json 的工况，使用[冻结版本比较](../docs/managed-workflow.md#frozen-version-comparisons)。COMPARISON_READY 仅是预检。执行 compare --execute 或使用同一实验登记的 workflow_run，首投后沿原入口、原模型和原钟纠偏，禁止改走 new、换 owner 或重投旧案。旧版本包与运行代码不一致时保留旧授权和证据，核实新版本选择后才执行。
+
 对于已由独立版本实验消费的旧 Fluent SUBMITTED，先用 [比较实验原账复核](../docs/managed-workflow.md#consumed-comparison-proof) 的 managed_queue.py --pair-audit 读取消费方登记。按实验目录、原账和证明区分同 operation，不得继承其他 Job 的终态。仅队列顺序可解除阻塞，禁止重投或按通过计数。
 
 原生直调历史缺少受管账本时，先按[原始证据接续](../docs/managed-workflow.md#direct-native-history)执行 managed_queue.py --history。核对独立读回、失败重试、原模型摘要及原始时钟，重算各指标和响应差值，回报已否证的解释及下一条可检验依据。不得反复查询不存在的旧 task.json。诊断回执不授予求解权、不得冒充受管终态或重启过期任务。直管预制输入可用同节三维网格路径，须区分可查询许可、真实签出和已保存原生算例。

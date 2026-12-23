@@ -20,7 +20,7 @@ class Compare(unittest.TestCase):
         r = self.r = fx.Revisions()
         r.setUp()
         self.addCleanup(r.doCleanups)
-        self.fluent=self._testMethodName=="test_legacy_sibling"
+        self.fluent=self._testMethodName in ("test_legacy_sibling","test_fyp_compare","test_fyp_compare_mcp")
         if self.fluent:
             r.f.write(dict(r.f.plan,case_id="P008"))
         r.baseline(not self.fluent)
@@ -111,6 +111,121 @@ class Compare(unittest.TestCase):
         self.prepare("new-label")
         with self.assertRaisesRegex(ValueError,"duplicate"):
             case_flow.run("compare",self.task,True)
+
+    def frozen(self):
+        doc=wf.read(self.task)
+        manifest=self.folder/"fyp.json"
+        case=dict(case_id=doc["case_id"],operation_id=doc["operation_id"],
+                  reference=dict(case_id=doc["case_id"],source="fixture",
+                                 metrics_sha256=wf.digest(doc["metrics"])))
+        manifest.write_text(json.dumps(dict(paper=doc["paper"],cases={self.task.name:case})))
+        return manifest
+
+    def test_fyp_compare(self):
+        import contextlib, io
+        from server import fyp
+        self.frozen()
+        def execute():
+            buf=io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code=case_flow.main(["compare",str(self.task),"--execute"])
+            return code,json.loads(buf.getvalue())
+        with patch.object(local,"command",return_value=self.r.cmd) as launch:
+            self.assertEqual(self.cli()[1]["state"],"COMPARISON_READY")
+            with self.assertRaisesRegex(ValueError,"require compare"):
+                fyp.dispatch(case_flow.run,"new",self.task,True,None)
+            grant=wf.read(self.auth)
+            self.auth.write_text(json.dumps(dict(grant,authorized=False)))
+            self.assertEqual(execute()[0],2)
+            launch.assert_not_called()
+            self.assertFalse(vc._ledger(self.folder).exists())
+            self.auth.write_text(json.dumps(grant))
+            code,out=execute()
+            self.assertNotEqual(code,2,out)
+            self.assertEqual(out["native"]["new_submissions"],1)
+            self.assertEqual(out["native"]["state"],"CLOSED")
+            self.assertEqual(out["case"]["deadline_ns"]-out["case"]["first_submit_ns"],local.FOUR_HOURS_NS)
+            code,replay=execute()
+            if out["case"]["complete"]:
+                self.assertIn("no resubmission",replay["error"])
+            else:
+                self.assertEqual(replay["native"]["new_submissions"],0,replay)
+                self.assertEqual(replay["case"]["deadline_ns"],out["case"]["deadline_ns"])
+            launch.assert_called_once()
+
+    def test_fyp_compare_mcp(self):
+        import asyncio
+        from server import managed_workflow as m, study_stop
+        from test_improve_case import Loop
+        t=Loop()
+        t.setUp()
+        self.addCleanup(t.doCleanups)
+        doc=wf.read(self.task)
+        for key in ("inputs","metrics","diagnosis","revision","improvement"):
+            doc[key]=t.doc[key]
+        doc["metrics"]["bulk"]=doc["metrics"].pop("mean_temperature_K")
+        doc["improvement"]["trial_policy"]="response-v1"
+        doc["ordinary_recovery"]=True
+        doc["revision"]["stop_receipt"]="stop-drill/stop.json"
+        pool=doc["improvement"]["prepared"]=[]
+        for index,point in enumerate((0.2,0.8)):
+            candidate=self.folder/f"candidate{index}.cas.h5"
+            candidate.write_bytes(b"new" if index==0 else b"other")
+            pool.append(dict(point={"r":point},case=candidate.name,sha256=local.fr._hash(candidate),
+                             source="fixture",origin="NEW_FROM_PAPER",parent_sha256=local.fr._hash(self.asset)))
+        self.task.write_text(json.dumps(doc))
+        self.auth.write_text(json.dumps(dict(wf.read(self.auth),metrics_sha256=wf.digest(doc["metrics"]))))
+        self.frozen()
+        def drill(path):
+            base,=local.run(self.plan,status=True)
+            folder=self.folder/"stop-drill"
+            folder.mkdir()
+            fx.synthetic_stop(folder,base,wf.read(self.r.proof))
+            (folder/"proof.json").rename(folder/"stop.json")
+        script = fx.fixtures.FLUENT.replace(
+            "session.rp_vars.return_value=12",
+            """session.rp_vars.side_effect=[0,3] if sys.argv[2]=="solve" else [3,3]
+def register(cb):
+    session.settings.solution.run_calculation.iterate.side_effect=lambda **kwargs: cb("! 3 solution is converged")
+    return 1
+session.transcript.register_callback.side_effect=register""",
+        ).replace(
+            '{"bulk":[298]}',
+            '{"bulk":[100 if Path("current.cas.h5").read_bytes()==b"new" else 150]}',
+        )
+        cmd=[sys.executable,"-I","-B","-c",script,str(fx.fixtures.ROOT),"solve",script]
+        with (patch.object(m,"boot_marker",return_value=dict(record=1,started_ns=1)),
+              patch.object(study_stop,"ensure",drill),
+              patch.object(local,"command",return_value=cmd) as launch):
+            wf.run(self.task,False,True)
+            file=self.root/"host.json"
+            key=m.prepare(self.task,file,drill=True)
+            service=m.Service(file,key)
+            self.addCleanup(service.disconnect)
+            api=m.create(service)
+            args=dict(operation_id="p008",enrollment_sha256=key)
+            self.assertIn("QUEUED_ONLY",str(asyncio.run(api.call_tool("workflow_run",args))))
+            result=service.future.result(timeout=80)
+            self.assertEqual(result["state"],"CONDITIONAL_PASS",str(result)[:1200])
+            rows=m.campaign.ledger_rows(self.task)
+            self.assertGreater(len(rows),1)
+            self.assertTrue(all(r["deadline_ns"]==rows[0]["deadline_ns"] and
+                                r["workflow_owner"]==key and r["active_at_close"]==0 for r in rows))
+            self.assertTrue(result["case"]["complete"])
+            self.assertEqual(result["case"]["rounds"][-1]["decision"],"KEEP")
+            self.assertEqual(result["case"]["owner"],key)
+            self.assertTrue(result["workflow_complete"])
+            self.assertTrue(all(r["terminal_sha256"] for r in rows))
+            from scripts import managed_queue
+            # A fresh stdio host reads the sealed result, never the simulated
+            # vendor command from this process. It must not issue a second Job.
+            self.assertEqual(asyncio.run(managed_queue.supervise([(file,key)],once=True)),0)
+            calls=launch.call_count
+            asyncio.run(api.call_tool("workflow_status",args))
+            asyncio.run(api.call_tool("workflow_run",args))
+            service.future.result(timeout=30)
+            self.assertEqual(launch.call_count,calls)
+            self.assertEqual(rows,m.campaign.ledger_rows(self.task))
 
     def test_bound(self):
         original=wf.read(self.auth)

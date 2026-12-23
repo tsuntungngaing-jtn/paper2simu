@@ -276,7 +276,9 @@ def compare(path, doc, plan, execute):
         if not execute:
             return dict(result,state="COMPARISON_READY")
         # The existing workflow validates the build before the durable reservation.
-        prepared, folder = science.run(path,False,True)
+        from .managed_job import binding as workflow_owner
+        # Enrolled inputs include a locked build.json. Revalidate without replacing it.
+        prepared, folder = science.run(path,False,workflow_owner.get() is None)
         if prepared["binding"]["asset_sha256"] != binding["built_sha256"]:
             raise ValueError("comparison asset changed")
         if proofs:

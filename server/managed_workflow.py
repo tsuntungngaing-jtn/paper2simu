@@ -223,6 +223,9 @@ def enrolled(file, key, operation):
             files[path]=stamp
         task=root/cfg["task"]
         require(task in files and task.parent==root, "UNBOUND_TASK")
+        if "comparison_fyp_sha256" in cfg:
+            require("fyp_sha256" not in cfg and cfg["action"]=="RUN_AND_REVIEW"
+                    and files[root/"fyp.json"]==cfg["comparison_fyp_sha256"], "UNBOUND_COMPARISON")
         doc=wf.read(task)
         plan_path=root/doc["plan"]
         require(plan_path in files and plan_path.parent==root and not doc.get("environment_block")
@@ -233,6 +236,7 @@ def enrolled(file, key, operation):
             require(proof.resolve().is_relative_to(root), "UNSAFE_STOP_PATH")
         lc.selected(task)
         plan,=lc.selected(plan_path)
+        require(("experiment_id" in plan)==("comparison_fyp_sha256" in cfg), "WRONG_COMPARISON_ROUTE")
         owner=Enrollment(cfg,key,root,task,plan)
         require(owner.identity==lc.identity(doc)==lc.identity(cfg) and plan["solver"] in ("comsol","fluent"),
                 "IDENTITY")
@@ -322,7 +326,13 @@ def run(owner):
         if rows and expired(rows[0]):
             return dict(state="EXPIRED",deadline_ns=rows[0]["deadline_ns"])
         managed_job.check_open()
-        report, _=wf.run(task,execute=not rows,built=False)
+        if "comparison_fyp_sha256" in owner.cfg and not rows:
+            from .version_comparison import compare
+            receipt=compare(task,doc,owner.plan,True)
+            require(receipt["new_submissions"]==1, "COMPARISON_NOT_RELEASED")
+            report,_=wf.run(task,False)
+        else:
+            report, _=wf.run(task,execute=not rows,built=False)
         current=campaign.ledger_rows(task)
         result=dict(state=report["verdict"],native_state=report["native_state"],
                     baseline_verdict=report["verdict"],deadline_ns=report.get("deadline_ns"))
@@ -466,6 +476,9 @@ class Service:
                         failure=progress.failure(exc,"workflow_status"),next_action="RECONCILE_ORIGINAL")
 
     def dispatch(self,owner):
+        if "comparison_fyp_sha256" in owner.cfg:
+            from .fyp import dispatch
+            return dispatch(run,"compare",owner.task,True,None,owner=owner)
         if "fyp_sha256" in owner.cfg:
             from .fyp import dispatch
             return dispatch(run,"new",owner.task,True,None,owner=owner)
@@ -614,7 +627,13 @@ def prepare(task, output, *, peer=None, original=None, drill=False):
              action="RUN_AND_REVIEW",task=task.name,root=str(root),r4=uncertainty_plan.enabled(),
              allow_stop_drill=drill)
     from .fyp_managed import register
-    if register(root).exists():
+    if "experiment_id" in plan:
+        from .version_comparison import compare
+        require(not original and not register(root).exists(), "MIXED_COMPARISON_SCOPE")
+        compare(task,doc,plan,False)
+        paths.append(root/"fyp.json")
+        cfg["comparison_fyp_sha256"]=sha(root/"fyp.json")
+    elif register(root).exists():
         cfg["fyp_sha256"]=sha(register(root))
     if "paired_nu" in doc:
         paths.append(root/"nu-setup.json")

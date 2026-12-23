@@ -61,13 +61,20 @@ def decide(base, rows, result, now):
 
 
 def dispatch(run, mode, path, execute, observations, *, owner=None):
-    if owner is not None:
+    if owner is not None and mode!="compare":
+        if mode!="new":
+            raise ValueError("invalid managed FYP mode")
         from .fyp_managed import dispatch as managed_dispatch
         return managed_dispatch(owner,run)
     path = Path(path).resolve()
     root = path.parent
     manifest = root/"fyp.json"
     dbfile = root/".fyp.sqlite3"
+    if owner is not None:
+        from .clinic_approval import sha
+        if (not execute or owner.task!=path or owner.cfg.get("comparison_fyp_sha256")!=sha(manifest)
+                or owner.cfg["action"]!="RUN_AND_REVIEW"):
+            raise ValueError("unbound comparison enrollment")
     if not execute:
         return run(mode,path,execute,observations)
     from .fyp_managed import protect
@@ -95,11 +102,14 @@ def dispatch(run, mode, path, execute, observations, *, owner=None):
         if current!=path.name:
             raise ValueError(f"no resubmission or skip, current={current}")
         def save(event):
+            if owner is not None:
+                event["owner"]=owner.key
             done[path.name]=event
             db.execute("INSERT INTO journal VALUES(?,?,?)",(pin,path.name,json.dumps(event)))
             db.commit()
             closed=all(done.get(k,{}).get("complete") for k in cases)
             return dict(case=event,workflow_complete=closed,
+                        **({"state":event["action"]} if owner is not None else {}),
                         scientific_pass=closed and all(done[k]["physical_pass"] for k in cases),
                         remaining=[k for k in cases if not done.get(k,{}).get("complete")])
         case=cases[path.name]
@@ -111,14 +121,63 @@ def dispatch(run, mode, path, execute, observations, *, owner=None):
         if not ref or ref.get("case_id")!=case["case_id"] or not ref.get("source") or not doc.get("metrics") or ref.get("metrics_sha256")!=wf.digest(doc["metrics"]):
             return save(dict(action="BLOCKED_REFERENCE",missing=case["case_id"],complete=False))
         try:
-            if mode not in ("new","revise"):
-                raise ValueError("use new or revise")
+            if mode not in ("new","revise","compare"):
+                raise ValueError("use new, compare or revise")
             plan,=local.selected(root/doc["plan"])
             if local.identity(plan)!=identity:
                 raise ValueError("plan mismatch")
+            from .version_comparison import HOME
+            if mode=="compare":
+                if (root.parent.name!=HOME or plan.get("experiment_id")!=root.name
+                        or not doc.get("round_evidence") or observations is not None
+                        or local.identity(dict(case,paper=frozen["paper"],
+                            operation_id=case.get("operation_id",identity[2])))!=identity):
+                    raise ValueError("unbound comparison experiment")
+            elif "experiment_id" in plan or root.parent.name.casefold()==HOME:
+                raise ValueError("independent version trials require compare")
             def ledger():
                 return history(root,plan) if (root/".paper2simu-local/cases.sqlite3").exists() else (None,[])
             base,rows=ledger()
+            if mode=="compare":
+                from .case_flow import run as comparison
+                if owner is None and run is not comparison:
+                    raise ValueError("use the original comparison entry")
+                if owner is not None:
+                    from .managed_workflow import run as managed
+                    if run is not managed:
+                        raise ValueError("use the original managed comparison entry")
+                if base:
+                    if (base.get("plan_sha256")!=local.fr.content_digest(plan)
+                            or any(r.get("workflow_owner")!=(owner.key if owner else None) for r in [base,*rows])):
+                        raise ValueError("changed comparison plan or owner")
+                    replay=comparison(mode,path,False,None)
+                    if replay["state"]!="REPLAY":
+                        raise ValueError("missing comparison registration")
+                    check=decide(base,rows,{},time.time_ns())
+                    if check["action"] in ("OBSERVE_ORIGINAL","RECONCILE"):
+                        return save(check)
+                if owner is not None:
+                    result=run(owner)
+                    verdict=dict(verdict=result["state"],improvement=result.get("correction"),
+                                 report=str(owner.folder/"report.md"))
+                elif base:
+                    report,folder=wf.run(path,False)
+                    result=dict(replay,verdict=report["verdict"],report=str(folder/"report.md"))
+                    result["improvement"]=wf.continue_authorized(path,report,time.time_ns()<base["deadline_ns"])
+                    verdict=result
+                else:
+                    result=comparison(mode,path,True,None)
+                    verdict=result
+                base,rows=ledger()
+                if base and owner is not None:
+                    from .fyp_managed import observe
+                    status=observe(owner,[base,*rows])
+                    if status:
+                        verdict=dict(verdict=status)
+                if not base:
+                    return dict(save(dict(action="HOLD_PREPARATION",complete=False,
+                                          missing=result.get("reason") or result["state"])),native=result)
+                return dict(save(decide(base,rows,verdict,time.time_ns())),native=result)
             if base:
                 if base.get("plan_sha256")!=local.fr.content_digest(plan):
                     raise ValueError("changed original plan")

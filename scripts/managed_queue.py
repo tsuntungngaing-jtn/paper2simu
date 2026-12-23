@@ -83,15 +83,30 @@ async def invoke(profile,digest,operation,*,history_output=None):
 
 
 async def supervise(profiles, *, once=False):
-    spec = selection(profiles)
-    entries = spec[-1]
-    while (name := head(*spec)) is not None:
+    # A comparison has its own local task-keyed journal, never a parent
+    # directory enrollment. Its dispatcher alone decides the frozen head.
+    comparison = False
+    if len(profiles)==1:
+        path, digest=profiles[0]
+        profile=direct(Path(path).absolute())
+        require(sha(profile)==digest, "changed host registration")
+        cfg=wf.read(profile)
+        comparison="comparison_fyp_sha256" in cfg
+    if comparison:
+        name=cfg["task"]
+        entries={name:(profile,digest,cfg["operation_id"])}
+    else:
+        spec=selection(profiles)
+        entries=spec[-1]
+    while comparison or (name := head(*spec)) is not None:
         result = await invoke(*entries[name])
         control = result.get("control") or (result.get("request") or {}).get("control",{})
         print(wf.encode(dict(case=name,state=result["state"],step=control.get("step") or result.get("next_action"),
                              reason=result.get("reason") or control.get("reason"),
                              deadline_ns=control.get("deadline_ns"))),flush=True)
-        if head(*spec)!=name:
+        if comparison and result.get("case_complete"):
+            return 0 if result.get("workflow_complete") else 3
+        if not comparison and head(*spec)!=name:
             continue
         if once:
             return 3
@@ -104,7 +119,7 @@ async def supervise(profiles, *, once=False):
         if time.time_ns()>=deadline:
             return 3
         # No mutex, licence or worker held. No repeated diagnoses or new clock.
-        while time.time_ns()<deadline and head(*spec)==name:
+        while time.time_ns()<deadline and (comparison or head(*spec)==name):
             await asyncio.sleep(min(60,max(0,(deadline-time.time_ns())/1e9)))
     return 0
 

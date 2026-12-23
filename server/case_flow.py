@@ -100,7 +100,8 @@ def run(mode, path, execute=False, observations=None):
         # The comparison mutex has been released. Never resubmit a replay.
         if execute and result.get("new_submissions"):
             follow = science.continue_authorized(path, dict(
-                verdict=result["verdict"], submitted=result["new_submissions"]), True)
+                verdict=result["verdict"], native_state=result["native_state"],
+                submitted=result["new_submissions"]), True)
             if follow:
                 result["improvement"] = follow
         return result

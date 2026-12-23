@@ -177,3 +177,35 @@ The consumer must be independently closed and empty. The expired sibling remains
 The campaign saves a separate nonoverlap entry and never dispatches this sibling.
 A changed proof stops replay. A successful scheduling audit grants no launch authority, migration,
 scientific score or new comparison. An enrolled FYP round still needs its own original registrations and terminal chains.
+
+## Frozen version comparisons
+
+A host-authorized independent version experiment lives in its original project's
+`.paper2simu-comparisons/<experiment_id>` with a task-keyed local fyp.json.
+Its local selection is separate from a directory-keyed parent FYP enrollment.
+Keep the exact frozen case, operation, metric digest, order, model inputs and parent Job.
+A version package must match the active checkout. Never update a digest to make an
+old grant look current. For an authorized new version, preserve the old package,
+selection and evidence, and bind the matching package to the independently selected
+unsubmitted experiment. Keep every prepared candidate bound to its parent SHA and source.
+Do not relabel a completed or ambiguous experiment.
+
+Use `python scripts/case_flow.py compare TASK` to check the original grant.
+COMPARISON_READY has no clock. With execution authority, use one route:
+
+* The case CLI uses `python scripts/case_flow.py compare TASK --execute`.
+  Re-enter this same command for the original comparison. Execution verifies the frozen
+  reference and selection, version archive, parent, siblings and unique asset. The first
+  launch enters the native supervisor. Authorized revisions run after the pair lock releases.
+* For the enrolled host use the existing reviewed build and
+  `python -m server.managed_workflow TASK PROFILE` outside the experiment for PROFILE.
+  Include --drill only for an already authorized stop drill. The host pins local fyp.json
+  and the build. Run `python scripts/managed_queue.py --profile PROFILE SHA256` with
+  this single comparison enrollment. The same workflow_run and workflow_status tools
+  own subsequent recovery. Do not switch an existing Job between owners.
+
+A previous BLOCKED_REVIEW before reservation does not start a clock. A registry without
+its submitted native ledger must be reconciled. A completed comparison cannot launch again.
+Inspect the journal and native terminal evidence for the original release, exit, independent
+reopen, scoring and KEEP/REVERT decisions. An outstanding review, active Job or missing
+evidence keeps the point pending. The next selected experiment retains its own grant.
