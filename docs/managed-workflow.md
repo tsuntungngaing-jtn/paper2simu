@@ -97,6 +97,27 @@ absolute deadline. Missing processes or elapsed time cannot establish a terminal
 state. Review the independent guard, terminal, saved data and reopen evidence.
 Never edit the ledger or use this report to authorize another submission.
 
+## Direct native history
+
+When the original run used direct Java, use the host's existing evidence instead of probing a nonexistent migration database. Keep the profile and new receipt together outside the evidence directory. Run the following command on the original host with the reviewed profile hash.
+
+```text
+python scripts/managed_queue.py --history PROFILE.json SHA256 REVIEW.json
+```
+
+This mode routes workflow_run and workflow_status through a separate analysis-only MCP service. It cannot dispatch a vendor process. The history identifier is derived from the profile hash and never used as a solver operation. Source scripts are hashed as data. No historical file or registration is edited. A repeated request verifies the same evidence and receipt. Changed evidence, missing phases, residue or a changed clock require reconciliation. Keep earlier snapshots when updating evidence.
+
+The direct-java-history-v1 JSON profile contains host, paper, absolute root, index CSV filename, reference filename, sources (filename to SHA-256), optional launch_sources, cases (one entry per exact CSV id), and clocks (case_id to original path and sha256). Each case has case_id, ordered journals and readback. Each journal alternates time/pid/deadline/mode/cmd with time/exit/active. The .clock in the model directory's parent records original epoch seconds. The exact deadline is shared by every trial of that case. Keep all retries. See tests/test_native_history.py for an executable minimal fixture.
+
+* For kind outer-port, use id, path, sha256, pid, read_pid, Q and ref columns with a JSON reference map. Supply solve_log and any failed_readbacks in order when available. The adapter checks external sensible heat and records internal section diagnostics separately.
+* For kind parallel-plate, use id, model, sha256, pid, exit, Darcy, Nu, dp and Re columns. Include each reader_source and freeze reference_quotes and parameters (height_m, length_m, rho, mu, flux, k, Nu, Darcy) against the original record. This adapter assumes Dh=2H, line-mean pressure and velocity-weighted bulk temperature. Never substitute the alternate pressure extraction for scoring.
+
+A successful analysis returns HISTORY_ANALYZED and no scientific verdict. Compare response changes with the remaining target gap. Preserve unsuccessful solves as diagnostic only. An archive cannot substantiate Job membership or sign a missing release. Use existing original enrollment and owner evidence for any still-live work. Never restart an expired operation.
+
+### Straight-tube input
+
+Run `python -m server.tube_input ABSOLUTE_SPEC_JSON SHA256 NEW_FOLDER` for an offline 3D water-tube mesh and velocity table. Bind frozen_csv (absolute path with a Re column), frozen_sha256, length_m, diameter_m, rho, mu, core, rings, axial and first_layer_m. Retain thermal and turbulence settings in the specification. Inspect inlet, outlet, heated and liquid zones and near-wall resolution on the authorized host. This step never checks out a license, configures a solver or claims a prepared Case. Validate vendor import, material, boundary values, wall treatment and report definitions before any release.
+
 ## First managed admission
 
 Use the reviewed interpreter on the assigned Windows host. Run `python scripts/project_cli.py native connect` without `--open` for inventory. On a previously unmapped machine, DISCOVERED reports local candidates. Discovery grants no access and never opens a session. Existing site assignments retain their routes. An empty Fluent plugin inventory does not determine whether a COMSOL enrollment exists. Pin the selected installation in the plan. Never switch versions on a frozen case.

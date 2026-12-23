@@ -53,12 +53,16 @@ def head(file,pin,cases,entries):
     return current
 
 
-async def invoke(profile,digest,operation):
+async def invoke(profile,digest,operation,*,history_output=None):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     env = dict(os.environ,P2S_ENROLLMENT=str(profile),P2S_ENROLLMENT_SHA256=digest)
+    script="managed_stdio.py"
+    if history_output is not None:
+        script="history_stdio.py"
+        env["P2S_HISTORY_OUTPUT"]=str(history_output)
     params = StdioServerParameters(command=sys.executable,
-             args=[str(Path(__file__).with_name("managed_stdio.py").resolve())],env=env)
+             args=[str(Path(__file__).with_name(script).resolve())],env=env)
     args = dict(operation_id=operation,enrollment_sha256=digest)
     async with stdio_client(params) as (reader,writer), ClientSession(reader,writer) as session:
         await session.initialize()
@@ -107,7 +111,17 @@ async def supervise(profiles, *, once=False):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--profile",nargs=2,metavar=("FILE","SHA256"),action="append",required=True)
+    mode=cli.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--profile",nargs=2,metavar=("FILE","SHA256"),action="append")
+    mode.add_argument("--history",nargs=3,metavar=("PROFILE","SHA256","NEW_RECEIPT"),
+                      help="Recompute diagnostics for prior direct runs without issuing a launch permit")
     cli.add_argument("--once",action="store_true",help="return at a hold instead of waiting for expiry")
     options = cli.parse_args()
-    raise SystemExit(asyncio.run(supervise(options.profile,once=options.once)))
+    if options.history:
+        profile,pin,target=options.history
+        report=asyncio.run(invoke(Path(os.path.abspath(profile)),pin,"history-"+pin,
+                                  history_output=Path(os.path.abspath(target))))
+        print(wf.encode(report))
+        raise SystemExit(0 if report["state"]=="HISTORY_ANALYZED" else 3)
+    else:
+        raise SystemExit(asyncio.run(supervise(options.profile,once=options.once)))
