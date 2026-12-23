@@ -1,4 +1,4 @@
-# Paper2Simu v0.7.0 — Evidence and native checkpoints
+# Paper2Simulation v0.7.0 — Evidence and native checkpoints
 
 [Native microchannel CHT / 双软件原生建模](docs/channel.md)
 
@@ -60,7 +60,7 @@ Use the [optional workflows](docs/paper-knowledge-and-solidworks.md) to build re
 
 The source repository does not ship a stale generated release manifest: run the release builder to create a ZIP containing its own manifest and SHA-256 sidecar.
 
-# Paper2Simu — Paper-to-Simulation for COMSOL and Ansys Fluent
+# Paper2Simulation — Paper-to-Simulation for COMSOL and Ansys Fluent
 
 **Historical candidate version: v0.6.3. Commercial-solver verification of this release remains NOT_RUN.**
 

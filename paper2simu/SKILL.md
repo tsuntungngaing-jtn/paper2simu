@@ -3,12 +3,12 @@ name: paper2simu
 description: Reproduce engineering papers, build reusable article knowledge packs, or create editable SolidWorks geometry and hand it to a solver. Run, recover, and monitor authorized COMSOL or Ansys Fluent simulations through verified native solver interfaces, with configured MCP providers as fallback. Use packaged acceptance prompts for simulation reproduction.
 license: MIT
 metadata:
-  display_name: Paper2Simu
+  display_name: Paper2Simulation
   version: "0.7.0"
   compatibility: "COMSOL Java API first, optional MCP fallback; Fluent native-first"
 ---
 
-# Paper2Simu — solver execution
+# Paper2Simulation — solver execution
 
 This is the canonical skill entrypoint. Root and ComsoFlent entries route here without additional acceptance policy. Preserve original attribution in NOTICE.md and LICENSE. This external agent harness is not an official solver product and does not install a Fluent connector.
 
