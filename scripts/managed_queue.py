@@ -84,7 +84,7 @@ async def supervise(profiles, *, once=False):
     while (name := head(*spec)) is not None:
         result = await invoke(*entries[name])
         control = result.get("control") or (result.get("request") or {}).get("control",{})
-        print(wf.encode(dict(case=name,state=result["state"],step=control.get("step"),
+        print(wf.encode(dict(case=name,state=result["state"],step=control.get("step") or result.get("next_action"),
                              reason=result.get("reason") or control.get("reason"),
                              deadline_ns=control.get("deadline_ns"))),flush=True)
         if head(*spec)!=name:

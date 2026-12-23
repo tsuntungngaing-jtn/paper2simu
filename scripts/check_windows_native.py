@@ -6,6 +6,8 @@ REQUIRED = {
     'test_fyp_managed[False]',
     'test_fyp_managed[True]',
     'test_fyp_managed[reverted]',
+    'test_fyp_managed[lost]',
+    'test_fyp_managed[lost_pid]',
     'test_loop[archive]',
     'test_autonomous[False-24.2]',
     'test_autonomous[True-23.1.0]',

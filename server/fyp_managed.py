@@ -126,10 +126,11 @@ def observe(owner, rows):
     for row in rows:
         if row["state"] not in ("CLOSED","TIMEOUT","FAILED"):
             return "OBSERVE_ORIGINAL"
+        require(row.get("submissions")==1, row.get("error") or "unconfirmed release")
         require(row.get("workflow_owner")==owner.key and local.identity(row)==owner.identity
                 and row["first_submit_ns"]==rows[0]["first_submit_ns"]
                 and row["deadline_ns"]==rows[0]["deadline_ns"]
-                and row["submissions"]==1 and type(row["active_at_close"]) is int
+                and type(row["active_at_close"]) is int
                 and row["active_at_close"]==0 and row.get("empty_observed_ns")
                 and windows_job.process_identity(row["job_root_pid"]) != row["job_created"],
                 "unresolved owner or Job")
@@ -197,13 +198,15 @@ def dispatch(owner, run):
             if not rows:
                 save(dict(action="RESERVED",complete=False,reserved=True))
                 db.execute("BEGIN IMMEDIATE")
+            owner.in_preflight = None  # only the executing path can witness a pre-launch refusal
             token = active.set(owner.root)
             try:
                 result = run(owner)
             except Exception:
                 # Recover a synchronous approval/tool refusal before local_cases
                 # even created storage. Never release an orphaned reservation.
-                if (not rows and not (owner.root/".paper2simu-local").exists()
+                if (owner.in_preflight is True and not rows and not (owner.root/".paper2simu-local").exists()
+                        and not (owner.folder/"submitted.json").exists()
                         and not campaign.ledger_rows(owner.task)):
                     done[name]["reserved"]=False
                 raise
@@ -213,8 +216,9 @@ def dispatch(owner, run):
             if not rows:
                 # Only a witnessed, clean non-release may clear the reservation.
                 # A crash after RESERVED still requires reconciliation.
-                event=dict(action="HOLD_PREPARATION",complete=False,reserved=False,
-                           missing=result.get("reason") or result["state"])
+                uncertain = owner.in_preflight is not True
+                event=dict(action="HOLD_RECONCILE" if uncertain else "HOLD_PREPARATION",
+                           complete=False,reserved=uncertain,missing=result.get("reason") or result["state"])
                 return dict(save(event),native=result)
             if len(rows)==1 and unreleased(owner,rows[0]):
                 return dict(save(dict(action="HOLD_PREPARATION",complete=False,reserved=True,

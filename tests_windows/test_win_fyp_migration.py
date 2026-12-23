@@ -8,7 +8,7 @@ from test_case_revision import synthetic_stop
 from server import discovery, java_study_stop, research_agent
 
 
-@pytest.mark.parametrize("controls",[False,True,"reverted"])
+@pytest.mark.parametrize("controls",[False,True,"reverted","lost","lost_pid"])
 def test_fyp_managed(tmp_path,monkeypatch,request,controls):
     parent=tmp_path/"round"
     parent.mkdir()
@@ -120,6 +120,70 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
         return json.loads((await api.call_tool(name,args))[0].text)
     before=asyncio.run(call("workflow_status"))
     assert before["state"]=="NO_MANAGED_REQUEST" and not before["case_complete"]
+    if controls is True:
+        # Command preparation failed before the Job constructor was entered.
+        with monkeypatch.context() as pre:
+            def reject(mode):
+                raise FileNotFoundError("worker unavailable")
+            pre.setattr(m.lc,"command",reject)
+            assert asyncio.run(call("workflow_run"))["state"]=="QUEUED_ONLY"
+            held=service.future.result(timeout=20)
+            assert held["state"]=="HOLD_PREPARATION" and held["next_action"]=="RESOLVE_PREPARATION"
+            assert held["observation"]["submissions"]==0 and held["control"]["deadline_ns"] is None
+            row,=m.campaign.ledger_rows(t.task)
+            assert row["launch_attempted"] is False
+        service.disconnect()
+        service=m.Service(file,key)
+        request.addfinalizer(service.close)
+        api=m.create(service)
+    if controls in ("lost","lost_pid"):
+        from contextlib import closing
+        import sqlite3
+        from scripts import managed_queue as runner
+        from server import windows_job
+        accepted=[]
+        original=m.lc.run
+        def lose(*args,**kwargs):
+            if kwargs.get("status"):
+                return original(*args,**kwargs)
+            accepted.append(args)
+            raise OSError("receipt lost after spawn")
+        if controls=="lost":
+            monkeypatch.setattr(m.lc,"run",lose)
+        else:
+            monkeypatch.setattr(windows_job,"OwnedJob",lose)
+        spec=(reg,m.sha(reg),cases,{root.name:(file,key,"new300")})
+        monkeypatch.setattr(runner,"selection",lambda _:spec)
+        seen=[]
+        async def invoke(profile,digest,operation):
+            assert (profile,digest,operation)==spec[-1][root.name]
+            await call("workflow_status")
+            assert (await call("workflow_run"))["state"]=="QUEUED_ONLY"
+            service.future.result(timeout=20)
+            seen.append(await call("workflow_status"))
+            return seen[-1]
+        monkeypatch.setattr(runner,"invoke",invoke)
+        assert asyncio.run(runner.supervise([],once=True))==3
+        service.disconnect()
+        service=m.Service(file,key)
+        request.addfinalizer(service.close)
+        api=m.create(service)
+        assert asyncio.run(runner.supervise([],once=True))==3
+        assert len(accepted)==1
+        assert runner.head(*spec)==root.name
+        with closing(sqlite3.connect(parent/".fyp.sqlite3")) as db:
+            events=[m.wf.decode(e) for e, in db.execute("select event from journal order by rowid")]
+        assert events[-1]["reserved"] and not events[-1]["complete"]
+        assert events[-1]["missing"]=="receipt lost after spawn"
+        assert list((root/".paper2simu-science").glob("*/submitted.json"))
+        if controls=="lost_pid":
+            row,=m.campaign.ledger_rows(t.task)
+            assert row["launch_attempted"] is True and not row.get("job_root_pid")
+        for response in seen:
+            assert response["state"]=="HOLD_RECONCILE" and not response["case_complete"]
+            assert response["next_action"]=="RECONCILE_ORIGINAL"
+            assert not response.get("observation",{}).get("deadline_ns")
+        return
     assert asyncio.run(call("workflow_run"))["state"]=="QUEUED_ONLY"
     assert asyncio.run(call("workflow_run"))["state"]=="IN_PROGRESS"
     service.disconnect()  # observer EOF after acceptance does not cancel the Job

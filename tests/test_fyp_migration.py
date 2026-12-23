@@ -162,7 +162,8 @@ def test_hold(tmp_path,monkeypatch,fault):
 
 
 
-def test_enrolled_clock_queue(tmp_path,monkeypatch):
+@pytest.mark.parametrize("loss",[None,"exception","empty"])
+def test_enrolled_clock_queue(tmp_path,monkeypatch,loss):
     from types import SimpleNamespace
     from server import fyp
     probes(monkeypatch)
@@ -193,7 +194,23 @@ def test_enrolled_clock_queue(tmp_path,monkeypatch):
         dispatch(second,lambda _:pytest.fail("skip"))
     with pytest.raises(ValueError,match="workflow_run"):
         wf.run(first.task,True)
+    if loss:
+        def lost(owner):
+            if loss=="exception":
+                raise OSError("receipt lost after spawn")
+            return dict(state="NOT_STARTED")
+        if loss=="exception":
+            with pytest.raises(OSError,match="receipt lost"):
+                dispatch(first,lost)
+        else:
+            assert dispatch(first,lost)["state"]=="HOLD_RECONCILE"
+        with pytest.raises(ValueError,match="lost native ledger"):
+            dispatch(enrollment(first.root.name),lambda _:pytest.fail("duplicate"))
+        with pytest.raises(ValueError,match="no skip"):
+            dispatch(second,lambda _:pytest.fail("skip"))
+        return
     def pending(owner):
+        owner.in_preflight=True
         raise ValueError("HOLD_APPROVAL pending SOLVE")
     with pytest.raises(ValueError,match="HOLD_APPROVAL"):
         dispatch(first,pending)
@@ -201,7 +218,7 @@ def test_enrolled_clock_queue(tmp_path,monkeypatch):
     first.plan={"solver":"comsol"}
     first.asset_hash="asset"
     def before_worker(owner):
-        rows.append(dict(state="FAILED",submissions=0,workflow_owner=owner.key,paper="fixture",
+        rows.append(dict(state="FAILED",submissions=0,launch_attempted=False,workflow_owner=owner.key,paper="fixture",
                          case_id=owner.root.name,operation_id="fresh"+owner.root.name,
                          input_sha256=owner.asset_hash,plan_sha256=old.local.fr.content_digest(owner.plan),
                          error="missing worker executable"))

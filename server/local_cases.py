@@ -156,7 +156,8 @@ def claim(db, plan):
             or previous.get("job_root_pid") or previous["state"] not in ("FAILED","PREPARING")):
             db.commit()
             return previous, False
-        if previous["state"]=="PREPARING" or previous.get("guard"):
+        if (previous["state"]=="PREPARING" or previous.get("guard")
+                or (previous.get("workflow_owner") and previous.get("launch_attempted") is not False)):
             db.commit()
             return previous, False
     pid = os.getpid()
@@ -348,8 +349,13 @@ def execute(db, parent, storage, plan):
         scope = binding.get()
         if scope:
             scope.claim(row, plan, parent)
+            row["launch_attempted"] = False
         mode = "independent" if scope and row["solver"] == "comsol" else "solve"
-        job = OwnedJob(command(mode), str(folder), before_create=lambda:None)
+        cmd = command(mode)
+        if scope:
+            # A constructor failure need not mean CreateProcess never ran.
+            row["launch_attempted"] = True
+        job = OwnedJob(cmd, str(folder), before_create=lambda:None)
         try:
             row.update(job_root_pid=job.pid, job_created=job.created_at)
             store(db,plan,row)
@@ -383,6 +389,10 @@ def execute(db, parent, storage, plan):
 
 
 def run(path, status=False):
+    from .managed_job import binding
+    owner = None if status else binding.get()
+    if owner:
+        owner.in_preflight = True
     env = os.environ
     # An inherited operator name alone does not assign this work to a site.
     if not status and (env.get("PAPER2SIMU_EXECUTION_PROFILE") == STRICT
@@ -421,4 +431,6 @@ def run(path, status=False):
             return rows
         db.execute("CREATE TABLE IF NOT EXISTS cases(paper TEXT,id TEXT,op TEXT,data TEXT,"
                    "PRIMARY KEY(paper,id), UNIQUE(paper,op))")
+        if owner:
+            owner.in_preflight = False
         return [execute(db,path.parent,storage,p) for p in plans]

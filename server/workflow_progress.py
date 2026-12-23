@@ -54,6 +54,7 @@ def unreleased(owner, row):
     # explicitly re-enters workflow_run. Never retry an ambiguous launch.
     return (owner.cfg.get("action")=="RUN_AND_REVIEW" and row["state"]=="FAILED"
             and row.get("submissions")==0 and not row.get("first_submit_ns")
+            and row.get("launch_attempted") is False
             and not row.get("job_root_pid") and not row.get("guard")
             and row.get("workflow_owner")==owner.key and local_cases.identity(row)==owner.identity
             and row.get("input_sha256")==owner.asset_hash
@@ -161,7 +162,7 @@ def action(result, native):
         step = "HOLD_EVIDENCE"
     elif review or state in ("BLOCKED_REDIAGNOSE","DIAGNOSE","REVIEW","EXHAUSTED"):
         step = "REDIAGNOSE"
-    elif native["phase"] == "NO_SUBMISSION":
+    elif state == "HOLD_PREPARATION" or (native["phase"] == "NO_SUBMISSION" and state != "HOLD_RECONCILE"):
         step = "RESOLVE_PREPARATION"
     complete = step in ("CASE_SCORED","EXPIRED_UNMET")
     return dict(step=step, case_complete=complete, reason=reason,

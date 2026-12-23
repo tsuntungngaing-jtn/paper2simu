@@ -274,6 +274,7 @@ def enrolled(file, key, operation):
 
 
 def run(owner):
+    owner.in_preflight=True
     task=owner.task
     doc=wf.read(task)
     rows=campaign.ledger_rows(task)
@@ -528,7 +529,8 @@ class Service:
             pending=str(exc).startswith(("HOLD_APPROVAL pending ", "R4 REVIEW: missing "))
             if hasattr(self,"operation"):
                 return dict(state="HOLD_APPROVAL" if pending else "HOLD_RECONCILE",
-                            reason=str(exc),failure=progress.failure(exc,"workflow_run"),case_complete=False)
+                            reason=str(exc),failure=progress.failure(exc,"workflow_run"),case_complete=False,
+                            next_action="HOLD_APPROVAL" if pending else "RECONCILE_ORIGINAL")
             return dict(state="HOLD_APPROVAL" if pending else "HOLD_RECONCILE",reason=str(exc)[:240])
 
     def call(self,operation,key,start,*,entry="service.workflow_run"):

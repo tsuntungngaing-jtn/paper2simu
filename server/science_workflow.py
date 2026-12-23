@@ -343,16 +343,21 @@ def run(path, execute=False, built=False, *, supplement=None):
                 fp.write(encode(binding))
         try:
             with permit:
+                if owner:
+                    owner.in_preflight = False
                 (native,) = local_cases.run(plan_path)
         except (ValueError, RuntimeError, KeyError, OSError, ImportError) as exc:
             # Recover the original local submission state. Never infer an extra attempt.
             (native,) = local_cases.run(plan_path, status=True)
+            if owner and not owner.in_preflight and native["state"]=="NOT_STARTED":
+                # Preserve the binding. Missing receipts cannot disprove a launch.
+                raise
             native = dict(native, error=str(exc))
-        if not native.get("first_submit_ns") and native["state"] in (
-            "FAILED",
-            "NOT_STARTED",
-        ):
-            pin.unlink(missing_ok=True)
+        if not native.get("first_submit_ns") and native["state"] in ("FAILED","NOT_STARTED"):
+            # An older failed attempt read back after receipt loss cannot clear this pin.
+            if (not owner or owner.in_preflight or
+                    (getattr(owner,"current_row",None) is native and native.get("launch_attempted") is False)):
+                pin.unlink(missing_ok=True)
     if native.get("first_submit_ns") and native.get("input_sha256") != asset_hash:
         changed = True
     from .science_review import checked_scores
