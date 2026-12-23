@@ -531,7 +531,7 @@ class Service:
                             reason=str(exc),failure=progress.failure(exc,"workflow_run"),case_complete=False)
             return dict(state="HOLD_APPROVAL" if pending else "HOLD_RECONCILE",reason=str(exc)[:240])
 
-    def call(self,operation,key,start):
+    def call(self,operation,key,start,*,entry="service.workflow_run"):
         if key!=self.key or wf.read(self.file)["operation_id"]!=operation:
             return dict(state="WRONG_IDENTITY")
         with self.lock:
@@ -555,15 +555,14 @@ class Service:
                     if live["state"]!=previous["state"] or live.get("request")!=previous["request"]:
                         return live
                 return previous
-            if (not previous or previous.get("request") or previous.get("failure") or
-                    previous.get("state") in ("HOLD_APPROVAL","BLOCKED_REDIAGNOSE","OBSERVE_ORIGINAL",
-                                              "PREPARING","RUNNING","RECONCILE_ORIGINAL")):
-                import secrets
-                self.operation=operation
-                self.token=secrets.token_hex(32) if self.enable_stop else None
-                self.future=self.pool.submit(self.work,operation)
-                return dict(state="QUEUED_ONLY",**({"stop_token":self.token} if self.token else {}))
-            return previous
+            # Every explicit request re-enters the durable owner. The ledger
+            # decides whether there is a legal action, never a cached verdict.
+            import secrets
+            self.operation=operation
+            self.entry=entry
+            self.token=secrets.token_hex(32) if self.enable_stop else None
+            self.future=self.pool.submit(self.work,operation)
+            return dict(state="QUEUED_ONLY",**({"stop_token":self.token} if self.token else {}))
 
 
 def create(service):
@@ -578,8 +577,7 @@ def create(service):
     @api.tool()
     def workflow_run(operation_id:str,enrollment_sha256:str)->dict:
         """Run or resume the enrolled ordinary case and its authorized follow-up."""
-        service.entry="mcp.workflow_run"
-        return service.call(operation_id,enrollment_sha256,True)
+        return service.call(operation_id,enrollment_sha256,True,entry="mcp.workflow_run")
 
     if getattr(service,"enable_stop",False):
         @api.tool()

@@ -62,8 +62,11 @@ def test_no_release_no_completion(state):
 
 def test_live_and_residual(tmp_path,monkeypatch):
     file,owner,rows=enrolled(tmp_path,monkeypatch)
-    row=dict(workflow_owner=owner.key,operation_id="op",paper="paper",case_id="S020",
-             job_root_pid=123,job_created=45,submissions=0,state="PREPARING",folder=str(tmp_path))
+    folder=tmp_path/".paper2simu-local"/"run-1"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(progress.windows_job,"process_identity",lambda pid:45)
+    row=dict(workflow_owner=owner.key,supervisor_pid=999,supervisor_birth=45,operation_id="op",paper="paper",case_id="S020",
+             job_root_pid=123,job_created=45,submissions=0,state="PREPARING",folder=str(folder))
     rows.append(row)
     preparing=progress.observe(owner,rows)
     assert preparing["phase"]=="PREPARING" and preparing["submissions"]==0
@@ -72,8 +75,9 @@ def test_live_and_residual(tmp_path,monkeypatch):
     row.update(state="SUBMITTED",submissions=1,first_submit_ns=start,
                deadline_ns=start+managed.lc.FOUR_HOURS_NS,
                watch_end_tick=progress.time.perf_counter_ns()+managed.lc.FOUR_HOURS_NS)
-    (tmp_path/"release.json").write_text(json.dumps(dict(operation_id="op",deadline_ns=row["deadline_ns"])))
-    monkeypatch.setattr(progress.windows_job,"process_identity",lambda pid:45)
+    row.update(guard=dict(state="ARMED",job_root_pid=123,deadline_ns=row["deadline_ns"],
+                          end_tick=row["watch_end_tick"]))
+    (folder/"release.json").write_text(json.dumps(dict(operation_id="op",deadline_ns=row["deadline_ns"])))
     service=managed.Service(file,owner.key)
     assert service.call("op",owner.key,False)["state"]=="RUNNING"
     assert service.call("op",owner.key,True)["state"]=="QUEUED_ONLY"
@@ -133,3 +137,41 @@ def test_real_stdio_rejects_foreign_operation(tmp_path):
     result=asyncio.run(runner.invoke(profile,managed.sha(profile),"a-suffix"))
     assert result==dict(state="WRONG_IDENTITY")
     assert list(tmp_path.iterdir())==[profile]
+
+
+def test_failed_worker_preserves_license_reason_and_no_clock(tmp_path):
+    from server.case_revision import _failure_evidence
+    message="Unexpected license problem; exiting"
+    (tmp_path/"solve-error.log").write_text(message)
+    failed=_failure_evidence(dict(folder=str(tmp_path),exit_code=1,active_at_close=0),
+                             RuntimeError("worker incomplete"))
+    result=progress.action(dict(state="FAILED"),dict(phase="FAILED",submissions=0,
+                           latest=dict(failure=failed,error="worker incomplete")))
+    assert result["step"]=="HOLD_LICENSE" and not result["case_complete"]
+    assert result["deadline_ns"] is None and result["dependency"]["worker_errors"]["solve"]==message
+
+
+def test_failed_expiry_requires_real_terminal_and_empty_job(tmp_path,monkeypatch):
+    from test_fyp_migration import legacy, probes, PATTERN, NOW, old, put
+    probes(monkeypatch)
+    task,_=legacy(tmp_path/"case",PATTERN[0])
+    row=managed.campaign.ledger_rows(task)[-1]
+    storage=task.parent/".paper2simu-local"
+    terminal=storage/str(row["job_root_pid"])/"terminal-c2.json"
+    row.update(state="FAILED",error="solver failed",exit_code=1,workflow_owner="fixture",
+               empty_observed_ns=row["finished_ns"])
+    row.pop("terminal_sha256")
+    put(terminal,row)
+    row["terminal_sha256"]=old.sha(terminal)
+    def verify(now):
+        return old.terminal(row,storage,None,now,managed_failure=True)
+    with pytest.raises(ValueError):
+        verify(row["deadline_ns"]-1)
+    assert verify(NOW)["classification"]=="FAILED_EXPIRED"
+    row["active_at_close"]=1
+    with pytest.raises(ValueError):
+        verify(NOW)
+    row["active_at_close"]=0
+    terminal.write_text("{}")
+    with pytest.raises(ValueError):
+        verify(NOW)

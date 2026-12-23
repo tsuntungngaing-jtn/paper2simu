@@ -37,7 +37,10 @@ def terminal(row, storage, timings, now, *, managed_failure=False):
             and type(birth) in (int,float) and math.isfinite(birth) and birth > 0, "clock or identity")
     key = [socket.gethostname(), *(row[k] for k in ("paper","case_id","operation_id","solver",
                                                     "job_root_pid","job_created","input_sha256"))]
-    require((timings is None or timings.count(key) == 1) and row["solver"] == "comsol", "foreign or ambiguous host/job")
+    managed_fluent = (managed_failure and row["state"] in ("FAILED","TIMEOUT")
+                      and row.get("workflow_owner") and row["solver"]=="fluent")
+    require((timings is None or timings.count(key) == 1) and
+            (row["solver"] == "comsol" or managed_fluent), "foreign or ambiguous host/job")
     observed = windows_job.process_identity(pid)
     require(observed != birth, "OBSERVE_ORIGINAL: matching live Job root")
     require(observed is None or (type(observed) in (float,int) and math.isfinite(observed)

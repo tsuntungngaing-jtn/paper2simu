@@ -34,13 +34,13 @@ def test_pending_is_poll_only_until_an_explicit_request(tmp_path,monkeypatch):
     file=tmp_path/"host.json"
     file.write_text(json.dumps(dict(operation_id="a")))
     service=m.Service(file,m.sha(file))
-    states=iter(["HOLD_APPROVAL","REVIEW"])
+    states=iter(["HOLD_APPROVAL","REVIEW","DIAGNOSE","HOLD_RECONCILE"])
     monkeypatch.setattr(service,"work",lambda op:dict(state=next(states)))
-    for expected in ("HOLD_APPROVAL","REVIEW"):
+    for expected in ("HOLD_APPROVAL","REVIEW","DIAGNOSE","HOLD_RECONCILE"):
         assert service.call("a",service.key,True)["state"]=="QUEUED_ONLY"
         service.future.result()
         assert service.call("a",service.key,False)["state"]==expected
-    assert service.call("a",service.key,True)["state"]=="REVIEW"
+    service.disconnect()
 
 
 def test_reader_must_belong_to_same_job(tmp_path):

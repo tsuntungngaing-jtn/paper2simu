@@ -56,7 +56,7 @@ def _failure_evidence(row, error):
     for name in ("ready", "release", "returned", "saved", "readback", "observed"):
         if (folder / (name + ".json")).is_file():
             evidence["last_receipt"] = name
-    for mode in ("solve", "reopen"):
+    for mode in ("solve", "reopen", "independent"):
         log = folder / (mode + "-error.log")
         if not log.is_file() or log.is_symlink():
             continue

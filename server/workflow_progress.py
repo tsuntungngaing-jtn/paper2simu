@@ -40,7 +40,11 @@ def checkpoint(owner, step, **fields):
 def failure(exc, tool):
     chain = []
     while exc is not None and len(chain) < 8:
-        chain.append(dict(kind=type(exc).__name__, message=str(exc)))
+        trace = exc.__traceback__
+        while trace and trace.tb_next:
+            trace = trace.tb_next
+        origin = trace.tb_frame.f_code.co_name if trace else None
+        chain.append(dict(kind=type(exc).__name__, message=str(exc), function=origin))
         exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
     return dict(tool=tool, errors=chain)
 
@@ -71,6 +75,11 @@ def observe(owner, rows):
         if row.get("submissions") == 0 and row is last:
             require(row["state"] in ("PREPARING","FAILED","TIMEOUT") and
                     (i or not row.get("first_submit_ns")), "INCONSISTENT_UNRELEASED_JOB")
+            if row["state"]=="PREPARING":
+                pid = row.get("supervisor_pid")
+                birth = row.get("supervisor_birth")
+                require(pid and birth and windows_job.process_identity(pid)==birth,
+                        "UNCONFIRMED_PREPARATION_OWNER")
             continue
         start = row.get("first_submit_ns")
         end = row.get("deadline_ns")
@@ -84,9 +93,15 @@ def observe(owner, rows):
         owner.check_binding(row, base)
         live = windows_job.process_identity(job[0])
         if row["state"] in ("SUBMITTED","SAVING") and row is last:
-            require(live == job[1] and row.get("watch_end_tick")
+            folder = Path(row["folder"])
+            guard = row.get("guard") or {}
+            require(folder.resolve(strict=True)==folder and folder.parent==owner.root/".paper2simu-local"
+                    and (folder/"release.json").resolve()==folder/"release.json"
+                    and guard.get("state")=="ARMED" and guard.get("job_root_pid")==job[0]
+                    and guard.get("deadline_ns")==end and 0 < guard["end_tick"] <= row["watch_end_tick"]
+                    and live == job[1] and row.get("watch_end_tick")
                     and time.time_ns() < end and time.perf_counter_ns() < row["watch_end_tick"]
-                    and wf.read(Path(row["folder"])/"release.json") ==
+                    and wf.read(folder/"release.json") ==
                     dict(operation_id=row["operation_id"], deadline_ns=end), "UNCONFIRMED_ACTIVE_JOB")
             continue
         require(row["state"] in ("CLOSED","FAILED","TIMEOUT") and (live is None or live > job[1])
@@ -108,7 +123,7 @@ def observe(owner, rows):
                 submissions=len(jobs), first_submit_ns=base.get("first_submit_ns") if jobs else None,
                 deadline_ns=base.get("deadline_ns") if jobs else None,
                 latest={k:last.get(k) for k in ("job_root_pid","job_created","submissions","exit_code",
-                         "active_at_close","finished_ns","terminal_sha256","error","worker_logs")})
+                         "active_at_close","finished_ns","terminal_sha256","error","worker_logs","failure")})
 
 
 def action(result, native):
@@ -119,6 +134,7 @@ def action(result, native):
     review = follow.get("next_review") or {}
     reason = (native.get("latest",{}).get("error") or result.get("reason") or follow.get("reason")
               or case.get("missing") or review.get("reason") or body.get("correction_entry") or state)
+    worker = native.get("latest",{}).get("failure") or {}
     step = "RECONCILE_ORIGINAL"
     closed = native["phase"] == "CLOSED"
     if native["phase"] in ("RUNNING","PREPARING"):
@@ -130,7 +146,7 @@ def action(result, native):
         step = "EXPIRED_UNMET"
     elif state == "HOLD_APPROVAL" or "HOLD_APPROVAL" in str(reason):
         step = "HOLD_APPROVAL"
-    elif "license" in str(reason).lower():
+    elif "license" in str(reason).lower() or "license" in str(worker.get("worker_errors",{})).lower():
         step = "HOLD_LICENSE"
     elif state == "PAIR_PENDING":
         step = "WAIT_FOR_BOUND_PEER"
@@ -149,7 +165,7 @@ def action(result, native):
         step = "RESOLVE_PREPARATION"
     complete = step in ("CASE_SCORED","EXPIRED_UNMET")
     return dict(step=step, case_complete=complete, reason=reason,
-                dependency=follow.get("research_failure") or review.get("research")
+                dependency=worker or follow.get("research_failure") or review.get("research")
                 or follow.get("research_summary") or body.get("missing") or case.get("missing") or reason,
                 control_review=follow.get("control_review"),
                 attempts=review.get("attempts",[]), next_check=review.get("checks",[]),

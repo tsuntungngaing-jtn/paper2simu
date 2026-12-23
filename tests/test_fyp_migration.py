@@ -193,8 +193,29 @@ def test_enrolled_clock_queue(tmp_path,monkeypatch):
         dispatch(second,lambda _:pytest.fail("skip"))
     with pytest.raises(ValueError,match="workflow_run"):
         wf.run(first.task,True)
+    def pending(owner):
+        raise ValueError("HOLD_APPROVAL pending SOLVE")
+    with pytest.raises(ValueError,match="HOLD_APPROVAL"):
+        dispatch(first,pending)
+    first.cfg["action"]="RUN_AND_REVIEW"
+    first.plan={"solver":"comsol"}
+    first.asset_hash="asset"
+    def before_worker(owner):
+        rows.append(dict(state="FAILED",submissions=0,workflow_owner=owner.key,paper="fixture",
+                         case_id=owner.root.name,operation_id="fresh"+owner.root.name,
+                         input_sha256=owner.asset_hash,plan_sha256=old.local.fr.content_digest(owner.plan),
+                         error="missing worker executable"))
+        return dict(state="FAILED")
+    held=dispatch(first,before_worker)
+    assert held["state"]=="HOLD_PREPARATION" and not held["workflow_complete"]
+    assert "deadline_ns" not in rows[0]
+    with pytest.raises(ValueError):
+        dispatch(second,lambda _:pytest.fail("skip before launch"))
     start=NOW-10**9
     def launch(owner):
+        if rows:
+            assert len(rows)==1 and rows[0]["submissions"]==0
+            rows.clear()  # simulate local_cases.claim replacing only the unlaunched reservation
         rows.append(dict(state="SUBMITTED",workflow_owner=owner.key,paper="fixture",case_id=owner.root.name,
                          operation_id="fresh"+owner.root.name,first_submit_ns=start,deadline_ns=start+old.local.FOUR_HOURS_NS))
         return dict(state="RUNNING")
@@ -205,7 +226,8 @@ def test_enrolled_clock_queue(tmp_path,monkeypatch):
         dispatch(second,never)
     rows[0].update(state="CLOSED",job_root_pid=42,job_created=1,active_at_close=0,exit_code=0,
                    submissions=1,empty_observed_ns=NOW,finished_ns=NOW,terminal_sha256="synthetic")
-    blocked=dispatch(first,lambda _:dict(state="EXHAUSTED"))
+    blocked=dispatch(first,lambda _:dict(state="NO_FURTHER_SUPPORTED_CONTROL"))
+    assert blocked["case"]["reason"]=="NO_FURTHER_SUPPORTED_CONTROL"
     assert blocked["state"]=="BLOCKED_REDIAGNOSE" and blocked["case"]["first_submit_ns"]==start
     assert blocked["remaining"]==list(cases)
     with pytest.raises(ValueError):
@@ -214,6 +236,7 @@ def test_enrolled_clock_queue(tmp_path,monkeypatch):
     ended=dispatch(first,never)
     assert ended["state"]=="EXPIRED_UNMET" and ended["remaining"]==["Re100"]
     assert not ended["scientific_pass"]
+    assert ended["case"]["previous_reason"]=="NO_FURTHER_SUPPORTED_CONTROL"
     with pytest.raises(ValueError):
         dispatch(first,never)
     rows.clear()

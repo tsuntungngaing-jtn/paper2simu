@@ -365,6 +365,9 @@ def execute(db, parent, storage, plan):
             directory = Path(row["folder"])
             row["save_receipt_present"] = (directory/"saved.json").is_file()
             row["worker_logs"] = [str(p) for p in directory.glob("*-error.log")]
+            if row.get("workflow_owner"):
+                from .case_revision import _failure_evidence
+                row["failure"] = _failure_evidence(row,exc)
             if (row["state"] == "FAILED" and row.get("active_at_close") == 0
                     and row.get("returned") and row.get("submissions") == 1):
                 from .corrective import terminal_checkpoint

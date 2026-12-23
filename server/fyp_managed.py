@@ -115,6 +115,7 @@ def neighbors(parent, cases, current, done):
             require(folder.parent == parent/name/".paper2simu-local"
                     and row["workflow_owner"] == record["owner"]
                     and sha(direct(folder/"terminal-c2.json"))==row["terminal_sha256"]
+                    and wf.read(folder/"terminal-c2.json")=={k:v for k,v in row.items() if k!="terminal_sha256"}
                     and row["active_at_close"]==0 and row["empty_observed_ns"]
                     and process_identity(row["job_root_pid"]) != row["job_created"],
                     "neighboring Job unresolved")
@@ -185,8 +186,9 @@ def dispatch(owner, run):
             rows = campaign.ledger_rows(owner.task)
             require(bool(rows)==bool(previous.get("reserved")), "unbound or lost native ledger")
             from .workflow_progress import unreleased
-            status = None if len(rows)==1 and unreleased(owner,rows[0]) else observe(owner,rows)
-            if status or (rows and time.time_ns()>=rows[0]["deadline_ns"]):
+            retry_preparation = len(rows)==1 and unreleased(owner,rows[0])
+            status = None if retry_preparation else observe(owner,rows)
+            if status or (rows and not retry_preparation and time.time_ns()>=rows[0]["deadline_ns"]):
                 event=decide(rows[0],rows[1:],{"verdict":status or "EXPIRED"},time.time_ns())
                 if previous.get("rounds"):
                     event["rounds"]=previous["rounds"]
@@ -198,6 +200,13 @@ def dispatch(owner, run):
             token = active.set(owner.root)
             try:
                 result = run(owner)
+            except Exception:
+                # Recover a synchronous approval/tool refusal before local_cases
+                # even created storage. Never release an orphaned reservation.
+                if (not rows and not (owner.root/".paper2simu-local").exists()
+                        and not campaign.ledger_rows(owner.task)):
+                    done[name]["reserved"]=False
+                raise
             finally:
                 active.reset(token)
             rows = campaign.ledger_rows(owner.task)
