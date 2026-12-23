@@ -270,6 +270,46 @@ class Compare(unittest.TestCase):
             proc=subprocess.run(cmd,capture_output=True,text=True,timeout=60)
             self.assertEqual(proc.returncode,3,proc.stderr)
             self.assertIn("digest changed",json.loads(proc.stdout)["reason"])
+            # A shared original project has more than one frozen case. Exercise
+            # both the on-wire veto and the positive FastMCP tools below.
+            parent=vc._ledger(self.root)
+            other=dict(self.original,case_id="other",operation_id="other-op",job_root_pid=901,
+                       input_sha256="7"*64)
+            with sqlite3.connect(parent) as db:
+                db.execute("INSERT INTO cases VALUES(?,?,?,?)",(*local.identity(other),json.dumps(other)))
+                db.execute("CREATE TABLE IF NOT EXISTS case_revisions(paper TEXT,case_id TEXT,"
+                           "input_sha256 TEXT,data TEXT,PRIMARY KEY(paper,case_id,input_sha256))")
+                for idx,origin in enumerate((self.original,other)):
+                    revision=dict(origin,revision_of=origin["input_sha256"],job_root_pid=902+idx,
+                                  input_sha256=str(8+idx)*64)
+                    db.execute("INSERT INTO case_revisions VALUES(?,?,?,?)",
+                               (*local.identity(origin)[:2],revision["input_sha256"],json.dumps(revision)))
+            def change(table,where,item):
+                with sqlite3.connect(parent) as db:
+                    db.execute("UPDATE "+table+" SET data=? WHERE "+where,(json.dumps(item),))
+            change("case_revisions","case_id='other'",dict(revision,state="SUBMITTED"))
+            proc=subprocess.run(cmd[:-1]+[pin],capture_output=True,text=True,timeout=60)
+            self.assertEqual(proc.returncode,3,proc.stderr)
+            blocked=json.loads(proc.stdout)
+            self.assertIn("unresolved parent",blocked["reason"])
+            self.assertIn("other-op",blocked["reason"])
+            self.assertEqual(blocked["new_submissions"],0)
+            change("case_revisions","case_id='other'",dict(revision,revision_of="wrong"))
+            self.assertFalse(campaign.clear_to_advance(task))
+            change("case_revisions","case_id='other'",revision)
+            change("cases","id='other'",dict(other,active_at_close=1))
+            self.assertFalse(campaign.clear_to_advance(task))
+            change("cases","id='other'",other)
+            with sqlite3.connect(parent) as db:
+                db.execute("ALTER TABLE cases RENAME TO original_cases")
+                db.execute("CREATE TABLE cases AS SELECT * FROM original_cases")
+                db.execute("INSERT INTO cases SELECT * FROM original_cases WHERE id!='other'")
+            with self.assertRaisesRegex(ValueError,"duplicate comparison"):
+                comparison_audit.audit(prior,pin)
+            with sqlite3.connect(parent) as db:
+                db.execute("DROP TABLE cases")
+                db.execute("ALTER TABLE original_cases RENAME TO cases")
+            original_bytes=parent.read_bytes()
             receipt=comparison_audit.audit(prior,pin)
             self.assertEqual(receipt["legacy_state"],"SUBMITTED")
             self.assertEqual(receipt["consumer_state"],"CLOSED")
@@ -288,6 +328,8 @@ class Compare(unittest.TestCase):
                 for _ in range(2):
                     self.assertEqual(campaign.run(self.home/"batch.json",spec,True,True),1)
                 invoke.assert_not_called()
+            self.assertEqual(parent.read_bytes(),original_bytes)
+            self.assertEqual(receipt["parent_pid"],self.original["job_root_pid"])
             file=vc._ledger(self.folder)
             with sqlite3.connect(file) as db:
                 raw,=db.execute("SELECT data FROM cases").fetchone()

@@ -65,25 +65,44 @@ def audit(consumer, pin, *, expected=None):
         quiet(file)
         with closing(sqlite3.connect(file.as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
-            (p,c,o,data), = db.execute("SELECT paper,id,op,data FROM cases")
-            base = wf.decode(data)
-            require([p,c,o] == key == list(local.identity(base)) and base["solver"] == "fluent"
+            # The original project can own multiple points. Compare reserves one
+            # experiment per directory, with both (paper,id) and (paper,op) unique.
+            bases, operations, revisions = {}, set(), set()
+            for p,c,o,data in db.execute("SELECT paper,id,op,data FROM cases"):
+                row = wf.decode(data)
+                require((p,c,o) == local.identity(row), "ledger identity mismatch")
+                require((p,c) not in bases and (p,o) not in operations,
+                        "duplicate comparison case or operation")
+                bases[p,c] = row
+                operations.add((p,o))
+            base = bases.get(tuple(key[:2]))
+            require(base and list(local.identity(base)) == key and base["solver"] == "fluent"
                     and base["submissions"] == 1 and base["job_root_pid"] > 0 and base["job_created"]
                     and 0 < base["first_submit_ns"] == base["deadline_ns"]-local.FOUR_HOURS_NS,
                     "original Job or clock mismatch")
-            rows = [base]
+            require(root == home.parent or len(bases) == 1, "unexpected additional experiment case")
+            rows = [] if legacy else list(bases.values())
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='case_revisions'").fetchone():
-                for p,c,data in db.execute("SELECT paper,case_id,data FROM case_revisions"):
+                require(not legacy or not db.execute("SELECT 1 FROM case_revisions").fetchone(),
+                        "unexpected legacy revision")
+                for p,c,asset,data in db.execute("SELECT paper,case_id,input_sha256,data FROM case_revisions"):
                     row = wf.decode(data)
-                    require([p,c] == key[:2] == list(local.identity(row)[:2]), "foreign revision")
+                    origin = bases.get((p,c))
+                    require(origin and local.identity(row) == local.identity(origin)
+                            and row["revision_of"] == origin["input_sha256"]
+                            and row["input_sha256"] == asset and (p,c,asset) not in revisions
+                            and row["first_submit_ns"] == origin["first_submit_ns"]
+                            and row["deadline_ns"] == origin["deadline_ns"],
+                            f"orphan, duplicate or changed comparison revision: {p}/{c} input={asset}")
+                    revisions.add((p,c,asset))
                     rows.append(row)
-        if legacy:
-            require(len(rows)==1, "unexpected legacy revision")
-        else:
-            for r in rows:
-                require(r["state"] in ("CLOSED","FAILED","TIMEOUT") and r["finished_ns"] > 0
-                        and type(r["active_at_close"]) is int and r["active_at_close"] == 0,
-                        "unresolved parent, sibling or revision")
+        # Other points do not supply proof for this point. They still veto
+        # advancement when their original owner or any revision is unresolved.
+        for r in rows:
+            require(r["state"] in ("CLOSED","FAILED","TIMEOUT") and r["finished_ns"] > 0
+                    and type(r["active_at_close"]) is int and r["active_at_close"] == 0,
+                    f"unresolved parent, sibling or revision: {local.identity(r)} "
+                    f"job={r.get('job_root_pid')} state={r.get('state')} active={r.get('active_at_close')}")
         return base
 
     parent = read(home.parent)
