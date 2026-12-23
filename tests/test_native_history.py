@@ -99,3 +99,19 @@ def test_channel_crosscheck():
     assert diag["flow_weighted_dp_diagnostic_Pa"]==3
     with pytest.raises(ValueError):
         history.channel(raw,dict(row,Darcy=4),plan)
+    bounds="\nMinLine3=3\nMaxLine3=5\nMinLine7=0\nMaxLine7=0"
+    values,diag=history.channel(raw+bounds,row,plan)
+    assert diag["same_section_nonnegative_weights"]["ruled_out"]
+    assert values["Darcy"]["actual"]==2
+
+
+def test_common_loss_is_diagnostic_only():
+    def trial(key,q):
+        return dict(id=key,failed_solve=False,scores=dict(net_W=history.score(q,1.)),
+                    diagnosis=dict(outside_sections_W=.5))
+    # Exactly touching open ends do not meet the strict criterion.
+    first=trial("low",1.3)
+    result=history.common_loss([first,trial("high",1.)])
+    assert result["uniform_loss_W"]["ruled_out"] and result["uniform_outside_fraction"]["ruled_out"]
+    assert first["scores"]["net_W"]["actual"]==1.3
+    assert not history.common_loss([first,trial("high",1.1)])["uniform_loss_W"]["ruled_out"]

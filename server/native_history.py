@@ -55,12 +55,38 @@ def thermal(raw,row,ref):
     return {"net_W":score(q,ref)},diagnosis
 
 
+def common_loss(attempts):
+    """Intersect open tolerances, without applying a correction or picking a fit."""
+    require(len(attempts)>=2 and all(not a["failed_solve"] for a in attempts),
+            "need comparable successful runs")
+    limits={}
+    for attempt in attempts:
+        m=attempt["scores"]["net_W"]
+        q,r=Decimal(str(m["actual"])),Decimal(str(m["reference"]))
+        limits[attempt["id"]]=(q-Decimal("1.15")*r,q-Decimal("0.85")*r)
+    def interval(bounds):
+        lower=max(bounds,key=lambda k:bounds[k][0])
+        upper=min(bounds,key=lambda k:bounds[k][1])
+        lo,hi=bounds[lower][0],bounds[upper][1]
+        return dict(lower_open=float(lo),upper_open=float(hi),lower_case=lower,upper_case=upper,
+                    ruled_out=max(lo,0)>=hi)
+    test=dict(ids=list(limits),uniform_loss_W=interval(limits))
+    outside={a["id"]:a["diagnosis"].get("outside_sections_W") for a in attempts}
+    if all(v is not None and v>0 for v in outside.values()):
+        relative={k:tuple(x/Decimal(str(outside[k])) for x in pair) for k,pair in limits.items()}
+        test["uniform_outside_fraction"]=interval(relative)
+        if test["uniform_outside_fraction"]["lower_open"]>=1:
+            test["uniform_outside_fraction"]["ruled_out"]=True
+    return test
+
+
 def channel(raw,row,params):
     data={}
     for line in raw.splitlines():
         key,sep,value=line.partition("=")
         if sep and key in ("height","length","qin","qout","pin","pout","wall","tu","volu",
-                            "Tw","Tb","dp","Nu","f","Re","pu3","pu7"):
+                            "Tw","Tb","dp","Nu","f","Re","pu3","pu7",
+                            "MaxLine3","MinLine3","MaxLine7","MinLine7"):
             if key in data:
                 close(data[key],value)
             data[key]=float(value)
@@ -78,9 +104,19 @@ def channel(raw,row,params):
     for key,value in dict(Darcy=f,Nu=nu,dp=dp,Re=reynolds).items():
         close(value,row[key])
     alt=data["pu3"]/data["qin"]-data["pu7"]/data["qout"]
-    return (dict(Darcy=score(f,params["Darcy"]),Nu=score(nu,params["Nu"])),
-            dict(Re=reynolds,mean_dp_Pa=dp,flow_weighted_dp_diagnostic_Pa=alt,
-                 required_mean_dp_Pa=dp*params["Darcy"]/f,wall_K=tw,bulk_K=tb))
+    target=params["Darcy"]*L*params["rho"]*u*u/(4*h)
+    diag=dict(Re=reynolds,mean_dp_Pa=dp,flow_weighted_dp_diagnostic_Pa=alt,
+              required_mean_dp_Pa=target,wall_K=tw,bulk_K=tb)
+    if all(k in data for k in ("MaxLine3","MinLine3","MaxLine7","MinLine7")):
+        for index,key in (("3","pin"),("7","pout")):
+            require(data["MinLine"+index]<=data[key]/h<=data["MaxLine"+index],
+                    "mean outside observed pressure range")
+        low=data["MinLine3"]-data["MaxLine7"]
+        high=data["MaxLine3"]-data["MinLine7"]
+        diag["same_section_nonnegative_weights"]=dict(observed_bounds_Pa=[low,high],
+            required_open_band_Pa=[.85*target,1.15*target],
+            ruled_out=high<=.85*target or low>=1.15*target)
+    return dict(Darcy=score(f,params["Darcy"]),Nu=score(nu,params["Nu"])),diag
 
 
 def ns(value):
@@ -224,9 +260,16 @@ def audit(profile,pin):
             group["next_check"]="Check port contact lengths, thermal boundaries and integration planes against the source. Keep outer-port scoring."
         else:
             group["next_check"]="Compare frozen line pressure with the original pressure extraction and length. Never substitute extrema."
+    tests=[]
+    for ids in cfg.get("comparable_heat_sets",[]):
+        require(thermal_mode and len({cfg["cases"][i]["case_id"] for i in ids})==len(ids),
+                "one exact trial per distinct case required")
+        selected=[a for g in groups.values() for a in g["attempts"] if a["id"] in ids]
+        require(len(selected)==len(ids),"incomplete comparison")
+        tests.append(common_loss(selected))
     require(set(used)==set(cfg["sources"]) and sha(profile)==pin,"unconsumed or changed evidence")
     return dict(state="HISTORY_ANALYZED",paper=cfg["paper"],host=cfg["host"],profile_sha256=pin,
-                sources=used,cases=groups,new_submissions=0,release_authorized=False,
+                sources=used,cases=groups,heat_hypotheses=tests,new_submissions=0,release_authorized=False,
                 diagnostic_only=True,owner_verified=False,
                 scientific_pass=False,case_complete=False,step="REVIEW_FROZEN_RESPONSE")
 

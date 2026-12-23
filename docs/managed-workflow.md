@@ -112,6 +112,8 @@ The direct-java-history-v1 JSON profile contains host, paper, absolute root, ind
 * For kind outer-port, use id, path, sha256, pid, read_pid, Q and ref columns with a JSON reference map. Supply solve_log and any failed_readbacks in order when available. The adapter checks external sensible heat and records internal section diagnostics separately.
 * For kind parallel-plate, use id, model, sha256, pid, exit, Darcy, Nu, dp and Re columns. Include each reader_source and freeze reference_quotes and parameters (height_m, length_m, rho, mu, flux, k, Nu, Darcy) against the original record. This adapter assumes Dh=2H, line-mean pressure and velocity-weighted bulk temperature. Never substitute the alternate pressure extraction for scoring.
 
+Optionally supply comparable_heat_sets as arrays of exact trial IDs at distinct operating points sharing one geometry and definition. The service intersects the strict open 15% bands for a common heat loss and, when available, a common fraction of heat outside the internal sections. For pressure traces with extrema, it bounds any normalized nonnegative weighting on the same two sections. An empty intersection rules out that explanation. An overlap never authorizes a correction. Scores remain frozen.
+
 A successful analysis returns HISTORY_ANALYZED and no scientific verdict. Compare response changes with the remaining target gap. Preserve unsuccessful solves as diagnostic only. An archive cannot substantiate Job membership or sign a missing release. Use existing original enrollment and owner evidence for any still-live work. Never restart an expired operation.
 
 ### Straight-tube input
