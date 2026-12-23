@@ -175,7 +175,8 @@ def action(result, native):
 
 
 def status(owner):
-    rows = campaign.ledger_rows(owner.task)
+    from .unreleased_revision import submitted
+    rows = submitted(owner.root,campaign.ledger_rows(owner.task))
     record = receipt(owner)
     native = observe(owner, rows)
     phase = native["phase"]

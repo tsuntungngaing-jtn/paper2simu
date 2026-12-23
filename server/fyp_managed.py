@@ -124,7 +124,8 @@ def neighbors(parent, cases, current, done):
         if name == current:
             continue
         record = done.get(name,{})
-        rows = campaign.ledger_rows(parent/name/case["task"])
+        from .unreleased_revision import submitted
+        rows = submitted(parent/name,campaign.ledger_rows(parent/name/case["task"]))
         if not record.get("complete"):
             require(not rows, "unregistered neighboring Job")
             continue
@@ -204,7 +205,8 @@ def dispatch(owner, run):
             neighbors(file.parent,cases,name,done)
             claim_round(file.parent,frozen,pin)
             previous = done.get(name,{})
-            rows = campaign.ledger_rows(owner.task)
+            from .unreleased_revision import submitted
+            rows = submitted(owner.root,campaign.ledger_rows(owner.task))
             require(bool(rows)==bool(previous.get("reserved")), "unbound or lost native ledger")
             from .workflow_progress import unreleased
             retry_preparation = len(rows)==1 and unreleased(owner,rows[0])
@@ -232,7 +234,7 @@ def dispatch(owner, run):
                 raise
             finally:
                 active.reset(token)
-            rows = campaign.ledger_rows(owner.task)
+            rows = submitted(owner.root,campaign.ledger_rows(owner.task))
             if not rows:
                 # Only a witnessed, clean non-release may clear the reservation.
                 # A crash after RESERVED still requires reconciliation.

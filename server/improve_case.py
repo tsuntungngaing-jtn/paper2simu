@@ -33,7 +33,8 @@ def history(root, plan):
                     local_cases.identity(plan)[:2],
                 )
             ]
-    return base, rows
+    from .unreleased_revision import submitted
+    return base, submitted(root,[base,*rows])[1:]
 
 
 def assess(doc, row, point):

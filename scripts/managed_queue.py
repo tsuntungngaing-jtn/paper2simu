@@ -118,9 +118,9 @@ async def supervise(profiles, *, once=False):
             return 3
         if time.time_ns()>=deadline:
             return 3
-        # No mutex, licence or worker held. No repeated diagnoses or new clock.
-        while time.time_ns()<deadline and (comparison or head(*spec)==name):
-            await asyncio.sleep(min(60,max(0,(deadline-time.time_ns())/1e9)))
+        # Release the host while waiting. Its durable review key deduplicates
+        # unchanged requests and binds new evidence to the same ledger.
+        await asyncio.sleep(min(60,max(0,(deadline-time.time_ns())/1e9)))
     return 0
 
 

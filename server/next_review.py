@@ -180,7 +180,8 @@ def archive(task):
     from .clinic_approval import sha
     task=task.resolve(strict=True)
     doc=wf.read(task)
-    rows=campaign.ledger_rows(task)
+    from .unreleased_revision import submitted
+    rows=submitted(task.parent,campaign.ledger_rows(task))
     if not rows:
         raise ValueError("no submitted parent")
     base=rows[0]
