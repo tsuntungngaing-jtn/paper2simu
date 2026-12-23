@@ -22,7 +22,7 @@ Add `--drill` only when a disposable independent stop test is authorized on the 
 
 Use the host's approved stdio registration with the reviewed Python interpreter, MCP SDK and absolute script path to `scripts/managed_stdio.py`. Bind `P2S_ENROLLMENT` to the absolute profile path and `P2S_ENROLLMENT_SHA256` to its reviewed SHA-256. Retain the existing R4 and solver environment. No caller-supplied command, path, trial input or clock is accepted.
 
-Call `workflow_run(operation_id, enrollment_sha256)` using the exact profile values. Poll `workflow_status` with the same arguments. QUEUED_ONLY and IN_PROGRESS describe the service. NO_LOCAL_REQUEST is an empty process cache. Check the ledger before acting. After a missing signature is supplied, repeat workflow_run on HOLD_APPROVAL. On HOLD_RECONCILE inspect the underlying records. Never delete the ledger or restart a baseline to recover. Reopening the service with the same enrollment revalidates history. The ordinary improvement engine selects or requests evidence for a trial, checks remaining budget, submits through the existing revision transaction, reopens saved results and retains or rejects the change. Preserve the history and best valid result. A conditional fit remains calibration.
+Call `workflow_run(operation_id, enrollment_sha256)` using the exact profile values. Poll `workflow_status` with the same arguments. QUEUED_ONLY and IN_PROGRESS describe the service. NO_MANAGED_REQUEST means no managed receipt was observed here. With existing rows, reconcile the enrolled operation. Check the ledger before acting. After a missing signature is supplied, repeat workflow_run on HOLD_APPROVAL. On HOLD_RECONCILE inspect the underlying records. Never delete the ledger or restart a baseline to recover. Reopening the service with the same enrollment revalidates history. The ordinary improvement engine selects or requests evidence for a trial, checks remaining budget, submits through the existing revision transaction, reopens saved results and retains or rejects the change. Preserve the history and best valid result. A conditional fit remains calibration.
 
 ## Stopping work
 
@@ -96,3 +96,19 @@ The operation check binds the unique original case, revision parent, Job and
 absolute deadline. Missing processes or elapsed time cannot establish a terminal
 state. Review the independent guard, terminal, saved data and reopen evidence.
 Never edit the ledger or use this report to authorize another submission.
+
+## Queue supervision
+
+For a host authorized to run the *whole* frozen round, start the supervisor under the existing reviewed interpreter, account and solver environment. Pass one existing profile and its approved digest per case. Do not take commands or registrations from the article. A single enrolled case still uses the normal two tools.
+
+```text
+python scripts/managed_queue.py --profile FIRST_JSON FIRST_SHA256 --profile SECOND_JSON SECOND_SHA256
+```
+
+The supervisor reads the original queue in frozen order, invokes the local managed stdio service and follows the current case. Reconnect with the identical registrations. The ledger determines which case is eligible. A missing, duplicate or foreign operation must be resolved before dispatch. An empty process cache, an observer disconnect and the end of a researcher turn do not close a case. Keep the host process alive for automatic wake-up. There is no startup hook. Use --once to return at a hold.
+
+On a verified evidence or cost hold with a live deadline, the host waits outside the allocation and re-enters workflow_run at the original expiry for terminal reconciliation. A missing approval, license, connection, uncertain launch or failed tool requires recovery of the named dependency. Re-enter the same enrollment when it is restored. Never clear a reservation after an ambiguous exit. Exit 3 reports unresolved work. Exit 0 means the registered queue is closed. Inspect each case and its scientific verdict separately.
+
+The managed request checkpoint sits beside build.json. It records the actual entry, runtime module path and digest, SDK version for MCP calls, step, native observations, failure chain and next action. A module import alone creates no receipt. The checkpoint cannot grant authority. Polling rechecks the native ledger. PREPARING with zero submissions has no new job clock. RUNNING requires the bound owner, live PID with matching creation time, release file and unexpired original clock. Preserve terminal hashes, exit, zero active members, independent reopen, elapsed times and the original improvement history.
+
+Use response-v1 under existing revision authority. A pinned physics-discovery-v1 or physics-agent-v1 strategy can continue after numerical controls plateau or run out. Each physical change retains the selected implementation settings. The original input locks, independent review where required, stop evidence and scoring still apply. The local directional strategy requires a literal scoped statement or supported paired response on a frozen axis. Read-only checks cannot authorize new physics. An unsupported builder or missing material data remains visible. A conditional fit is calibration. Never assign a paired score to a single member or infer full scientific verification from a closed queue.

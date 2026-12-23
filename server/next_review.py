@@ -135,7 +135,8 @@ def dispatch(packet,doc):
                     or any(not isinstance(v,str) or not v.strip() or len(v)>1800 for v in answer.values())):
                 raise ValueError("invalid or late review")
         except Exception as exc:
-            return dict(state="PENDING",reason=type(exc).__name__,reviews=results)
+            return dict(state="PENDING",reason=type(exc).__name__,tool="research_agent.consult",
+                        detail=str(exc),reviews=results)
         results.append(dict(role=role,answer=answer))
     return dict(state="REVIEWED",reviews=results)
 

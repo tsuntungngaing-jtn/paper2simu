@@ -134,9 +134,10 @@ def observe(owner, rows):
                 "unresolved owner or Job")
         if row["state"]=="CLOSED":
             owner.check(row,rows[0])
-        elif row["state"]=="TIMEOUT":
-            require(row is rows[-1], "job after timeout")
-            terminal(row,owner.root/".paper2simu-local",None,time.time_ns())
+        elif row["state"]=="TIMEOUT" or time.time_ns()>=row["deadline_ns"]:
+            require(row is rows[-1], "job after failed or timed out release")
+            owner.check_binding(row,rows[0])
+            terminal(row,owner.root/".paper2simu-local",None,time.time_ns(),managed_failure=True)
             return "EXPIRED_UNMET"
         else:
             raise ValueError("HOLD_RECOVER_NUMERICS: verify failed Job before recovery")
@@ -183,10 +184,14 @@ def dispatch(owner, run):
             previous = done.get(name,{})
             rows = campaign.ledger_rows(owner.task)
             require(bool(rows)==bool(previous.get("reserved")), "unbound or lost native ledger")
-            status = observe(owner,rows)
+            from .workflow_progress import unreleased
+            status = None if len(rows)==1 and unreleased(owner,rows[0]) else observe(owner,rows)
             if status or (rows and time.time_ns()>=rows[0]["deadline_ns"]):
-                return save(decide(rows[0],rows[1:],{"verdict":status or "EXPIRED"},time.time_ns())
-                            | {"reserved":True})
+                event=decide(rows[0],rows[1:],{"verdict":status or "EXPIRED"},time.time_ns())
+                if previous.get("rounds"):
+                    event["rounds"]=previous["rounds"]
+                event["previous_reason"]=previous.get("reason")
+                return save(dict(event,reserved=True))
             if not rows:
                 save(dict(action="RESERVED",complete=False,reserved=True))
                 db.execute("BEGIN IMMEDIATE")
@@ -196,7 +201,15 @@ def dispatch(owner, run):
             finally:
                 active.reset(token)
             rows = campaign.ledger_rows(owner.task)
-            require(rows,"missing native receipt")
+            if not rows:
+                # Only a witnessed, clean non-release may clear the reservation.
+                # A crash after RESERVED still requires reconciliation.
+                event=dict(action="HOLD_PREPARATION",complete=False,reserved=False,
+                           missing=result.get("reason") or result["state"])
+                return dict(save(event),native=result)
+            if len(rows)==1 and unreleased(owner,rows[0]):
+                return dict(save(dict(action="HOLD_PREPARATION",complete=False,reserved=True,
+                                      missing=rows[0].get("error"))),native=result)
             status = observe(owner,rows)
             verdict = dict(verdict=result["state"],improvement=result.get("correction"),
                            report=str(owner.folder/"report.md"))

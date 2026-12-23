@@ -379,9 +379,22 @@ def run(path, report, folder, doc, out, finish, execute):
                 if redirect:
                     note["numerical_redirect"]=redirect
             selected_control=False
+            exhausted_control=False
             if controls:
                 impl.enrich(root,doc,note)
                 point,method=impl.choose(doc,out,note)
+                exhausted_control=(enabled(doc) and not error and not point and not note["unresolved"]
+                    and not trial.get("diagnosis") and out["best"] and
+                    (method in ("NO_FURTHER_SUPPORTED_CONTROL","CONTROL_ALREADY_TRIED")
+                     or note.get("response_policy",{}).get("route")=="review_definition"))
+                if exhausted_control:
+                    from .science_review import checked_scores
+                    scores,findings=checked_scores(science,row,trial["events"])
+                    out["control_review"]=dict(asset=stamp,trigger=method,findings=findings,
+                        same_scores=scores==trial["scores"],locked=note["locked"],
+                        adjustable=sorted(note["fields"]),reopen=trial["events"]["reopen"])
+                    if findings or scores!=trial["scores"] or trial["events"]["reopen"]!="VERIFIED":
+                        return finish("DIAGNOSE",reason="Resolve saved score or measurement mismatch")
                 selected_control=point is not None or method!="NO_FURTHER_SUPPORTED_CONTROL" or not note["fields"]
             if (discover and not controls and not study and not error and not note["unresolved"]
                     and all(trial["point"].get(k)==v for k,v in note["locked"].items())):
@@ -435,6 +448,25 @@ def run(path, report, folder, doc, out, finish, execute):
                     and method!="NUMERICAL_REBUILD"):
                 pivot=True
                 local_response=False
+            # Numerical controls do not exhaust a separately frozen physical
+            # policy. Keep the retained discretization when changing mechanism.
+            if (exhausted_control and (physics or local_response)
+                    and not any(trial["point"].get(k)!=v for k,v in note["locked"].items())
+                    and (discover or note["fields"])):
+                pivot=True
+                selected_control=False
+                routing=dict(route="review_definition",trigger=out["control_review"]["trigger"])
+            if (not pivot and not agent_route and not study and not error and not point
+                    and enabled(doc) and managed_job.binding.get() and doc.get("target_figure")
+                    and cfg.get("research_agent") is not False and not cfg.get("pivot_strategy")
+                    and not note["unresolved"] and note["fields"] and out["best"]
+                    and (exhausted_control or method=="EXHAUSTED"
+                         or routing.get("route")=="review_definition")):
+                # No implicit expansion to late-bound setters or an external agent.
+                # A literal scoped statement can still support an unused frozen axis.
+                local_response=pivot=True
+                selected_control=False
+                routing=dict(route="review_definition",trigger=method)
             if pivot:
                 agent_route=False
                 if not replay and not execute:
@@ -480,7 +512,7 @@ def run(path, report, folder, doc, out, finish, execute):
                 reread = reread or note["agent"].get("reread",False)
                 if not replay and managed_job.remaining(end)<=budget:
                     return finish("INSUFFICIENT_TIME")
-            if controls and point and not selected_control:
+            if controls and point and not selected_control and not pivot:
                 point={**{k:trial["point"][k] for k in impl.initial(doc)},**point}
             if "design" in note and point and out.get("best"):
                 note["changed_fields"] = sorted(k for k in point if point[k]!=out["best"]["point"][k])

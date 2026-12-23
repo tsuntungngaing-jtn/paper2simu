@@ -42,7 +42,7 @@ def decide(base, rows, result, now):
                 follow = recorded
     trials = follow.get("history", [])
     if trials:
-        out["rounds"] = [{k:t.get(k) for k in ("asset","decision","scores","trial_plan","test_result","axis")} for t in trials]
+        out["rounds"] = [{k:t.get(k) for k in ("asset","decision","scores","trial_plan","test_result","axis","elapsed_s","reason","selected_after")} for t in trials]
     if state in ("PASS","CONDITIONAL_PASS") and last["state"]=="CLOSED":
         if (last["exit_code"]==0 and last.get("finished_ns",end+1)<=end
                 and describe(last)["reopen"]=="VERIFIED"

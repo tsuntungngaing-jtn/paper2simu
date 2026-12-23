@@ -67,7 +67,9 @@ time.sleep(60)
                 token=accepted["stop_token"]
                 assert service.stop("a",key,"forged")["state"]=="WRONG_IDENTITY"
                 assert service.stop("b",key,token)["state"]=="WRONG_IDENTITY"
-                assert service.call("a",key,False)==dict(state="IN_PROGRESS")
+                observed=service.call("a",key,False)
+                assert observed["state"]=="RUNNING"
+                assert observed["observation"]["latest"]["job_root_pid"]==m.campaign.ledger_rows(t.task)[0]["job_root_pid"]
                 api=m.create(service)
                 args=dict(operation_id="a",enrollment_sha256=key,stop_token=token)
                 if legacy=="archive":

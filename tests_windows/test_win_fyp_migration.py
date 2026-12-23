@@ -1,5 +1,6 @@
 """Production MCP, Windows Job, SQLite and reader with synthetic Java and consultations."""
 import tempfile
+import pytest
 from test_managed_workflow import CHILD, READER, m, fx, asyncio, sys
 from test_fyp_migration import legacy, PATTERN, put, old, queue
 from test_discovery import WALL, JAVA, EXPOSED, hypothesis
@@ -7,7 +8,8 @@ from test_case_revision import synthetic_stop
 from server import discovery, java_study_stop, research_agent
 
 
-def test_fyp_managed(tmp_path,monkeypatch,request):
+@pytest.mark.parametrize("controls",[False,True])
+def test_fyp_managed(tmp_path,monkeypatch,request,controls):
     parent=tmp_path/"round"
     parent.mkdir()
     monkeypatch.setattr(tempfile,"tempdir",str(parent))
@@ -23,7 +25,9 @@ def test_fyp_managed(tmp_path,monkeypatch,request):
                  improvement=dict(trial_policy="response-v1",pivot_strategy="physics-discovery-v1"),
                  metrics=dict(bulk=dict(reference=105,unit="K",definition="mean",source="fixture")))
     t.doc["revision"]["stop_receipt"]="stop-drill/stop.json"
-    t.recipe.write_text(JAVA)
+    if controls:
+        t.doc["controls"]=[dict(key="grid",initial=1,upper=2,role="resolution",source="fixture mesh")]
+    t.recipe.write_text(JAVA+("\ndouble grid=/*p2s:grid*/1;" if controls else ""))
     t.f.write(dict(case_id="Re300",operation_id="new300",recipe="recipe.java",root=str(root)))
     t.proof["route"]=str(root)
     put(t.task,t.doc)
@@ -39,6 +43,8 @@ def test_fyp_managed(tmp_path,monkeypatch,request):
     script=CHILD[:CHILD.index("v=float(")]+'''source=Path("NativeRecipe.java").read_text()
 temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]" in source else "130"
 '''+CHILD[CHILD.index("sys.argv[2]="):]
+    if controls:
+        script=script.replace('else "130"', 'else "121.19" if "*/2.0;" in source else "121.2015"')
     cmd=[sys.executable,"-I","-B","-c",script,str(fx.fx.ROOT),
          fx.fx.JAVA.replace("mean_temperature_K","bulk"),READER.replace("mean_temperature_K","bulk")]
     monkeypatch.setattr(m.lc,"command",lambda mode:cmd)
@@ -49,9 +55,9 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
             return dict(scope_matches=True,consistent=True,unfrozen=True,no_double_count=True,reason="fixture")
         proposal=hypothesis(False)
         calls.append(len(ctx["history"]))
-        if len(ctx["history"])==1:
+        if len(calls)==1:
             proposal=dict(proposal,kind="boundary",parameters=[],mechanism="supply",
-                          quote="Alternative net flux 9500 W/m2.",expected_value=123.5,
+                          quote="Alternative net flux 9500 W/m2.",expected_value=120 if controls else 123.5,
                           changes=[dict(EXPOSED[0],value=9500)])
         else:
             assert ctx["history"][-1]["decision"]=="REVERT"
@@ -71,7 +77,7 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
         doc=dict(t.doc,case_id=name,operation_id="new"+str(pattern[0]))
         put(folder/t.task.name,doc)
         (folder/"paper.txt").write_text(source)
-        task,file=legacy(tmp_path/name,pattern,doc,report_only=True,compiled=True)
+        task,file=legacy(tmp_path/name,pattern,{k:v for k,v in doc.items() if k!="controls"},report_only=True,compiled=True)
         (task.parent/"paper.txt").write_text(source)
         cases[folder.name]=dict(case_id=name,operation_id=doc["operation_id"],task=t.task.name,
             task_sha256=m.sha(folder/t.task.name),legacy_task=str(task),legacy_task_sha256=m.sha(task),
@@ -103,16 +109,32 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
     request.addfinalizer(service.close)
     api=m.create(service)
     args=dict(operation_id="new300",enrollment_sha256=key)
-    assert "QUEUED_ONLY" in str(asyncio.run(api.call_tool("workflow_run",args)))
+    async def call(name):
+        import json
+        return json.loads((await api.call_tool(name,args))[0].text)
+    before=asyncio.run(call("workflow_status"))
+    assert before["state"]=="NO_MANAGED_REQUEST" and not before["case_complete"]
+    assert asyncio.run(call("workflow_run"))["state"]=="QUEUED_ONLY"
+    assert asyncio.run(call("workflow_run"))["state"]=="IN_PROGRESS"
     service.disconnect()  # observer EOF after acceptance does not cancel the Job
     result=service.future.result()
     print(result.get("state"),result.get("reason"),calls)
     assert result["state"]=="CONDITIONAL_PASS",result
     assert result["remaining"]==["Re100","Re500","Re800","Re1000"] and not result["workflow_complete"]
-    assert calls==[1,2]
+    assert calls==([2,3] if controls else [1,2])
+    assert result["request"]["entry"]=="mcp.workflow_run"
+    assert result["control"]["case_complete"] and not result["scientific_pass"]
+    if controls:
+        assert result["native"]["correction"]["control_review"]["same_scores"]
+        history=result["case"]["rounds"]
+        assert float(history[0]["scores"]["bulk"]["error"])==pytest.approx(.1543)
+        assert history[-1]["test_result"] and history[-2]["test_result"]
     assert [r["decision"] for r in result["case"]["rounds"]][-2:]==["REVERT","KEEP"]
     rows=m.campaign.ledger_rows(t.task)
-    assert len(rows)==3 and all(r["independent_sha256"] for r in rows)
+    assert len(rows)==3+int(controls) and all(r["independent_sha256"] for r in rows)
+    if controls:
+        from pathlib import Path
+        assert all("*/2.0;" in (Path(r["folder"])/"NativeRecipe.java").read_text() for r in rows[1:])
     assert len({r["deadline_ns"] for r in rows})==1
     import sqlite3
     from contextlib import closing
@@ -123,5 +145,9 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
     queue.neighbors(parent,cases,"Re100",done)
     again=m.Service(file,key)
     request.addfinalizer(again.close)
+    api=m.create(again)
+    restored=asyncio.run(call("workflow_status"))
+    assert restored["state"]=="CONDITIONAL_PASS" and restored["case_complete"]
+    assert restored["observation"]["submissions"]==len(rows)
     assert again.work("new300")["state"]=="HOLD_RECONCILE"
     assert m.campaign.ledger_rows(t.task)==rows

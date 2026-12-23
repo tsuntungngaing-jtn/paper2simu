@@ -549,6 +549,7 @@ def run(path, execute=False, built=False, *, supplement=None):
         "queue": queue,
         "submitted": native.get("submissions", 0),
         "native_state": state,
+        **({"native_error":native["error"]} if native.get("error") else {}),
         "task_sha256": digest(doc),
         "timestamp_ns": time.time_ns(),
         "attempts": doc.get("attempts", {}),
@@ -650,7 +651,8 @@ def continue_authorized(path, report, execute):
         ensure(path)
     from .improve_case import run as improve
     result = improve(path, True)
-    return {key: result.get(key) for key in ("state","new_submissions","best","reason","deadline_ns","agent_request","decisions","agent_calls","research_failure","research_summary","next_review","estimated_with_reserve_s","trial_basis")}
+    return {key: result.get(key) for key in ("state","new_submissions","best","reason","deadline_ns","agent_request","decisions","agent_calls","research_failure","research_summary","next_review","estimated_with_reserve_s","trial_basis",
+                        "control_review","read_only_recheck","actions","policy_calls")}
 
 
 def main(argv):

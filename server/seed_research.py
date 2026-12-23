@@ -136,7 +136,7 @@ def propose(root, folder, doc, report, out, contract, base, replay, budget, plan
     physics=physics_agent.active(root,cfg)
     pivot=not physics and cfg.get("evidence_pivot") is True
     measured = None
-    if pivot:
+    if pivot or trigger is not None:
         from .measured_response import pair
         candidates = fields
         fields,block=independent(fields,history,block)

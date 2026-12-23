@@ -23,7 +23,7 @@ def direct(path):
     return path
 
 
-def terminal(row, storage, timings, now):
+def terminal(row, storage, timings, now, *, managed_failure=False):
     folder = Path(row["folder"])
     require(folder.resolve(strict=True) == folder and folder.is_relative_to(storage), "foreign job folder")
     receipt = direct(folder / "terminal-c2.json")
@@ -56,7 +56,12 @@ def terminal(row, storage, timings, now):
     empty = row.get("empty_observed_ns")
     if empty is not None:
         require(type(empty) is int and start <= empty <= finish, "invalid empty observation")
-    if row["state"] == "CLOSED":
+    if managed_failure and row["state"] == "FAILED":
+        require(now >= end and empty is not None and row.get("error")
+                and gr["reason"]=="DISARMED" and gr["terminated"] is None
+                and not row.get("stop_requested_ns"), "unresolved failed job")
+        state="FAILED_EXPIRED"
+    elif row["state"] == "CLOSED":
         require(row["exit_code"] == 0 and finish <= end and gr["reason"] == "DISARMED"
                 and gr["terminated"] is None and not row.get("stop_requested_ns"), "unverified close")
         for name in ("ready","returned"):

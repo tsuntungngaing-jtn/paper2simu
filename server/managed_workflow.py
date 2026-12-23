@@ -9,6 +9,7 @@ import time
 
 from . import campaign, clinic_reconcile, local_cases as lc, managed_job, standalone
 from . import science_workflow as wf, trial_policy, uncertainty_plan
+from . import workflow_progress as progress
 from .clinic_approval import sha
 from .managed_job import require
 from .windows_job import lock_input
@@ -112,7 +113,7 @@ def audit(row, root):
     require(sha(folder / "terminal-c2.json") == row["terminal_sha256"] and
             row.get("workflow_boot")==sealed.get("workflow_boot") and
             row.get("recovery_clock")==sealed.get("recovery_clock") and
-            all(row.get(k) == v for k, v in sealed.items()), "CHANGED_TERMINAL")
+            sealed == {k:v for k,v in row.items() if k != "terminal_sha256"}, "CHANGED_TERMINAL")
     result = clinic_reconcile.inspect_pair_member(row, folder)
     if row["solver"] == "comsol":
         require(result["classification"] == "JAVA_PAIR_REVIEW"
@@ -135,6 +136,10 @@ class Enrollment:
         self.recovery = None
 
     def check(self, row, base):
+        self.check_binding(row,base)
+        audit(row,self.root)
+
+    def check_binding(self, row, base):
         require(lc.identity(row) == self.identity and row["solver"] == self.plan["solver"]
                 and row["first_submit_ns"] == base["first_submit_ns"]
                 and row["deadline_ns"] == base["deadline_ns"]
@@ -156,7 +161,6 @@ class Enrollment:
             require(row["workflow_owner"] == self.key and row["revision_of"] == base["input_sha256"]
                     and row["evidence"]["parent_job"] == [base["job_root_pid"],base["job_created"]],
                     "WRONG_REVISION_PARENT")
-        audit(row,self.root)
 
     def claim(self, row, plan, parent, *, base=None, history=()):
         # Called again inside the original revision transaction before any worker launch.
@@ -273,8 +277,19 @@ def run(owner):
     task=owner.task
     doc=wf.read(task)
     rows=campaign.ledger_rows(task)
+    if len(rows)==1 and progress.unreleased(owner,rows[0]):
+        rows=[]
     if rows:
         for row in rows:
+            if row is rows[-1] and row["state"] in ("FAILED","TIMEOUT"):
+                if not row.get("submissions"):
+                    return dict(state="HOLD_RECONCILE",reason=row.get("error") or "UNCONFIRMED_RELEASE")
+                owner.check_binding(row,rows[0])
+                if time.time_ns()>=rows[0]["deadline_ns"]:
+                    from .fyp_legacy import terminal
+                    terminal(row,owner.root/".paper2simu-local",None,time.time_ns(),managed_failure=True)
+                    return dict(state="EXPIRED_UNMET",deadline_ns=row["deadline_ns"])
+                return dict(state="HOLD_RECONCILE",reason=row.get("error") or row["state"])
             owner.check(row,rows[0])
         if time.time_ns()>=rows[0]["deadline_ns"]:
             return dict(state="EXPIRED",deadline_ns=rows[0]["deadline_ns"])
@@ -304,7 +319,8 @@ def run(owner):
         result=dict(state=report["verdict"],native_state=report["native_state"],
                     baseline_verdict=report["verdict"],deadline_ns=report.get("deadline_ns"))
         if not current or report["native_state"]!="CLOSED":
-            return result
+            return dict(result,reason=(current[-1].get("error") if current else None)
+                        or report.get("native_error") or report["native_state"],missing=report["next"])
         base=current[0]
         owner.check(base,base)
         result.update(parent_terminal_sha256=base["terminal_sha256"],parent_job=base["job_root_pid"],
@@ -390,6 +406,7 @@ class Service:
         self.cancel=threading.Event()
         self.enable_stop=enable_stop
         self.token=None
+        self.entry="service.workflow_run"
 
     def stop(self,operation,key,token):
         import secrets
@@ -432,6 +449,60 @@ class Service:
         with self.lock:
             self.pool.shutdown(wait=False,cancel_futures=True)
 
+    def observe(self,operation):
+        try:
+            with enrolled(self.file,self.key,operation) as owner:
+                return progress.status(owner)
+        except Exception as exc:
+            return dict(state="HOLD_RECONCILE",reason=str(exc),case_complete=False,
+                        failure=progress.failure(exc,"workflow_status"),next_action="RECONCILE_ORIGINAL")
+
+    def dispatch(self,owner):
+        if "fyp_sha256" in owner.cfg:
+            from .fyp import dispatch
+            return dispatch(run,"new",owner.task,True,None,owner=owner)
+        return run(owner)
+
+    def drive(self,owner):
+        owner.entry=self.entry
+        prior=progress.receipt(owner)
+        rows=campaign.ledger_rows(owner.task)
+        if rows:
+            if rows[-1]["state"] not in ("CLOSED","FAILED","TIMEOUT"):
+                return progress.status(owner)
+            progress.observe(owner,rows)
+        # An identical read-only diagnosis has no new action. An elapsed clock
+        # or changed ledger must always re-enter the original reconciliation.
+        if prior and prior.get("ledger")==wf.digest(rows) and rows:
+            control=prior["control"]
+            if control["case_complete"]:
+                return progress.status(owner)
+            if (control["step"] in ("HOLD_EVIDENCE","HOLD_BUDGET")
+                    and control["deadline_ns"] and time.time_ns()<control["deadline_ns"]):
+                return progress.status(owner)
+        progress.checkpoint(owner,"DISPATCH",prior_submissions=sum(r.get("submissions",0) for r in rows))
+        try:
+            result=self.dispatch(owner)
+        except Exception as exc:
+            pending=str(exc).startswith(("HOLD_APPROVAL pending ", "R4 REVIEW: missing "))
+            result=dict(state="HOLD_APPROVAL" if pending else "HOLD_RECONCILE",reason=str(exc),
+                        failure=progress.failure(exc,"workflow_run"))
+        try:
+            rows=campaign.ledger_rows(owner.task)
+            native=progress.observe(owner,rows)
+        except Exception as exc:
+            native=dict(phase="UNVERIFIED")
+            result=dict(state="HOLD_RECONCILE",reason=str(exc),failure=progress.failure(exc,"verify_native"),
+                        original_error=result.get("reason"),original_failure=result.get("failure"))
+        control=progress.action(result,native)
+        record=progress.checkpoint(owner,control["step"],state=result["state"],control=control,
+                                   ledger=wf.digest(rows),observation=native,failure=result.get("failure"),
+                                   remaining=result.get("remaining"),workflow_complete=result.get("workflow_complete"),
+                                   scientific_pass=result.get("scientific_pass"),
+                                   correction=result.get("correction") if control["case_complete"] else None)
+        return dict(result,control=control,observation=native,request=record,
+                    case_complete=control["case_complete"],next_action=control["step"])
+
     def work(self,operation):
         owner=None
         try:
@@ -442,11 +513,7 @@ class Service:
                     return dict(state="STOPPED_BEFORE_RUN")
                 if self.closed.is_set():
                     return dict(state="HOST_CLOSED")
-                if "fyp_sha256" in owner.cfg:
-                    from .fyp import dispatch
-                    result=dispatch(run,"new",owner.task,True,None,owner=owner)
-                else:
-                    result=run(owner)
+                result=self.drive(owner) if hasattr(self,"operation") else self.dispatch(owner)
                 if self.cancel.is_set():
                     return self.stopped(owner)
                 return dict(state="HOST_CLOSED") if self.closed.is_set() else result
@@ -459,6 +526,9 @@ class Service:
                 except Exception:
                     return dict(state="HOLD_RECONCILE",reason="STOP_EVIDENCE_UNAVAILABLE")
             pending=str(exc).startswith(("HOLD_APPROVAL pending ", "R4 REVIEW: missing "))
+            if hasattr(self,"operation"):
+                return dict(state="HOLD_APPROVAL" if pending else "HOLD_RECONCILE",
+                            reason=str(exc),failure=progress.failure(exc,"workflow_run"),case_complete=False)
             return dict(state="HOLD_APPROVAL" if pending else "HOLD_RECONCILE",reason=str(exc)[:240])
 
     def call(self,operation,key,start):
@@ -469,16 +539,31 @@ class Service:
                 return dict(state="HOST_CLOSED")
             if self.cancel.is_set():
                 return self.future.result() if self.future.done() else dict(state="STOP_REQUESTED")
-            if self.future is None or (start and self.future.done()
-                    and self.future.result()["state"] in ("HOLD_APPROVAL","BLOCKED_REDIAGNOSE","OBSERVE_ORIGINAL")):
-                if not start:
-                    return dict(state="NO_LOCAL_REQUEST")
+            if not start and self.future is None:
+                return self.observe(operation)
+            if self.future is not None and not self.future.done():
+                if start:
+                    return dict(state="IN_PROGRESS")
+                observed=self.observe(operation)
+                return observed if observed["state"] in ("RUNNING","PREPARING") else dict(state="IN_PROGRESS")
+            previous=self.future.result() if self.future else {}
+            if not start:
+                if previous.get("state") in ("RUNNING","PREPARING","RECONCILE_ORIGINAL"):
+                    return self.observe(operation)
+                if previous.get("request"):
+                    live=self.observe(operation)
+                    if live["state"]!=previous["state"] or live.get("request")!=previous["request"]:
+                        return live
+                return previous
+            if (not previous or previous.get("request") or previous.get("failure") or
+                    previous.get("state") in ("HOLD_APPROVAL","BLOCKED_REDIAGNOSE","OBSERVE_ORIGINAL",
+                                              "PREPARING","RUNNING","RECONCILE_ORIGINAL")):
                 import secrets
                 self.operation=operation
                 self.token=secrets.token_hex(32) if self.enable_stop else None
                 self.future=self.pool.submit(self.work,operation)
                 return dict(state="QUEUED_ONLY",**({"stop_token":self.token} if self.token else {}))
-            return self.future.result() if self.future.done() else dict(state="IN_PROGRESS")
+            return previous
 
 
 def create(service):
@@ -487,12 +572,13 @@ def create(service):
 
     @api.tool()
     def workflow_status(operation_id:str,enrollment_sha256:str)->dict:
-        """Poll the current request. A new service has no in-memory request."""
+        """Read the enrolled request and original native ledger without launching work."""
         return service.call(operation_id,enrollment_sha256,False)
 
     @api.tool()
     def workflow_run(operation_id:str,enrollment_sha256:str)->dict:
         """Run or resume the enrolled ordinary case and its authorized follow-up."""
+        service.entry="mcp.workflow_run"
         return service.call(operation_id,enrollment_sha256,True)
 
     if getattr(service,"enable_stop",False):

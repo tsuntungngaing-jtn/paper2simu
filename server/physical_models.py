@@ -153,6 +153,12 @@ def rebuild(root,folder,doc,report,plan,base,point,contract,note,build):
     if state!=experiment["state"] or point!=note["point"]:
         raise ValueError("changed experiment")
     original={k:v["value"] for k,v in report["binding"]["adjustable"].items()}
+    if plan["solver"]=="comsol" and doc.get("controls"):
+        from .implementation_controls import initial
+        controls=initial(doc)
+        if controls.keys() & slots.keys() or any(point[k]!=note["anchor"][k] for k in controls):
+            raise ValueError("discovery cannot alter implementation controls")
+        original.update(controls)
     if point!={**note["anchor"],**{k:state.get(k,s["value"]) for k,s in slots.items()}}:
         raise ValueError("unrelated candidate change")
     fixed={k:point[k] for k in original}
