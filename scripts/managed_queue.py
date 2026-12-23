@@ -113,10 +113,17 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     mode=cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--profile",nargs=2,metavar=("FILE","SHA256"),action="append")
+    mode.add_argument("--pair-audit",nargs=2,metavar=("CONSUMER_REGISTRY","SHA256"),
+                      help="Replay a consumed comparison proof on the original host without submitting")
     mode.add_argument("--history",nargs=3,metavar=("PROFILE","SHA256","NEW_RECEIPT"),
                       help="Recompute diagnostics for prior direct runs without issuing a launch permit")
     cli.add_argument("--once",action="store_true",help="return at a hold instead of waiting for expiry")
     options = cli.parse_args()
+    if options.pair_audit:
+        profile,pin=options.pair_audit
+        report=asyncio.run(invoke(Path(os.path.abspath(profile)),pin,"history-"+pin,history_output=""))
+        print(wf.encode(report))
+        raise SystemExit(0 if report["state"]=="LEGACY_NONOVERLAP_ONLY" else 3)
     if options.history:
         profile,pin,target=options.history
         report=asyncio.run(invoke(Path(os.path.abspath(profile)),pin,"history-"+pin,

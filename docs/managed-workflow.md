@@ -158,3 +158,22 @@ On a verified evidence or cost hold with a live deadline, the host waits outside
 The managed request checkpoint sits beside build.json. It records the actual entry, runtime module path and digest, SDK version for MCP calls, step, native observations, failure chain and next action. A module import alone creates no receipt. The checkpoint cannot grant authority. Polling rechecks the native ledger. PREPARING with zero submissions has no new job clock. RUNNING requires the bound owner, live PID with matching creation time, release file and unexpired original clock. Preserve terminal hashes, exit, zero active members, independent reopen, elapsed times and the original improvement history.
 
 Use response-v1 under existing revision authority. A pinned physics-discovery-v1 or physics-agent-v1 strategy can continue after numerical controls plateau or run out. Each physical change retains the selected implementation settings. The original input locks, independent review where required, stop evidence and scoring still apply. The local directional strategy requires a literal scoped statement or supported paired response on a frozen axis. Read-only checks cannot authorize new physics. An unsupported builder or missing material data remains visible. A conditional fit is calibration. Never assign a paired score to a single member or infer full scientific verification from a closed queue.
+
+## Consumed comparison proof
+
+On the original Windows host, select the existing consumer JSON in
+`.paper2simu-comparisons/registry/<pair digest>/<consumer experiment>.json`.
+It must already contain the single legacy_nonoverlap proof from compare.
+Use its verified SHA-256 with
+`python scripts/managed_queue.py --pair-audit CONSUMER_JSON SHA256`.
+This host-bound MCP workflow_status/workflow_run audit reads standalone databases without creating sidecars.
+Exit 0 reports LEGACY_NONOVERLAP_ONLY. Exit 3 reports HOLD_RECONCILE and the dependency.
+Use the original authorized host account when System event access or original files are unavailable.
+Do not change ownership, manufacture a receipt, infer closure from an empty process list or reset a clock.
+
+The campaign gate rechecks the same registry, authorization, original parent, siblings, revisions,
+legacy plan, release, ready, native input, transcript, recorded boot, current kernel and PID identities.
+The consumer must be independently closed and empty. The expired sibling remains SUBMITTED with unknown exit.
+The campaign saves a separate nonoverlap entry and never dispatches this sibling.
+A changed proof stops replay. A successful scheduling audit grants no launch authority, migration,
+scientific score or new comparison. An enrolled FYP round still needs its own original registrations and terminal chains.

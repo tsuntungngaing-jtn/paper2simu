@@ -227,7 +227,8 @@ class Compare(unittest.TestCase):
                     code_sha256="1"*64,version_sha256="0"*64,identity=list(local.identity(old)),
                     snapshot=dict(plan_sha256=wf.digest(old)))
         (reg/"old.json").write_text(json.dumps(record))
-        stamp=time.time_ns()+10**9
+        time.sleep(.03)
+        stamp=time.time_ns()
         boot=dict(record=2,started_ns=stamp)
         before=vc._ledger(root).read_bytes()
         with (patch.object(legacy,"kernel",return_value=("NODE",boot,stamp)) as kernel,
@@ -256,7 +257,71 @@ class Compare(unittest.TestCase):
                 self.assertEqual(first["deadline_ns"]-first["first_submit_ns"],local.FOUR_HOURS_NS)
                 self.assertEqual(case_flow.run("compare",self.task,True)["state"],"REPLAY")
                 launch.assert_called_once()
+            from server import campaign, comparison_audit
+            from scripts.history_stdio import History
+            from server.managed_workflow import create
+            import asyncio
+            task=root/"science.json"
+            task.write_text(json.dumps(old))
+            prior=reg/"r7-p008.json"
+            pin=local.fr._hash(prior)
+            cmd=[sys.executable,"-B",str(Path(__file__).resolve().parents[1]/"scripts/managed_queue.py"),
+                 "--pair-audit",str(prior),"0"*64]
+            proc=subprocess.run(cmd,capture_output=True,text=True,timeout=60)
+            self.assertEqual(proc.returncode,3,proc.stderr)
+            self.assertIn("digest changed",json.loads(proc.stdout)["reason"])
+            receipt=comparison_audit.audit(prior,pin)
+            self.assertEqual(receipt["legacy_state"],"SUBMITTED")
+            self.assertEqual(receipt["consumer_state"],"CLOSED")
+            self.assertEqual(receipt["deadline_ns"],end)
+            self.assertEqual(receipt["consumer_deadline_ns"],first["deadline_ns"])
+            self.assertFalse(receipt["new_submissions"])
+            self.assertTrue(campaign.clear_to_advance(task))
+            self.assertFalse(receipt["case_complete"])
+            self.assertFalse(receipt["release_authorized"])
+            api=create(History(prior,pin,None))
+            for tool in ("workflow_status","workflow_run"):
+                reply=asyncio.run(api.call_tool(tool,dict(operation_id="history-"+pin,enrollment_sha256=pin)))
+                self.assertEqual(json.loads(reply[0].text)["state"],"LEGACY_NONOVERLAP_ONLY")
+            spec=dict(authorized=True,tasks=[dict(old,task="old/science.json")])
+            with patch.object(campaign,"one") as invoke:
+                for _ in range(2):
+                    self.assertEqual(campaign.run(self.home/"batch.json",spec,True,True),1)
+                invoke.assert_not_called()
+            file=vc._ledger(self.folder)
+            with sqlite3.connect(file) as db:
+                raw,=db.execute("SELECT data FROM cases").fetchone()
+                db.execute("UPDATE cases SET data=?",(json.dumps(dict(json.loads(raw),active_at_close=1)),))
+            self.assertFalse(campaign.clear_to_advance(task))
+            with sqlite3.connect(file) as db:
+                db.execute("UPDATE cases SET data=?",(raw,))
+            self.assertTrue(campaign.clear_to_advance(task))
+            kernel.side_effect=PermissionError("System log denied")
+            self.assertFalse(campaign.clear_to_advance(task))
+            denial=History(prior,pin,None).call("history-"+pin,pin,True)
+            self.assertEqual(denial["state"],"HOLD_RECONCILE")
+            self.assertIn("System log denied",denial["reason"])
+            kernel.side_effect=None
+            live.return_value=row["job_created"]
+            self.assertFalse(campaign.clear_to_advance(task))
+            live.return_value=None
+            with self.assertRaisesRegex(ValueError,"digest changed"):
+                comparison_audit.audit(prior,"0"*64)
+            saved=prior.read_bytes()
+            modified=wf.read(prior)
+            modified["legacy_nonoverlap"][0]["row_sha256"]="0"*64
+            prior.write_text(json.dumps(modified))
+            self.assertFalse(campaign.clear_to_advance(task))
+            prior.write_bytes(saved)
+            (run/"fluent-x.trn").write_bytes(b"replaced transcript")
+            self.assertFalse(campaign.clear_to_advance(task))
             self.assertEqual(vc._ledger(root).read_bytes(),before)
+            # Restore this synthetic input for the existing duplicate-consumption test.
+            (run/"fluent-x.trn").write_bytes(
+                f'Current Directory: "{run}"\nHost spawning Node 0 on machine "NODE" (win64).'.encode())
+            stamp=time.time_ns()+10**9
+            kernel.return_value=("NODE",dict(record=3,started_ns=stamp),stamp)
+            clock.time_ns.return_value=stamp+1
             with self.assertRaisesRegex(ValueError,"already consumed"):
                 self.prepare("other-experiment")
                 grant=wf.read(self.auth)

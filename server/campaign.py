@@ -139,10 +139,17 @@ def ledger_rows(path):
         return rows
 
 
-def clear_to_advance(path,*,reconciled_source=None):
+def clear_to_advance(path,*,reconciled_source=None,comparison=None):
     import sqlite3
     try:
-        for row in ledger_rows(path):
+        rows = ledger_rows(path)
+        if len(rows)==1 and rows[0].get("state")=="SUBMITTED" and path.parent.parent.name==".paper2simu-comparisons":
+            from .comparison_audit import for_task
+            receipt = for_task(path)
+            if comparison is not None:
+                comparison.update(receipt)
+            return True
+        for row in rows:
             if row.get("state")=="RECONCILED_CONTINUATION":
                 from .recovery import digest
                 proof=row.get("continuation") or {}
@@ -160,7 +167,9 @@ def clear_to_advance(path,*,reconciled_source=None):
                 if type(active) is not int or active != 0:
                     return False
         return True
-    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+        if comparison is not None:
+            comparison.update(reason=type(exc).__name__+": "+str(exc))
         return False
 
 
@@ -240,14 +249,27 @@ def run(path,spec,execute,built):
             key=str(item.relative_to(root))
             pending_here = key in holds
             missing = pending_here and not (item.parent/".paper2simu-local/cases.sqlite3").is_file()
-            if missing or not clear_to_advance(item):
+            comparison = {}
+            prior_proof = report.get("nonoverlap",{}).get(key)
+            if (missing or not clear_to_advance(item,comparison=comparison)
+                    or (prior_proof and prior_proof != comparison)):
                 report["current"]=key
                 report["pending"]=holds.setdefault(key, dict(state="LEDGER_UNCERTAIN",task=key))
+                if comparison.get("reason"):
+                    report["pending"]["reason"] = comparison["reason"]
+                elif prior_proof and prior_proof != comparison:
+                    report["pending"]["reason"] = "comparison proof changed"
                 save("RECONCILE_ACTIVE")
                 return 2
             if pending_here:
                 holds.pop(key)
                 report.pop("pending",None)
+            if comparison:
+                # An already consumed sibling can never be submitted by campaign.one.
+                report.setdefault("nonoverlap",{})[key] = comparison
+                report["results"][key]=dict(**comparison,acceptable=False,task=key)
+                save("ADVANCING")
+                continue
             if key in report["results"]:
                 continue
             report["current"]=key

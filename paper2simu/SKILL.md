@@ -219,6 +219,8 @@ iteration recovery as a physical response sample. Review policy_calls and the
 decision files separately from researcher calls and measured trial decisions.
 ## FYP L1/L2 冻结队列
 
+对于已由独立版本实验消费的旧 Fluent SUBMITTED，先用 [比较实验原账复核](../docs/managed-workflow.md#consumed-comparison-proof) 的 managed_queue.py --pair-audit 读取消费方登记。按实验目录、原账和证明区分同 operation，不得继承其他 Job 的终态。仅队列顺序可解除阻塞，禁止重投或按通过计数。
+
 原生直调历史缺少受管账本时，先按[原始证据接续](../docs/managed-workflow.md#direct-native-history)执行 managed_queue.py --history。核对独立读回、失败重试、原模型摘要及原始时钟，重算各指标和响应差值，回报已否证的解释及下一条可检验依据。不得反复查询不存在的旧 task.json。诊断回执不授予求解权、不得冒充受管终态或重启过期任务。直管预制输入可用同节三维网格路径，须区分可查询许可、真实签出和已保存原生算例。
 
 已获准走受管队列时先按[首次建案与主机选择](../docs/managed-workflow.md#first-managed-admission)区分首次工况和历史迁移。真正从未提交的工况使用 first-managed-v1，不调用旧案审计探测不存在的文件。历史直调、缺回执、已提交或到期均不得改标首次。主机发现、Fluent 插件清单、受管登记和实际求解分别核对。已完成授权及登记的整轮直接调用 managed_queue.py 并跟踪原账。不得用预检代替 workflow_run，也不得改走下列普通队列绕过受管登记。
