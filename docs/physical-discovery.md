@@ -1,9 +1,28 @@
 # Post-reopen physical discovery
 
-Use the ordinary case_flow entry with a new authorized response-v1 task and
-pivot_strategy physics-discovery-v1. This applies to the automatic corrective
-route. Prepared corrections, controlled numerical studies, managed workflows
-and earlier frozen strategies keep their existing authority and procedures.
+For a new authorized case_flow task, merge these fields into improvement
+before freezing the task. Keep the original revision grant, paper, metrics,
+corrections, trial costs and stop evidence. List every locked field or alias
+in fixed_fields. The example freezes heater power.
+
+```json
+{
+  "trial_policy": "response-v1",
+  "pivot_strategy": "physics-discovery-v1",
+  "max_revisions": "until_deadline",
+  "fixed_fields": ["bottom_w_m2"]
+}
+```
+
+For prepared Fluent mesh trials use template_type `channel` and a template
+that reproduces the baseline input.json model. Each numerical correction
+uses its own directory containing prepared.cas.h5, input.json, status.json
+and manifest.json. Only cells may differ from the baseline build settings.
+After all corrections are measured, the retained mesh is used for physical
+trials. The executable fixture in tests/test_discovery.py (seeded) exercises
+this route with empty inputs, two mesh trials and a material profile.
+An arbitrary CAS file without a supported template cannot use this builder.
+Never retrofit this policy to submitted cases.
 A paper with no declared variables can start with an empty inputs object. Bind
 the original paper and the native model exactly as for other ordinary cases.
 List known fixed paths in improvement.fixed_fields, including names that the

@@ -108,6 +108,12 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
     if report.get("queue") and report["queue"][0].get("read_only"):
         raise ValueError("resolve read-only diagnosis before discovery")
     slots=models.inventory(root,doc,report,plan,base,note["locked"])
+    mesh={}
+    if doc["improvement"].get("corrections"):
+        if not slots:
+            raise ValueError("no supported physical builder or editable property")
+        mesh=dict(mesh_asset=best.get("trial_plan",{}).get("mesh_asset",best["asset"]),
+                  mesh_cells=models.retained_mesh(root,doc,plan,base,best))
     ctx=dict(locked=note["locked"],eligible={},inventory=slots,
              declared=doc.get("inputs",{}), fixed=doc["improvement"].get("fixed_fields",[]),
              parent_state=best.get("trial_plan",{}).get("state",{}),
@@ -129,7 +135,12 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
                for p in ctx["paper"] for line in p["excerpt"].splitlines()
                if scope and line.strip().startswith(scope+" ")]
         conditions=response_evidence.scoped_conditions(pages,doc.get("physics",{}).get("conditions",""),lines)
-        if row is base:
+        seed=next((s for s in doc["improvement"].get("corrections",[])
+                   if s["sha256"]==row["input_sha256"]),None)
+        if seed:
+            models.retained_mesh(root,doc,plan,base,history[-1])
+            location=(root/seed["case"]).parent
+        elif row is base:
             location=(root/plan["case"]).parent
             manifest=wf.read(location/"manifest.json")["sha256"]
             if (manifest["prepared.cas.h5"]!=base["input_sha256"]
@@ -165,7 +176,7 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
         test.update(target=t["target"],direction=t["direction"],expected_value=t["expected_value"])
         trial=dict(t,field=t["changes"][0]["field"],page=page,level="L4" if t["parameters"] else "L3",state=state,
                    review=review,response_test=test,prior_asset=best["asset"],
-                   deadline_ns=base["deadline_ns"],estimated_ns=budget)
+                   deadline_ns=base["deadline_ns"],estimated_ns=budget,**mesh)
         fields=[x["field"] for x in t["changes"]]
         note.update(method="PHYSICAL_DISCOVERY",point=point,contract=contract,anchor=best["point"],
                     parent_state=ctx["parent_state"],slots_sha256=wf.digest(slots),

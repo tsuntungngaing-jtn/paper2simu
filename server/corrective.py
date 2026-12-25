@@ -324,7 +324,16 @@ def run(path, report, folder, doc, out, finish, execute):
                 return finish("INPUT_CHANGED" if wf.read(path)!=doc else "STOP_RECEIPT_UNAVAILABLE")
             from . import seed_research, adaptive_repair
             try:
-                note = seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,observed_row=row)
+                if physics and cfg.get("pivot_strategy")=="physics-discovery-v1":
+                    from . import discovery
+                    if not replay and managed_job.remaining(end)<=budget:
+                        return finish("INSUFFICIENT_TIME")
+                    note=adaptive_repair.inspect_result(root,doc,report,trial)
+                    if note["unresolved"]:
+                        return finish("DIAGNOSE",reason="Unresolved source evidence")
+                    note=discovery.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note)
+                else:
+                    note = seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,observed_row=row)
             except (OSError,RuntimeError,ValueError,KeyError,TypeError) as exc:
                 if not replay and managed_job.remaining(end)<=0:
                     return finish("EXPIRED")
@@ -336,7 +345,7 @@ def run(path, report, folder, doc, out, finish, execute):
             if point is None:
                 research=out["research_summary"]
                 return finish("REVISION_MISMATCH" if replay else "NO_BOUND_TRIAL",
-                              reason=research["blocker"] or "; ".join(research["rejected"]) or research["diagnosis"])
+                              reason=research.get("blocker") or "; ".join(research["rejected"]) or research["diagnosis"])
             if not replay:
                 if managed_job.remaining(end)<=budget:
                     return finish("INSUFFICIENT_TIME",reason="No documented shorter build and solve for this trial")

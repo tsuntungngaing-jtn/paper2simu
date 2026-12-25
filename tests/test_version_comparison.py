@@ -473,20 +473,34 @@ session.transcript.register_callback.side_effect=register""",
             (run/"fluent-x.trn").write_bytes(b"replaced transcript")
             self.assertFalse(campaign.clear_to_advance(task))
             self.assertEqual(vc._ledger(root).read_bytes(),before)
-            # Restore this synthetic input for the existing duplicate-consumption test.
+            # A different authorized version references the unique consumer.
             (run/"fluent-x.trn").write_bytes(
                 f'Current Directory: "{run}"\nHost spawning Node 0 on machine "NODE" (win64).'.encode())
             stamp=time.time_ns()+10**9
             kernel.return_value=("NODE",dict(record=3,started_ns=stamp),stamp)
             clock.time_ns.return_value=stamp+1
-            with self.assertRaisesRegex(ValueError,"already consumed"):
-                self.prepare("other-experiment")
-                grant=wf.read(self.auth)
-                doc=wf.read(self.task)
-                grant["round_id"]=doc["round_evidence"]["round_id"]="R8"
-                self.auth.write_text(json.dumps(grant))
-                self.task.write_text(json.dumps(doc))
-                with patch.object(vc,"_version",return_value="different-code"):
-                    prior=reg/"r7-p008.json"
-                    prior.write_text(json.dumps(dict(wf.read(prior),version_sha256="old")))
+            self.prepare("other-experiment")
+            grant=wf.read(self.auth)
+            doc=wf.read(self.task)
+            grant["round_id"]=doc["round_evidence"]["round_id"]="R8"
+            grant["version_sha256"]=doc["round_evidence"]["version_sha256"]="a"*64
+            self.auth.write_text(json.dumps(grant))
+            self.task.write_text(json.dumps(doc))
+            with patch.object(vc,"_version",return_value="different-code"):
+                ready=case_flow.run("compare",self.task)
+                self.assertEqual(ready["legacy_consumer"],pin)
+                self.assertNotIn("legacy_nonoverlap",ready)
+                self.assertEqual(ready["state"],"COMPARISON_READY")
+                self.assertEqual(vc._ledger(root).read_bytes(),before)
+                prior.write_text(json.dumps(modified))
+                with self.assertRaisesRegex(ValueError,"proof changed"):
                     case_flow.run("compare",self.task)
+                prior.write_bytes(saved)
+                with patch.object(local,"command",return_value=self.r.cmd) as launch:
+                    child=case_flow.run("compare",self.task,True)
+                    self.assertEqual(child["state"],"CLOSED")
+                    self.assertEqual(child["deadline_ns"]-child["first_submit_ns"],local.FOUR_HOURS_NS)
+                    self.assertEqual(case_flow.run("compare",self.task,True)["state"],"REPLAY")
+                    launch.assert_called_once()
+                self.assertEqual(local.fr._hash(prior),pin)
+                self.assertEqual(vc._ledger(root).read_bytes(),before)

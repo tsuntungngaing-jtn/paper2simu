@@ -144,6 +144,31 @@ def validate_change(trial, slots, anchor):
     return state
 
 
+def retained_mesh(root,doc,plan,base,best):
+    from . import channel, local_cases
+    stamp=best.get("trial_plan",{}).get("mesh_asset",best["asset"])
+    if stamp==base["input_sha256"]:
+        return None
+    seed,=[s for s in doc["improvement"]["corrections"] if s["sha256"]==stamp]
+    if plan["solver"]!="fluent" or doc.get("template_type")!="channel" or seed["domain"]!="numerics":
+        raise ValueError("unsupported retained seed")
+    case=root/seed["case"]
+    folder=case.parent
+    manifest=wf.read(folder/"manifest.json")
+    original=wf.read((root/plan["case"]).parent/"input.json")
+    candidate=wf.read(folder/"input.json")
+    status=wf.read(folder/"status.json")
+    cells=candidate["model"]["cells"]
+    expected=dict(original,model=dict(original["model"],cells=cells))
+    if (case.name!="prepared.cas.h5" or manifest["exit_code"]!=0 or manifest["active_at_close"]!=0
+            or manifest["sha256"][case.name]!=stamp or local_cases.fr._hash(case)!=stamp
+            or any(local_cases.fr._hash(folder/k)!=manifest["sha256"][k] for k in ("input.json","status.json"))
+            or candidate!=expected or status["phase"]!="COMPLETE" or status["solve_requested"] is not False
+            or status["derived"]!=channel.compile_case(expected["model"])):
+        raise ValueError("unverified retained mesh")
+    return cells
+
+
 def rebuild(root,folder,doc,report,plan,base,point,contract,note,build):
     slots=inventory(root,doc,report,plan,base,note["locked"])
     if wf.digest(slots)!=note["slots_sha256"]:
@@ -184,6 +209,12 @@ def rebuild(root,folder,doc,report,plan,base,point,contract,note,build):
             revision_assets.immutable(path,data)
         return dict(item,recipe=str(path),sha256=stamp)
     cfg=channel_revision.candidate(root,doc,report,plan,fixed,physical=state)
+    if "mesh_asset" in experiment:
+        cells=retained_mesh(root,doc,plan,base,dict(asset=experiment["mesh_asset"]))
+        if cells!=experiment["mesh_cells"]:
+            raise ValueError("retained mesh changed")
+        if cells is not None:
+            cfg["model"]["cells"]=cells
     if build:
         result=channel_revision.prepare(root,folder,doc,plan,base,point,cfg,contract)
     else:

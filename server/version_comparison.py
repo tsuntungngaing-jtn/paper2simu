@@ -127,6 +127,25 @@ def _others(home, plan, current, proofs=None):
     return used
 
 
+def _consumer(home, plan, proofs, parent):
+    from . import comparison_audit
+    records = _records(home, plan)
+    owners = [r for r in records if r.get("legacy_nonoverlap")]
+    if len(proofs)!=1 or len(owners)>1:
+        raise ValueError("ambiguous legacy sibling")
+    if not owners:
+        if any("legacy_consumer" in r for r in records):
+            raise ValueError("missing legacy consumer")
+        return None
+    owner, = owners
+    path = home/"registry"/_pair(plan)/(owner["experiment_id"]+".json")
+    pin = local.fr._hash(path)
+    if owner["parent"]!=parent or any(r.get("legacy_consumer",pin)!=pin for r in records):
+        raise ValueError("legacy consumer changed")
+    comparison_audit.audit(path,pin,expected=(home/proofs[0]["experiment_id"],list(local.identity(plan))))
+    return pin
+
+
 def check_launch(root, plan):
     """No direct ordinary launch in a reserved experiment directory."""
     if HOME not in [part.casefold() for part in root.parts] and "experiment_id" not in plan:
@@ -166,8 +185,11 @@ def revision_owner(root, plan, execute):
             if not own or own["input_sha256"] != rec["built_sha256"]:
                 raise ValueError("different comparison baseline")
         saved_proofs = rec.get("legacy_nonoverlap",[]) if child else []
-        checked = [] if saved_proofs else None
+        successor = rec.get("legacy_consumer") if child else None
+        checked = [] if saved_proofs or successor else None
         previous = _others(home, plan, root.name if child else None, checked)
+        if successor and _consumer(home,plan,checked,rec["parent"])!=successor:
+            raise ValueError("legacy consumer changed")
         if saved_proofs:
             def stable(items):
                 return sorted(science.digest({k:v for k,v in item.items() if k!="boot"}) for item in items)
@@ -241,8 +263,9 @@ def compare(path, doc, plan, execute):
                        inputs_sha256=science.digest([doc["inputs"],doc["physics"],doc.get("model")]))
         records = _records(home,plan)
         existing = next((r for r in records if r["experiment_id"] == exp),None)
-        if existing and "legacy_nonoverlap" in existing:
-            binding["legacy_nonoverlap"]=existing["legacy_nonoverlap"]
+        for field in ("legacy_nonoverlap","legacy_consumer"):
+            if existing and field in existing:
+                binding[field]=existing[field]
         if existing and existing != binding:
             raise ValueError("experiment already registered with different evidence")
         if any(r["experiment_id"] != exp and (
@@ -265,14 +288,15 @@ def compare(path, doc, plan, execute):
         proofs=[]
         if binding["built_sha256"] in _others(home,plan,exp,proofs):
             raise ValueError("historical input from another version")
+        if not proofs and any("legacy_nonoverlap" in r or "legacy_consumer" in r for r in records):
+            raise ValueError("missing legacy sibling evidence")
         if proofs:
             if any(r.get("parent")!=binding["parent"] for r in records
                    if r["experiment_id"]==proofs[0]["experiment_id"]):
                 raise ValueError("legacy sibling parent mismatch")
-            if len(proofs)!=1 or any(r.get("legacy_nonoverlap") for r in records):
-                raise ValueError("legacy sibling already consumed or ambiguous")
-            binding["legacy_nonoverlap"]=proofs
-            result["legacy_nonoverlap"]=proofs
+            pin=_consumer(home,plan,proofs,binding["parent"])
+            field="legacy_consumer" if pin else "legacy_nonoverlap"
+            result[field]=binding[field]=pin or proofs
         if not execute:
             return dict(result,state="COMPARISON_READY")
         # The existing workflow validates the build before the durable reservation.
@@ -284,7 +308,7 @@ def compare(path, doc, plan, execute):
         if proofs:
             verified=[]
             _others(home,plan,exp,verified)
-            if verified!=proofs:
+            if verified!=proofs or _consumer(home,plan,verified,binding["parent"])!=pin:
                 raise ValueError("legacy evidence changed during preparation")
         registry = home / "registry" / _pair(plan)
         registry.mkdir(parents=True,exist_ok=True)

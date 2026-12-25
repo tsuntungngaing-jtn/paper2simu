@@ -36,9 +36,10 @@ def hypothesis(material):
 
 
 @pytest.mark.skipif(os.name!="nt",reason="real Windows Jobs")
-@pytest.mark.parametrize("scenario",["profile","convection","veto","redirect","viscosity"])
+@pytest.mark.parametrize("scenario",["profile","seeded","unbound","convection","veto","redirect","viscosity"])
 def test_discover(scenario):
-    material=scenario=="profile"
+    seeded=scenario in ("seeded","unbound")
+    material=scenario=="profile" or seeded
     redirect=scenario=="redirect"
     variable=scenario=="viscosity"
     viscosity='model.component("c").material("fluid").propertyGroup("def").set("dynamicviscosity", "0.001[Pa*s]");'
@@ -82,6 +83,25 @@ with patch(""")
             cmd=[*t.cmd[:4],script,str(fx.ROOT),fx.JAVA]
         plan,=local_cases.selected(t.f.path)
         plan.update(origin="NEW_FROM_PAPER",case_sha256=local_cases.fr._hash(asset))
+        if seeded:
+            corrections=[]
+            for name in ("wall","width"):
+                seed=root/name/"prepared.cas.h5"
+                seed.parent.mkdir()
+                model=dict(fixture.model,cells=[12 if name=="wall" else 14,*fixture.model["cells"][1:]])
+                seed.write_bytes(b"fixture"+json.dumps(model).encode())
+                (seed.parent/"input.json").write_text(json.dumps(dict(fixture.cfg,model=model)))
+                status=dict(wf.read(root/"status.json"),derived=cht.channel.compile_case(model))
+                (seed.parent/"status.json").write_text(json.dumps(status))
+                hashes={p.name:local_cases.fr._hash(p) for p in seed.parent.iterdir()}
+                (seed.parent/"manifest.json").write_text(json.dumps(dict(exit_code=0,active_at_close=0,sha256=hashes)))
+                corrections.append(dict(case=seed.relative_to(root).as_posix(),sha256=local_cases.fr._hash(seed),
+                    parent_sha256=plan["case_sha256"],origin="NEW_FROM_PAPER",domain="numerics",source=name))
+            t.doc["improvement"].update(corrections=corrections,max_revisions="until_deadline")
+            if scenario=="unbound":
+                t.doc.pop("template_type")
+                t.doc.pop("template")
+            cmd=[s.replace("else 80)","else (82 if "+m+"['cells'][0]==12 else 80))") for s in cmd]
         t.f.write(plan)
         paper=local_cases.fr._hash(root/"paper.txt")
         (root/"selection.json").write_text(wf.encode(dict(round_id="synthetic",
@@ -127,6 +147,10 @@ with patch(""")
             with redirect_stdout(io.StringIO()) as output:
                 code=case_flow.main(["new",str(t.task),"--execute"])
             data=json.loads(output.getvalue())
+            if scenario=="unbound":
+                assert code==3 and "no supported physical builder" in str(data),data
+                assert solve.call_count==3 and not agent.called and not build.called
+                return
             if scenario=="veto":
                 assert code==3 and "wrong surface" in data["case"]["missing"],data
                 assert solve.call_count==1 and not build.called
@@ -135,10 +159,13 @@ with patch(""")
             assert data["case"]["action"]=="CONDITIONAL_PASS"
             replay=improve_case.run(t.task,True)
             assert replay["state"]=="CONDITIONAL_PASS",replay
-            assert replay["new_submissions"]==0 and agent.call_count==2+2*redirect and solve.call_count==2+redirect
+            assert replay["new_submissions"]==0 and agent.call_count==2+2*redirect and solve.call_count==2+redirect+2*seeded
             assert local_cases.fr._hash(asset)==plan["case_sha256"]
             h=replay["history"]
-            assert len(h)==2+redirect and all(x["events"]["reopen"]=="VERIFIED" for x in h)
+            if seeded:
+                assert h[-1]["trial_plan"]["mesh_cells"][0]==12
+                assert h[-1]["decision"]=="KEEP"
+            assert len(h)==2+redirect+2*seeded and all(x["events"]["reopen"]=="VERIFIED" for x in h)
             assert h[-1]["trial_plan"]["level"]==("L3" if material else "L4")
             if redirect:
                 assert [x["decision"] for x in h]==["KEEP","REVERT","KEEP"]
