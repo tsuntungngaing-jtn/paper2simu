@@ -131,10 +131,16 @@ def ledger_rows(path):
             raise ValueError("case identity changed")
         rows = [base]
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_revisions'").fetchone():
-            for paper, case, asset, data in db.execute("SELECT paper,case_id,input_sha256,data FROM case_revisions ORDER BY rowid"):
+            # Legacy campaign tables have no separate asset key. They can be
+            # observed but cannot establish the managed pre-create barrier.
+            keyed=any(col[1]=="input_sha256" for col in db.execute("PRAGMA table_info(case_revisions)"))
+            query=("SELECT paper,case_id,input_sha256,data FROM case_revisions ORDER BY rowid" if keyed else
+                   "SELECT paper,case_id,NULL,data FROM case_revisions ORDER BY rowid")
+            for paper, case, asset, data in db.execute(query):
                 child = json.loads(data)
                 if ((paper, case) != key[:2] or local_cases.identity(child)[:2] != key[:2]
-                        or child.get("input_sha256")!=asset):
+                        or (keyed and (not asset or child.get("input_sha256")!=asset))
+                        or (not keyed and "launch_phase" in child)):
                     raise ValueError("revision identity changed")
                 rows.append(child)
         return rows
