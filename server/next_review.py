@@ -72,6 +72,14 @@ def brief(doc,report,out):
         check("sections","List unique face IDs, axial coordinates, normals, averaging and pressure type from saved results. Compare with the paper taps.",
               "Distinct sections and weighting match. Do not infer a gradient from duplicate stations.")
         if re.search("darcy|friction|fanning|摩擦",text):
+            check("pressure_stations","Trace outer inlet, test-section start/end and outer outlet. Separate extension losses, static, dynamic and total pressure, area and flux weighting.",
+                  "Recomputed contributions are too small to explain the signed error.")
+            check("geometry","Compare amplitude versus peak-to-peak, wavelength, phase, count, width, height, projected and path length, full versus periodic domain.",
+                  "Native dimensions and repeated geometry match the source and its length convention.")
+            check("regime","Verify inlet development, periodicity, outlet constraint, slip, properties versus temperature and flow model across Reynolds numbers.",
+                  "A shared change fails the predicted trend or conflicts with a fixed condition.")
+            check("discretization","Separate geometry segments, wall resolution and solver convergence from model-form error.",
+                  "A small response to refinement cannot explain the discrepancy or establish mesh independence.")
             check("normalization","Recompute the documented friction expression using saved pressure difference, length, hydraulic diameter and reference velocity.",
                   "The same definition and inputs reproduce the frozen readback. Do not switch conventions to reduce error.")
         check("boundary","Compare inlet and outlet conditions, reference pressure and included local losses against source locations.",
@@ -103,7 +111,7 @@ def brief(doc,report,out):
         retained=best.get("asset"),failed={k:v for k,v in scores.items() if v.get("status")=="FAIL"},
         last_scores=last.get("scores",{}),termination=events.get("termination"),
         attempts=[dict(asset=t.get("asset"),method=t.get("method"),decision=t.get("decision"),
-                       point=t.get("point"),elapsed_s=t.get("elapsed_s")) for t in history[-3:]],
+                       point=t.get("point"),elapsed_s=t.get("elapsed_s")) for t in history],
         frozen_axes=axes,checks=checks,mode="READ_ONLY",execution_authorized=False,
         limit="Use saved results only. Stop on missing selections, conflicting evidence or original deadline. No new clock.",
         trial_gate="A distinct source-supported change must fit the frozen scope and remaining time. No new job on expiry.",
@@ -146,15 +154,19 @@ def attach(folder,doc,report,out,execute):
             or not trial_policy.requested(doc) or out.get("next_review")):
         return
     packet=brief(doc,report,out)
+    cfg=doc.get("improvement",{})
+    series=cfg.get("series_review") is True and hasattr(managed_job.binding.get(),"series_evidence")
+    if series:
+        packet["prior_cases"]=managed_job.binding.get().series_evidence
+        packet["discovery"]=out.get("research_summary")
     key=wf.digest({k:v for k,v in packet.items() if k!="remaining_s"})
     request=folder/("next-review-"+key+".json")
     if not request.exists():
         immutable(request,wf.encode(packet).encode())
     elif wf.digest({k:v for k,v in wf.read(request).items() if k!="remaining_s"})!=key:
         raise ValueError("changed next review")
-    cfg=doc.get("improvement",{})
     answer=folder/("next-review-answer-"+key+".json")
-    if out.get("research_summary"):
+    if out.get("research_summary") and not (series and out["state"]=="NO_BOUND_TRIAL"):
         packet["research"]=dict(state="REVIEWED",**out["research_summary"])
     elif (execute and packet["state"]!="EXPIRED" and packet["remaining_s"]>0 and trial_policy.enabled(doc)
             and doc.get("revision",{}).get("authorized") is True

@@ -87,6 +87,10 @@ def perform(db, key, row, parent, storage, plan):
         if time.time_ns() >= row["deadline_ns"]:
             raise TimeoutError("original case expired")
         mode = "independent" if row.get("workflow_owner") and row["solver"] == "comsol" else "solve"
+        if row.get("launch_phase")=="NOT_STARTED":
+            # Commit before CreateProcess. A constructor exception is ambiguous.
+            row["launch_phase"]="CREATE_INTENT"
+            persist()
         job = OwnedJob(local.command(mode), str(folder), before_create=lambda: None)
         try:
             row.update(job_root_pid=job.pid, job_created=job.created_at)
@@ -406,6 +410,8 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
             raise ValueError("managed revision requires original workflow owner")
         if owner:
             owner.claim(row, plan, parent, base=base, history=history)
+            if "fyp_sha256" in owner.cfg and plan["solver"]=="comsol":
+                row["launch_phase"]="NOT_STARTED"
         save(db, key, row)
         with scope:
             perform(db, key, row, parent, storage, plan)

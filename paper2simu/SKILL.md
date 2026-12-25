@@ -138,6 +138,15 @@ Older references describe optional validation/RSI workflows and historical polic
 
 ### Research Agent decisions for new authorized cases
 
+For a managed FYP interruption, start with [status-only inspection](../docs/managed-workflow.md#interrupted-revisions).
+Keep the original enrollment, Job, owner and absolute deadline. Never clear PREPARING from absent PIDs,
+missing files or elapsed time. Check the journal head before any authorized workflow_run.
+For a newly approved series freeze response-v1, physics-discovery-v1, series_review=true and
+max_revisions=until_deadline under improvement. Preserve every fixed field and the revision grant.
+Review prior signed responses and source definitions across the series. Continue after KEEP or REVERT
+while a grounded experiment fits. Distinguish conditional scores, direct replication and queue completion.
+When blocked, retain the evidence request and use the [migration rules](../docs/fyp-managed-migration.md#interrupted-history).
+
 For new authorized ordinary FYP L1/L2 cases, use the following improvement
 settings when freezing a task with a supported native builder. Preserve the
 original revision grant and the first-submission clock. Record any reported

@@ -2,6 +2,50 @@
 
 Use this optional Windows stdio service when the host requires an approved MCP route. Keep existing native routes, site assignments, approval rules and solver environments. Each service owns one reviewed case. Enrollment is data, never a shell command or a new source of scientific authority. Check the installed Skill and MCP revisions separately.
 
+## Interrupted revisions
+
+From the isolated reviewed checkout on the enrolled host, supply every host-approved profile
+and its independently reviewed digest. Preserve the original order in fyp.json. Example for five cases
+
+```text
+python scripts/managed_queue.py --status-only --profile P300 H300 --profile P100 H100 --profile P500 H500 --profile P800 H800 --profile P1000 H1000
+```
+
+This calls only workflow_status through scripts/managed_stdio.py. Check head, cases, observation,
+reconciliation, deadline_ns and case_complete. Exit 3 indicates a hold. Other errors also block execution.
+An unsubmitted future case should have no new deadline. Status never constitutes approval.
+In a separate host-approved session, the same profile pairs without --status-only drive workflow_run
+serially. Do not use --once for inspection. It can submit.
+
+| Evidence | Decision |
+|---|---|
+| Verified supervisor and matching recorded worker during preparation | Observe the original request |
+| Bound active release and original boot/clock | Observe the running Job |
+| Missing supervisor, PID mismatch, changed boot, unbound release or missing terminal | HOLD_RECONCILE. Recover original owner, Job and receipt evidence |
+| PREPARING and a conflicting release or terminal | Preserve both, investigate ordering or stale ledgers, never retry |
+| Expired managed COMSOL revision with the new durable NOT_STARTED marker, absent supervisor and verified parent | workflow_run can journal EXPIRED_UNMET after full FYP checks. Preserve the original child and pin its digest separately |
+| CREATE_INTENT, unknown constructor outcome, legacy PREPARING or any observed child PID | No pre-create exemption. Missing release files alone cannot establish non-release |
+| Verified original closure or validated deadline termination with zero residue | Follow the normal score and expiry checks |
+
+The revision writer commits CREATE_INTENT before entering the Job constructor. The worker waits
+for release.json. The supervisor commits SUBMITTED before publishing that file. A reservation can
+therefore outlive its publisher. Never count it as independently observed solver execution.
+The stdio disconnect drains accepted work. An abrupt process loss can prevent final persistence.
+Guard termination requests alone do not certify exit or independent reopen.
+Copied receipts support diagnosis only. Inspect a standalone consistent export via
+`python -m server.clinic_reconcile DB_COPY REVISION_FOLDER_COPY --identity PAPER CASE --operation OP --revision INPUT_SHA256`.
+Never substitute copied evidence for a production owner.
+
+For a new approved series set improvement.series_review to true with response-v1,
+physics-discovery-v1 and until_deadline. Keep the original grant, fixed_fields, source and
+stop-drill requirements. The agent receives earlier completed case observations for diagnosis,
+including failed points when available. Verify comparable definitions before interpreting trends.
+For friction, compare four stations, extension losses, pressure type and weighting, geometry,
+hydraulic diameter, reference velocity, length, Re and flow regime. Preserve Darcy versus Fanning.
+Only supported native fields can be changed. Empty trials request read-only evidence review.
+No automatic new authority, additional time or post-expiry run is granted. Inspect conditional_cases
+and direct_reproduction_pass separately from scientific_pass and workflow_complete.
+
 ## Before release
 
 1. Use the ordinary campaign to prepare the task and plan. For authorized optimization confirm the **compiled** task has `revision.authorized=true`, its reason, `revision.stop_receipt`, and `improvement.trial_policy=response-v1`. Check the original metric scope, units and source, permitted changes, bounds, hypothesis, falsifier and budget. Do not retrofit an old snapshot or grant missing permissions.

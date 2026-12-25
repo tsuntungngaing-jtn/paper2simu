@@ -131,9 +131,10 @@ def ledger_rows(path):
             raise ValueError("case identity changed")
         rows = [base]
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_revisions'").fetchone():
-            for paper, case, data in db.execute("SELECT paper,case_id,data FROM case_revisions ORDER BY rowid"):
+            for paper, case, asset, data in db.execute("SELECT paper,case_id,input_sha256,data FROM case_revisions ORDER BY rowid"):
                 child = json.loads(data)
-                if (paper, case) != key[:2] or local_cases.identity(child)[:2] != key[:2]:
+                if ((paper, case) != key[:2] or local_cases.identity(child)[:2] != key[:2]
+                        or child.get("input_sha256")!=asset):
                     raise ValueError("revision identity changed")
                 rows.append(child)
         return rows

@@ -15,6 +15,38 @@ def seal(row):
         row.update(reconciliation="HOLD_WRITE",terminal_error=str(e),retry_authorized=False)
         if row["state"]=="CLOSED":row["state"]="HOLD_WRITE"
 
+def preparation(row,folder=None):
+    """Observation only. Missing files do not prove that release never happened."""
+    guard=row.get("guard") or {}
+    token=guard.get("token")
+    names=["ready.json","release.json","terminal-c2.json","returned.json","saved.json","readback.json"]
+    if isinstance(token,str) and re.fullmatch("[a-f0-9]{32}",token):
+        names.extend(["guard-"+token+".json","guard-"+token+"-empty.json"])
+    present=[]
+    if folder is not None:
+        for name in names:
+            p=folder/name
+            if p.resolve()!=p or p.is_symlink():
+                raise ValueError("indirect preparation evidence")
+            if p.exists():
+                if not p.is_file() or p.stat().st_nlink!=1:
+                    raise ValueError("invalid preparation evidence")
+                present.append(name)
+    conflict=bool(set(present)&set(names[1:6]) or any(k in row for k in
+        ("release_published_ns","revision_submit_ns","returned","terminal_sha256","ready")))
+    end=row.get("deadline_ns")
+    missing=[n for n in names if n not in present]
+    if len(names)==6:
+        missing.append("bound_guard_identity")
+    return dict(classification="HOLD_RECONCILE",ledger_state=row["state"],
+                reason="RELEASE_LEDGER_CONFLICT" if conflict else "PREPARATION_UNCONFIRMED",
+                first_submit_ns=row.get("first_submit_ns"),deadline_ns=end,
+                deadline_elapsed=time.time_ns()>=end if type(end) is int else None,
+                observed_files=present,absent_or_unavailable=missing,
+                required_evidence=["original release disposition","verified Job closure or pre-create fence"],
+                next_action="RECONCILE_ORIGINAL",execution_performed=False,retry_authorized=False)
+
+
 def inspect(row,folder):
     return _inspect(row, folder, original_pair=False)
 
@@ -40,6 +72,8 @@ def _inspect(row,folder,*,original_pair):
     try:
         end=row.get("deadline_ns")
         if type(end) is int:out["deadline_elapsed"]=time.time_ns()>=end
+        if row.get("state")=="PREPARING" and row.get("submissions")==0:
+            return preparation(row,folder)
         if row.get("submissions")==0 and not row.get("first_submit_ns") and not row.get("job_root_pid") and row.get("state")=="FAILED":
             out.update(classification="PRE_RELEASE_REVIEW",reason="no release recorded, verify preparation separately")
             return out
@@ -149,6 +183,8 @@ def snapshot(dbfile,paper,case,revision=None,*,operation=None):
                 or any(base[k]!=r[k] for k in ("first_submit_ns","deadline_ns"))
                 or (revision and r.get("revision_of")!=base["input_sha256"])):
             raise ValueError("operation, parent or original deadline mismatch")
+        if r.get("state")=="PREPARING" and r.get("submissions")==0:
+            return r  # identity-checked observation only, never a release permit
         if "guard" not in r and r.get("state")=="SUBMITTED":
             raise ValueError("missing guard; copies cannot establish non-overlap. "
                              "Use case_flow.py compare on the original host for a registered sibling")
@@ -173,7 +209,7 @@ if __name__=="__main__":
         row=snapshot(args.source,*args.identity,args.revision,operation=args.operation) if args.identity else json.loads(args.source.read_bytes())
         result=inspect(row,args.folder)
         if args.operation is not None:
-            result.update({k:row[k] for k in ("operation_id","job_root_pid","job_created",
+            result.update({k:row.get(k) for k in ("operation_id","job_root_pid","job_created",
                                               "first_submit_ns","deadline_ns")})
     except (ValueError,KeyError,OSError,TypeError,AttributeError,sqlite3.Error) as exc:
         result=dict(classification="HOLD_RECONCILE",reason=str(exc),execution_performed=False,retry_authorized=False)

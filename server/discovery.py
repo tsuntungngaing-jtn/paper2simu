@@ -123,6 +123,18 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
                            prior_test=t.get("trial_plan")) for t in history],
              remaining_at_observation_ns=base["deadline_ns"]-row["finished_ns"],estimated_ns=budget)
     physics_agent.context(root,doc,report,out,ctx,row)
+    series=doc["improvement"].get("series_review") is True
+    if series:
+        owner=managed_job.binding.get()
+        if not hasattr(owner,"series_evidence"):
+            raise ValueError("missing frozen FYP series context")
+        from .next_review import brief
+        ctx.update(prior_cases=owner.series_evidence,
+                   source_checks=brief(doc,report,dict(out,state="DIAGNOSE"))["checks"],
+                   frozen_controls=doc.get("controls",[]),
+                   instruction_scope="Compare like definitions across cases. Test shared causes against the signed trend. "
+                   "Do not fit each point, change the friction convention or treat prior scores as targets. "
+                   "Explain the change from the preceding trial and identify missing native measurements.")
     ctx["strategy"]=models.VERSION
     if doc["improvement"].get("triad_review"):
         if plan["solver"]!="fluent" or doc.get("template_type")!="channel":
@@ -163,6 +175,8 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
     for t in answer["trials"]:
         try:
             page,state=validate(t,ctx)
+            if series and any(h["prior_test"] and h["prior_test"].get("state")==state for h in ctx["history"]):
+                raise ValueError("physical state already tested, change hypothesis")
         except (ValueError,KeyError,TypeError,OverflowError) as exc:
             rejected.append(str(exc))
             continue
@@ -177,6 +191,11 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
         trial=dict(t,field=t["changes"][0]["field"],page=page,level="L4" if t["parameters"] else "L3",state=state,
                    review=review,response_test=test,prior_asset=best["asset"],
                    deadline_ns=base["deadline_ns"],estimated_ns=budget,**mesh)
+        if series:
+            trial.update(series_sha256=wf.digest(ctx["prior_cases"]),policy_sha256=wf.digest(doc["improvement"]),
+                         remaining_at_observation_ns=ctx["remaining_at_observation_ns"],
+                         previous_mechanism=ctx["history"][-1]["mechanism"],next_check=answer["next_check"],
+                         diagnosis=answer["diagnosis"],scope="conditional calibration")
         fields=[x["field"] for x in t["changes"]]
         note.update(method="PHYSICAL_DISCOVERY",point=point,contract=contract,anchor=best["point"],
                     parent_state=ctx["parent_state"],slots_sha256=wf.digest(slots),
@@ -188,4 +207,7 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
         revision_assets.immutable(record,wf.encode(note).encode())
         out.setdefault("decisions",[]).append(str(record))
         return note
+    if series:
+        out["research_summary"]["blocker"]="No new grounded experiment survived review"
+        out["research_summary"]["source_checks"]=ctx["source_checks"]
     return dict(point=None,method="NO_BOUND_TRIAL")

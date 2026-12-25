@@ -490,7 +490,10 @@ class Service:
         rows=campaign.ledger_rows(owner.task)
         if rows:
             if rows[-1]["state"] not in ("CLOSED","FAILED","TIMEOUT"):
-                return progress.status(owner)
+                observed=progress.status(owner)
+                if (observed["case_complete"] or
+                        observed["observation"]["phase"]!="PREPARATION_INTERRUPTED"):
+                    return observed
             progress.observe(owner,rows)
         # An identical read-only diagnosis has no new action. An elapsed clock
         # or changed ledger must always re-enter the original reconciliation.
@@ -519,6 +522,8 @@ class Service:
         record=progress.checkpoint(owner,control["step"],state=result["state"],control=control,
                                    ledger=wf.digest(rows),observation=native,failure=result.get("failure"),
                                    remaining=result.get("remaining"),workflow_complete=result.get("workflow_complete"),
+                                   conditional_cases=result.get("conditional_cases"),
+                                   direct_reproduction_pass=result.get("direct_reproduction_pass"),
                                    scientific_pass=result.get("scientific_pass"),
                                    correction=result.get("correction") if control["case_complete"] else None)
         return dict(result,control=control,observation=native,request=record,
@@ -570,7 +575,8 @@ class Service:
                 return observed if observed["state"] in ("RUNNING","PREPARING") else dict(state="IN_PROGRESS")
             previous=self.future.result() if self.future else {}
             if not start:
-                if previous.get("state") in ("RUNNING","PREPARING","RECONCILE_ORIGINAL"):
+                if previous.get("state") in ("RUNNING","PREPARING","RECONCILE_ORIGINAL") or (
+                        previous.get("state")=="HOLD_RECONCILE" and previous.get("observation")):
                     return self.observe(operation)
                 if previous.get("request"):
                     live=self.observe(operation)

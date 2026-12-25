@@ -12,6 +12,30 @@ For the historical 55e98b9 ordinary route, prefer the original task.json. Passin
 
 The audit compares the original terminal bytes with the SQLite digest and the decoded row, host-bound timing keys, worker release, guard and native exit. A legacy close also requires the actual recipe, saved MPH, edit copy, CSV and consistent computed/reopened values. A recorded zero member count and a current PID identity probe corroborate termination. Missing empty observation times remain null. This does not attest an independent Java reader or scientific success for an old run. An elapsed timeout additionally needs a successful deadline guard, native exit 124 and a bound zero-member observation. A stop request alone cannot release a resource. The ordinary copied-record reconciler stays conservative.
 
+## Interrupted history
+
+Retain the original round, all five host profiles and their pins, both FYP databases,
+native ledgers, original outputs, reader records and worker directories. Use the
+[read-only queue check](managed-workflow.md#interrupted-revisions) before considering migration.
+Never add a launch marker retroactively. Legacy SUBMITTED and PREPARING rows with incomplete
+evidence remain unresolved. An expired clock cannot certify an empty Job.
+
+If evidence is irretrievable, request an administrative incident record outside the scientific
+ledger from the authorized host administrator. Preserve the original ledger and artifact digests,
+paper, round, operation, enrollment, original clock, last verified results, missing facts, risks,
+independent host clearance evidence, approver, decision, scope and UTC time. Use append-only
+superseding decisions with the prior record digest. Administrative closure does not clear the
+queue or certify an exit, a hard stop or scientific success. This version grants no override.
+Any exceptional resource release requires separate authority and a reviewed host procedure.
+
+For a later independently approved study, audit each eligible sealed predecessor as below.
+Keep new operations, new build hashes and new round ID under the same owner registry. Never
+use first-managed admission for previously submitted cases. Unresolved predecessors cannot migrate.
+Verify source hashes before and after. Preserve conflicting and failed results as history.
+To roll back stop the new observer after work drains and reconnect the prior isolated service
+to its original enrollment. Never restore older database copies over live state. An older service
+may not understand an interrupted-child journal. Keep that round read-only until reconciled.
+
 ## Prepare the selected round
 
 Use a new directory per authorized round under one controlled parent. Put each compiled task in its own direct child directory. Keep the original paper, case IDs and complete metric definitions. Assign fresh unique operations. Freeze the same paper bytes. Prepare new authorized inputs and build checkpoints following [managed workflow](managed-workflow.md). Do not copy a submitted snapshot, Job folder or ledger into the new directory. For authorized open physical hypothesis discovery set `improvement.trial_policy` to `response-v1`, `improvement.pivot_strategy` to `physics-discovery-v1`, and retain the revision grant and original safety requirements. No adjustable scalar is required for discovery. Do not authorize a trial on unavailable evidence.

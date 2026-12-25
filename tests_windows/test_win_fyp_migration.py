@@ -27,6 +27,8 @@ def test_fyp_managed(tmp_path,monkeypatch,request,controls):
     t.doc["revision"]["stop_receipt"]="stop-drill/stop.json"
     if controls:
         t.doc["controls"]=[dict(key="grid",initial=1,upper=2,role="resolution",source="fixture mesh")]
+        if controls=="first":
+            t.doc["improvement"].update(series_review=True,max_revisions="until_deadline")
     t.recipe.write_text(JAVA+("\ndouble grid=/*p2s:grid*/1;" if controls else ""))
     t.f.write(dict(case_id="Re300",operation_id="new300",recipe="recipe.java",root=str(root)))
     t.proof["route"]=str(root)
@@ -55,6 +57,9 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
     calls=[]
     def decide(ctx,end,**opts):
         assert ctx["readback"] and not ctx["declared"]
+        if controls=="first":
+            assert ctx["prior_cases"]==[] and ctx["frozen_controls"]==t.doc["controls"]
+            assert ctx["source_checks"] and ctx["history"][1]["decision"]=="KEEP"
         if opts["schema"]==discovery.REVIEW:
             return dict(scope_matches=True,consistent=True,unfrozen=True,no_double_count=True,reason="fixture")
         proposal=hypothesis(False)

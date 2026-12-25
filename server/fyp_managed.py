@@ -91,6 +91,19 @@ def validate(file, frozen, owner=None):
         require(owner.root.name in cases, "unselected case")
 
 
+def verify_owners(parent,frozen,pin):
+    """Validate an existing round without recreating lost ownership entries."""
+    registry=direct(parent.parent/".fyp-owners.sqlite3")
+    keys=[("round",frozen["round_id"])]
+    keys.extend(("op",case["operation_id"]) for case in frozen["cases"].values())
+    with closing(sqlite3.connect(registry.as_uri()+"?mode=ro",uri=True)) as db:
+        db.execute("BEGIN")
+        for kind,value in keys:
+            key=wf.digest([kind,frozen["paper"].casefold(),value.strip().casefold()])
+            require(db.execute("SELECT pin FROM owners WHERE id=?",(key,)).fetchall()==[(pin,)],
+                    "missing or changed round owner")
+
+
 def claim_round(parent, frozen, pin):
     # All rounds in this host workspace share the same durable operation registry.
     registry = parent.parent/".fyp-owners.sqlite3"
@@ -128,6 +141,12 @@ def neighbors(parent, cases, current, done):
         if not record.get("complete"):
             require(not rows, "unregistered neighboring Job")
             continue
+        if "interrupted_revision_sha256" in record:
+            from .workflow_progress import precreate
+            require(len(rows)>1 and record["action"]=="EXPIRED_UNMET" and record["physical_pass"] is False
+                    and record["interrupted_revision_sha256"]==wf.digest(rows[-1])
+                    and precreate(rows[-1],rows[0],record["owner"]), "changed preparation fence")
+            rows=rows[:-1]
         require(rows and record["terminal_chain"] == [r["terminal_sha256"] for r in rows],
                 "neighboring ledger changed")
         for row in rows:
@@ -144,6 +163,11 @@ def neighbors(parent, cases, current, done):
 def observe(owner, rows):
     from . import windows_job
     for row in rows:
+        if row["state"]=="PREPARING" or (row["state"] in ("SUBMITTED","SAVING") and "submissions" in row):
+            from .workflow_progress import observe as project
+            require(row is rows[-1],"later ledger entry after preparation")
+            phase=project(owner,rows)["phase"]
+            return "OBSERVE_ORIGINAL" if phase in ("PREPARING","RUNNING") else phase
         if row["state"] not in ("CLOSED","TIMEOUT","FAILED"):
             return "OBSERVE_ORIGINAL"
         require(row.get("submissions")==1, row.get("error") or "unconfirmed release")
@@ -163,6 +187,22 @@ def observe(owner, rows):
             return "EXPIRED_UNMET"
         else:
             raise ValueError("HOLD_RECOVER_NUMERICS: verify failed Job before recovery")
+
+
+def series_evidence(cases,done,current):
+    """Only preceding, archived observations. Never use them as new targets."""
+    evidence=[]
+    for name,case in cases.items():
+        if name==current:
+            break
+        event=done[name]
+        require(event.get("complete") and event.get("terminal_chain"),"unfinished series member")
+        trials=event.get("rounds") or []
+        evidence.append(dict(case_id=case["case_id"],metrics_sha256=case["reference"]["metrics_sha256"],
+            terminal_chain=event["terminal_chain"],outcome=event["action"],
+            observations=[{k:t.get(k) for k in ("asset","decision","scores","selected_after")}
+                          for t in trials]))
+    return evidence
 
 
 def dispatch(owner, run):
@@ -195,13 +235,18 @@ def dispatch(owner, run):
             db.execute("INSERT INTO journal VALUES(?,?,?)",(pin,name,json.dumps(event,allow_nan=False)))
             db.commit()
             remaining = [k for k in cases if not done.get(k,{}).get("complete")]
+            conditional=[k for k in cases if done.get(k,{}).get("action")=="CONDITIONAL_PASS"]
             return dict(state=event["action"],case=event,remaining=remaining,
                         workflow_complete=not remaining,
+                        conditional_cases=conditional,
+                        direct_reproduction_pass=not remaining and not conditional and all(done[k]["physical_pass"] for k in cases),
                         scientific_pass=not remaining and all(done[k]["physical_pass"] for k in cases))
 
         try:
             validate(file,frozen,owner)
             neighbors(file.parent,cases,name,done)
+            if any(event.get("reserved") or event.get("complete") for event in done.values()):
+                verify_owners(file.parent,frozen,pin)
             claim_round(file.parent,frozen,pin)
             previous = done.get(name,{})
             rows = campaign.ledger_rows(owner.task)
@@ -209,6 +254,18 @@ def dispatch(owner, run):
             from .workflow_progress import unreleased
             retry_preparation = len(rows)==1 and unreleased(owner,rows[0])
             status = None if retry_preparation else observe(owner,rows)
+            if status=="PREPARATION_INTERRUPTED":
+                # Journal the interrupted child separately. No terminal receipt,
+                # submission, exit code or scientific score is invented for it.
+                interrupted=rows[-1]
+                rows=rows[:-1]
+                event=decide(rows[0],rows[1:],{"verdict":"EXPIRED_UNMET"},time.time_ns())
+                require(event["complete"] and event["action"]=="EXPIRED_UNMET"
+                        and not event["physical_pass"], "unconfirmed parent expiry")
+                return save(dict(event,reserved=True,interrupted_revision_sha256=wf.digest(interrupted),
+                                 preparation="EXPIRED_BEFORE_CREATE",rounds=previous.get("rounds",[])))
+            if status in ("HOLD_RECONCILE","OBSERVE_ORIGINAL"):
+                return dict(state=status,case_complete=False,workflow_complete=False,scientific_pass=False)
             if status or (rows and not retry_preparation and time.time_ns()>=rows[0]["deadline_ns"]):
                 event=decide(rows[0],rows[1:],{"verdict":status or "EXPIRED"},time.time_ns())
                 if previous.get("rounds"):
@@ -219,6 +276,8 @@ def dispatch(owner, run):
                 save(dict(action="RESERVED",complete=False,reserved=True))
                 db.execute("BEGIN IMMEDIATE")
             owner.in_preflight = None  # only the executing path can witness a pre-launch refusal
+            if wf.read(owner.task).get("improvement",{}).get("series_review") is True:
+                owner.series_evidence=series_evidence(cases,done,name)
             token = active.set(owner.root)
             try:
                 result = run(owner)

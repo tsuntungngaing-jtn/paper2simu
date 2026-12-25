@@ -53,7 +53,7 @@ def head(file,pin,cases,entries):
     return current
 
 
-async def invoke(profile,digest,operation,*,history_output=None):
+async def invoke(profile,digest,operation,*,history_output=None,status_only=False):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     env = dict(os.environ,P2S_ENROLLMENT=str(profile),P2S_ENROLLMENT_SHA256=digest)
@@ -73,13 +73,28 @@ async def invoke(profile,digest,operation,*,history_output=None):
             return json.loads(response.content[0].text)
 
         status = await call("workflow_status")
-        if status["state"] in ("RUNNING","PREPARING"):
+        if status_only or status["state"] in ("RUNNING","PREPARING") or (
+                status["state"]=="HOLD_RECONCILE" and status.get("observation",{}).get("reconciliation")):
             return status
         result = await call("workflow_run")
         while result["state"] in ("QUEUED_ONLY","IN_PROGRESS","RUNNING","PREPARING"):
             await asyncio.sleep(1)
             result = await call("workflow_status")
         return result
+
+
+async def observe_queue(profiles):
+    file,pin,cases,entries=selection(profiles)
+    current=head(file,pin,cases,entries)
+    if (file.parent/".fyp.sqlite3").exists():
+        queue.verify_owners(file.parent,wf.read(file),pin)
+    observations={}
+    for name in cases:
+        result=await invoke(*entries[name],status_only=True)
+        observations[name]={k:result.get(k) for k in
+            ("state","reason","case_complete","next_action","observation","scientific_pass")}
+    require(head(file,pin,cases,entries)==current,"queue moved during observation")
+    return dict(head=current,cases=observations,execution_performed=False)
 
 
 async def supervise(profiles, *, once=False):
@@ -101,6 +116,8 @@ async def supervise(profiles, *, once=False):
     while comparison or (name := head(*spec)) is not None:
         result = await invoke(*entries[name])
         control = result.get("control") or (result.get("request") or {}).get("control",{})
+        if result["state"]=="HOLD_RECONCILE":
+            control={}
         print(wf.encode(dict(case=name,state=result["state"],step=control.get("step") or result.get("next_action"),
                              reason=result.get("reason") or control.get("reason"),
                              deadline_ns=control.get("deadline_ns"))),flush=True)
@@ -133,7 +150,14 @@ if __name__ == "__main__":
     mode.add_argument("--history",nargs=3,metavar=("PROFILE","SHA256","NEW_RECEIPT"),
                       help="Recompute diagnostics for prior direct runs without issuing a launch permit")
     cli.add_argument("--once",action="store_true",help="return at a hold instead of waiting for expiry")
+    cli.add_argument("--status-only",action="store_true",help="workflow_status only for all frozen FYP profiles")
     options = cli.parse_args()
+    if options.status_only:
+        if not options.profile or options.once:
+            cli.error("--status-only requires only the complete set of --profile pairs")
+        observed=asyncio.run(observe_queue(options.profile))
+        print(wf.encode(observed))
+        raise SystemExit(3 if any(x["state"].startswith("HOLD") for x in observed["cases"].values()) else 0)
     if options.pair_audit:
         profile,pin=options.pair_audit
         report=asyncio.run(invoke(Path(os.path.abspath(profile)),pin,"history-"+pin,history_output=""))
