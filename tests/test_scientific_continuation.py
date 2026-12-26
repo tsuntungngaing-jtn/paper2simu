@@ -166,3 +166,20 @@ def test_literal_delta_requires_matching_recipe_and_digest(tmp_path):
     assert next_review.marker_changes(a,recipe("other",b"n=/*p2s:curve*/9; refine();")) is None
     b["input_sha256"]=a["input_sha256"]
     assert next_review.marker_changes(a,b) is None
+
+
+def test_guard_drained_before_absolute_deadline(monkeypatch):
+    from types import SimpleNamespace
+    sleeps=[]
+    clock=SimpleNamespace(time_ns=lambda:1000000000,sleep=sleeps.append)
+    monkeypatch.setattr(managed_workflow,"time",clock)
+    proof=dict(reason="DEADLINE",terminated=True,deadline_ns=1100000000,margin_ns=200000000)
+    child=dict(state="TIMEOUT",exit_code=124,active_at_close=0,deadline_ns=proof["deadline_ns"],
+               guard=dict(state="DEADLINE",margin_ns=proof["margin_ns"],deadline_ns=proof["deadline_ns"],receipt=proof))
+    managed_workflow.settle_deadline(child)
+    managed_workflow.settle_deadline(dict(child,active_at_close=1))
+    clock.time_ns=lambda:0
+    managed_workflow.settle_deadline(child)
+    clock.time_ns=lambda:child["deadline_ns"]
+    managed_workflow.settle_deadline(child)
+    assert sleeps==[.1] and child["deadline_ns"]==1100000000

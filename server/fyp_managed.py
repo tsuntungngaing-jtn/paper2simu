@@ -202,6 +202,8 @@ def observe(owner, rows):
         elif row["state"]=="TIMEOUT" or time.time_ns()>=row["deadline_ns"]:
             require(row is rows[-1], "job after failed or timed out release")
             owner.check_binding(row,rows[0])
+            from .managed_workflow import settle_deadline
+            settle_deadline(row)
             terminal(row,owner.root/".paper2simu-local",None,time.time_ns(),managed_failure=True)
             return "EXPIRED_UNMET"
         else:

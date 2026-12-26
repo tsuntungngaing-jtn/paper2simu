@@ -278,6 +278,22 @@ def enrolled(file, key, operation):
         yield owner
 
 
+def settle_deadline(row):
+    """The existing Guard drains the Job just before UTC expiry. Never advance the clock."""
+    guard=row.get("guard") or {}
+    proof=guard.get("receipt") or {}
+    margin=guard.get("margin_ns")
+    if (row.get("state")=="TIMEOUT" and row.get("exit_code")==124 and row.get("active_at_close")==0
+            and proof.get("reason")==guard.get("state")=="DEADLINE" and proof.get("terminated") is True
+            and guard.get("deadline_ns")==proof.get("deadline_ns")==row["deadline_ns"]
+            and type(margin) is int and 0<margin<=2_000_000_000 and proof.get("margin_ns")==margin):
+        left=row["deadline_ns"]-time.time_ns()
+        if 0<left<=margin:
+            # Only wait out the Guard's own cleanup margin. The original
+            # terminal verifier still checks the real UTC clock and receipts.
+            time.sleep(left/1e9)
+
+
 def run(owner):
     owner.in_preflight=True
     task=owner.task
@@ -291,6 +307,7 @@ def run(owner):
                 if not row.get("submissions"):
                     return dict(state="HOLD_RECONCILE",reason=row.get("error") or "UNCONFIRMED_RELEASE")
                 owner.check_binding(row,rows[0])
+                settle_deadline(row)
                 if time.time_ns()>=rows[0]["deadline_ns"]:
                     from .fyp_legacy import terminal
                     terminal(row,owner.root/".paper2simu-local",None,time.time_ns(),managed_failure=True)
@@ -418,6 +435,7 @@ def run(owner):
                 if row is completed[-1] and row["state"]=="TIMEOUT" and len(completed)>1:
                     from .next_review import expired_revision
                     owner.check_binding(row,base)
+                    settle_deadline(row)
                     follow=expired_revision(task,completed,follow)
                 else:
                     owner.check(row,base)
