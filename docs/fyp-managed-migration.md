@@ -24,9 +24,22 @@ If evidence is irretrievable, request an administrative incident record outside 
 ledger from the authorized host administrator. Preserve the original ledger and artifact digests,
 paper, round, operation, enrollment, original clock, last verified results, missing facts, risks,
 independent host clearance evidence, approver, decision, scope and UTC time. Use append-only
-superseding decisions with the prior record digest. Administrative closure does not clear the
-queue or certify an exit, a hard stop or scientific success. This version grants no override.
-Any exceptional resource release requires separate authority and a reviewed host procedure.
+superseding decisions with the prior record digest. Only the [signed incident procedure](managed-workflow.md#signed-incident-review)
+can advance this queue without a complete historical terminal. It cannot certify exit or success.
+
+## Independent managed successor
+
+Finish the entire original selection first. In a fresh sibling root use a new round ID, reviewed
+authorization_ref and fresh operation per selected case. Preserve each directory name, paper,
+case ID and metric digest. Freeze new task, plan and reviewed recipe bytes (case_sha256), with
+no old submissions. Set admission to managed-successor-v1, previous_register to the absolute
+original fyp.json and previous_sha256 to its original pin on each selected entry. Only expired
+unmet or administratively archived unmet predecessors qualify. Do not mark them never_submitted.
+Run `python -B -m server.fyp_managed ABSOLUTE_SELECTION_JSON REVIEWED_SHA256`.
+For each pending INDEPENDENT_MANAGED_STUDY_V1 request obtain a separate signed approval
+in the new root and repeat with unchanged arguments. Register the resulting pin in fresh
+managed profiles before execution. The shared owner registry permits one successor per
+predecessor and case. No clock starts during selection or approval.
 
 For a later independently approved study, audit each eligible sealed predecessor as below.
 Keep new operations, new build hashes and new round ID under the same owner registry. Never

@@ -51,6 +51,10 @@ def validate(file, frozen, owner=None):
                 "missing frozen reference")
         if owner and name == owner.root.name:
             require(task == owner.task and identity == owner.identity, "wrong enrollment")
+        if case.get("admission")=="managed-successor-v1":
+            from .fyp_incident import managed_predecessor
+            managed_predecessor(parent,frozen,name,case,task,owner is None)
+            continue
         if case.get("admission") == "first-managed-v1":
             require(case.get("never_submitted") is True and
                     not any(k.startswith("legacy") or k=="ledger_sha256" for k in case)
@@ -117,6 +121,11 @@ def claim_round(parent, frozen, pin):
         # A renamed directory or new operation must not turn a recorded case into
         # a first submission. Audited migrations may still bind a new operation.
         for case in frozen["cases"].values():
+            if case.get("admission")=="managed-successor-v1":
+                successor=wf.digest(["successor",case["previous_sha256"],case["case_id"].strip().casefold()])
+                db.execute("INSERT OR IGNORE INTO owners VALUES(?,?)",(successor,pin))
+                require(db.execute("SELECT pin FROM owners WHERE id=?",(successor,)).fetchone()==(pin,),
+                        "predecessor already has a successor")
             if "case_id" in case:
                 case_key=wf.digest(["case",frozen["paper"].strip().casefold(),case["case_id"].strip().casefold()])
                 db.execute("INSERT OR IGNORE INTO owners VALUES(?,?)",(case_key,pin))
@@ -141,6 +150,11 @@ def neighbors(parent, cases, current, done):
         if not record.get("complete"):
             require(not rows, "unregistered neighboring Job")
             continue
+        if "incident" in record:
+            require(record["action"]=="ADMIN_ARCHIVED_UNMET" and record["physical_pass"] is False
+                    and record["incident"]["ledger_rows_sha256"]==wf.digest(rows),
+                    "changed administrative scope")
+            rows=rows[:-1]
         if "interrupted_revision_sha256" in record:
             from .workflow_progress import precreate
             require(len(rows)>1 and record["action"]=="EXPIRED_UNMET" and record["physical_pass"] is False
@@ -223,6 +237,8 @@ def dispatch(owner, run):
             require(old==pin, "changed register")
             done[key] = wf.decode(data)
         cases = frozen["cases"]
+        from .fyp_incident import apply as apply_incidents
+        apply_incidents(file.parent,frozen,pin,done)
         current = next((k for k in cases if not done.get(k,{}).get("complete")),None)
         require(current==name and done.get(name,{}).get("owner",owner.key)==owner.key,
                 f"no skip, duplicate or owner change, current={current}")

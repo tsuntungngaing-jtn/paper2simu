@@ -9,6 +9,6 @@ if __name__=="__main__":
     service=Service(os.environ["P2S_ENROLLMENT"],os.environ["P2S_ENROLLMENT_SHA256"],
                     enable_stop=os.environ.get("P2S_SCOPED_STOP")=="1")
     try:
-        create(service).run(transport="stdio")
+        create(service,incident=os.environ.get("P2S_INCIDENT_ACTION")).run(transport="stdio")
     finally:
         service.disconnect()

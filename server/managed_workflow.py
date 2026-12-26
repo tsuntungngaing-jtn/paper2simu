@@ -525,7 +525,7 @@ class Service:
                                    conditional_cases=result.get("conditional_cases"),
                                    direct_reproduction_pass=result.get("direct_reproduction_pass"),
                                    scientific_pass=result.get("scientific_pass"),
-                                   correction=result.get("correction") if control["case_complete"] else None)
+                                   correction=result.get("correction"))
         return dict(result,control=control,observation=native,request=record,
                     case_complete=control["case_complete"],next_action=control["step"])
 
@@ -593,9 +593,24 @@ class Service:
             return dict(state="QUEUED_ONLY",**({"stop_token":self.token} if self.token else {}))
 
 
-def create(service):
+def create(service,*,incident=None):
     from mcp.server.fastmcp import FastMCP
     api=FastMCP("Paper2Simu ordinary workflow")
+    if incident is not None:
+        require(incident in ("review","accept"),"invalid incident action")
+
+        @api.tool()
+        def workflow_reconcile(operation_id:str,enrollment_sha256:str)->dict:
+            """Review or archive an original-host incident without a launch tool."""
+            from . import fyp_incident
+            try:
+                require(enrollment_sha256==service.key,"WRONG_IDENTITY")
+                with enrolled(service.file,service.key,operation_id) as owner, standalone.exclusive():
+                    return fyp_incident.review(owner,incident=="accept")
+            except Exception as exc:
+                return dict(state="HOLD_RECONCILE",reason=str(exc),retry_authorized=False,
+                            execution_performed=False)
+        return api
 
     @api.tool()
     def workflow_status(operation_id:str,enrollment_sha256:str)->dict:

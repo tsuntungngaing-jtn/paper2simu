@@ -3,6 +3,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import secrets
@@ -83,6 +84,8 @@ class JavaWorker:
             log.write(json.dumps(dict(phase=phase, time_ns=time.time_ns(),
                 operation=self.scope["operation_id"], run=self.run_id,
                 pid=self.process.pid if self.process else None))+"\n")
+            log.flush()
+            os.fsync(log.fileno())
 
     def send(self, command):
         self.process.stdin.write((command+" "+self.key+"\n").encode("ascii"))
@@ -145,8 +148,10 @@ class JavaWorker:
         self.deadline.daemon = True
         self.deadline.start()
         self.process.stdin.write((self.key+"\n").encode("ascii"))
+        self.record("INITIALIZATION_AND_MODEL_BUILD_REQUESTED")
         self.send("PREPARE")
         self.receive("HELD")
+        self.record("BUILD_HELD")
         self.phase = "held"
 
     def recheck(self):

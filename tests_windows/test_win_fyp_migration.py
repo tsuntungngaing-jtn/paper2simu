@@ -26,10 +26,11 @@ def test_fyp_managed(tmp_path,monkeypatch,request,controls):
                  metrics=dict(bulk=dict(reference=105,unit="K",definition="mean",source="fixture")))
     t.doc["revision"]["stop_receipt"]="stop-drill/stop.json"
     if controls:
-        t.doc["controls"]=[dict(key="grid",initial=1,upper=2,role="resolution",source="fixture mesh")]
+        t.doc["controls"]=[dict(key="segments",initial=24,upper=48,role="resolution",source="fixture mesh")]
+        t.doc["improvement"].update(research_agent=True,max_revisions="until_deadline")
         if controls=="first":
             t.doc["improvement"].update(series_review=True,max_revisions="until_deadline")
-    t.recipe.write_text(JAVA+("\ndouble grid=/*p2s:grid*/1;" if controls else ""))
+    t.recipe.write_text(JAVA+("\ndouble segments=/*p2s:segments*/24;" if controls else ""))
     t.f.write(dict(case_id="Re300",operation_id="new300",recipe="recipe.java",root=str(root)))
     t.proof["route"]=str(root)
     put(t.task,t.doc)
@@ -47,10 +48,10 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
 '''+CHILD[CHILD.index("sys.argv[2]="):]
     if controls=="reverted":
         # Synthetic scalar with the observed Re100 error shape, not a Darcy calculation.
-        script=script.replace('else "130"', 'else "483.378" if "*/2.0;" in source else "477.939"')
+        script=script.replace('else "130"', 'else "483.378" if "*/48.0;" in source else "477.939"')
         script=script.replace('else "131"', 'else "485"')
     elif controls:
-        script=script.replace('else "130"', 'else "121.19" if "*/2.0;" in source else "121.2015"')
+        script=script.replace('else "130"', 'else "121.19" if "*/48.0;" in source else "121.2015"')
     cmd=[sys.executable,"-I","-B","-c",script,str(fx.fx.ROOT),
          fx.fx.JAVA.replace("mean_temperature_K","bulk"),READER.replace("mean_temperature_K","bulk")]
     monkeypatch.setattr(m.lc,"command",lambda mode:cmd)
@@ -65,7 +66,7 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
         proposal=hypothesis(False)
         calls.append(len(ctx["history"]))
         if controls=="reverted":
-            assert ctx["anchor"]["grid"]==1 and ctx["history"][1]["decision"]=="REVERT"
+            assert ctx["anchor"]["segments"]==24 and ctx["history"][1]["decision"]=="REVERT"
         if len(calls)==1:
             proposal=dict(proposal,kind="boundary",parameters=[],mechanism="supply",
                           quote="Alternative net flux 9500 W/m2.",expected_value=120 if controls else 123.5,
@@ -235,12 +236,12 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
     if controls:
         from pathlib import Path
         recipes=[(Path(r["folder"])/"NativeRecipe.java").read_text() for r in rows]
-        assert "*/2.0;" in recipes[1]
+        assert "*/48.0;" in recipes[1]
         if controls=="reverted":
-            assert all("*/1;" in source for source in recipes[2:])
+            assert all("*/24;" in source for source in recipes[2:])
             assert "9500[W/m^2]" in recipes[2] and "(10[W/(m^2*K)])" in recipes[3]
         else:
-            assert all("*/2.0;" in source for source in recipes[2:])
+            assert all("*/48.0;" in source for source in recipes[2:])
     assert len({r["deadline_ns"] for r in rows})==1
     import sqlite3
     from contextlib import closing

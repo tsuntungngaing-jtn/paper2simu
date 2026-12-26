@@ -40,7 +40,7 @@ def child(args):
             f.flush()
             os.fsync(f.fileno())
         if ok is False:raise c.WinError(err)
-        if reason=="OWNER_LOST" and len(args)==10:
+        if reason in ("OWNER_LOST","DEADLINE") and len(args)==10:
             # Query the inherited Job itself. Preserve the request receipt even
             # if the host kills this guard before emptiness can be witnessed.
             class Accounting(c.Structure):

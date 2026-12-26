@@ -101,6 +101,8 @@ def _comsol(plan,independent):
         native.deadline.cancel()
         native.deadline.join()
         deadline = release(plan,java_pid=native.process.pid,folder=str(native.folder))
+        if independent:
+            native.record("RELEASE_OBSERVED")
         native.scope["expires_ns"] = time.monotonic_ns()+deadline-time.time_ns()
         start = time.monotonic_ns()
         if "transient" in plan:
@@ -119,8 +121,10 @@ def _comsol(plan,independent):
         post_start = time.monotonic_ns()
         native.save_and_close()
         if independent:
+            native.record("MODEL_SAVED")
             from .managed_job import reopen
             reopen(native)
+            native.record("READER_RETURNED")
         elapsed(Path.cwd(),"post-time.json",plan,post_start)
         fr.wait_for(Path("settled.json"))
     finally:

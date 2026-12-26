@@ -210,6 +210,30 @@ def _receipt(path, row):
     return fr._read_receipt(path, row)
 
 
+def phase(row,name):
+    if row.get("workflow_owner") and row["solver"]=="comsol":
+        row.setdefault("native_phases",[]).append(dict(stage=name,at_ns=time.time_ns()))
+
+
+def build_observations(folder,row):
+    """Progress log is diagnostic only. It never authorizes release or a retry."""
+    try:
+        for path in folder.glob("comsol-*/progress.log"):
+            if path.resolve()!=path:
+                continue
+            with path.open("rb") as stream:
+                stream.seek(max(0,path.stat().st_size-8192))
+                tail=stream.read(8192).decode("utf8","ignore").lower()
+            for stage,words in (("GEOMETRY_OBSERVED",("geometry","几何")),("MESH_OBSERVED",("mesh","网格"))):
+                if any(word in tail for word in words) and not any(
+                        e["stage"]==stage for e in row.get("native_phases",())):
+                    phase(row,stage)
+                    return True
+    except OSError:
+        pass
+    return False
+
+
 def supervise(job, folder, row, persist, *, watch_factory=Watch):
     from .clinic_guard import Guard
     from . import managed_job
@@ -220,14 +244,20 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
     try:
         if "revision_of" in row:
             guard=Guard(job,row,watch.end)
+            phase(row,"GUARD_BOUND")
             persist()
         managed_job.check_open()
         job.resume()
+        next_observation=0
         while True:
             managed_job.check_open()
             active = job.active()
             if not active:
                 break
+            if independent and row["state"]=="PREPARING" and time.monotonic()>=next_observation:
+                next_observation=time.monotonic()+1
+                if build_observations(folder,row):
+                    persist()
             if guard and guard.p.poll() is not None:
                 raise RuntimeError("independent guard stopped")
             if watch.stopped is not None:
@@ -241,10 +271,13 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
                 proof=gate()
                 if proof:row["authorization_sha256"]=proof
                 row["ready"] = ready
+                phase(row,"WORKER_HELD")
                 watch.arm()
                 if guard is None:
                     guard=Guard(job,row,watch.end)
+                    phase(row,"GUARD_BOUND")
                 guard.verify()
+                phase(row,"RELEASE_INTENT")
                 persist()  # durable before SOLVE/iterate, never repeat an uncertain release
                 if watch.remaining() <= 0:
                     raise TimeoutError("local case deadline")
@@ -257,17 +290,23 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
                 fr.publish(folder/"release.json", dict(operation_id=row["operation_id"],
                                                        deadline_ns=row["deadline_ns"]))
                 row["release_published_ns"]=time.time_ns()
+                if independent:
+                    phase(row,"RELEASE_PUBLISHED")
+                    persist()
             if row["submissions"] and "returned" not in row and (folder/"returned.json").exists():
                 returned = _receipt(folder/"returned.json", row)
                 row.update(returned=returned, state="SAVING")
                 if returned.get("iteration_source") == "session-v1":
                     from .fluent_trace import bind
                     row["stream_binding"] = bind(row)
+                phase(row,"SOLVE_RETURNED")
                 persist()
                 fr.publish(folder/"settled.json", {"recorded":True})
             if (independent and "returned" in row and "independent_pid" not in row
                     and (folder/"reader-ready.json").exists()):
                 managed_job.admit_reader(row, folder, job, guard)
+                phase(row,"READER_BOUND")
+                persist()
             if (row["solver"] == "fluent" and "returned" in row and fresh is None
                     and (folder/"readback.json").exists()):
                 fresh = fr.observe_reopen(job,folder,row["ready"]["pid"])
@@ -296,6 +335,7 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
                 check_final(row,folder)
             if independent:
                 row["independent_sha256"] = managed_job.verify_reader(row)
+                phase(row,"INDEPENDENT_READBACK")
         if watch.remaining() <= 0:
             raise TimeoutError("local case deadline")
         row["state"] = "CLOSED"
@@ -317,6 +357,8 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
         if job.active()==0:
             row['empty_observed_ns'] = time.time_ns()
         row.update(active_at_close=job.active(), exit_code=job.exit_code())
+        if row["active_at_close"]==0:
+            phase(row,"JOB_EMPTY")
         if guard:
             try:guard.close()
             finally:
@@ -350,14 +392,21 @@ def execute(db, parent, storage, plan):
         if scope:
             scope.claim(row, plan, parent)
             row["launch_attempted"] = False
+            if row["solver"]=="comsol":
+                phase(row,"SUPERVISOR_BOUND")
+                store(db,plan,row)
         mode = "independent" if scope and row["solver"] == "comsol" else "solve"
         cmd = command(mode)
         if scope:
             # A constructor failure need not mean CreateProcess never ran.
             row["launch_attempted"] = True
+            if row["solver"]=="comsol":
+                phase(row,"CREATE_INTENT")
+                store(db,plan,row)
         job = OwnedJob(cmd, str(folder), before_create=lambda:None)
         try:
             row.update(job_root_pid=job.pid, job_created=job.created_at)
+            phase(row,"JOB_CREATED")
             store(db,plan,row)
             supervise(job,folder,row,lambda:store(db,plan,row))
         finally:

@@ -41,7 +41,32 @@ target fitting, wrong surface, mismatched material batch, regime, mixture, omitt
 weak evidence or overlapping losses. Reject when uncertain. No tools or code."""
 
 
-def ask(folder,out,base,contract,payload,prompt,schema,replay,budget):
+def figure_evidence(root,doc,report,context):
+    """Render only source pages. No OCR installation or inferred setter permissions."""
+    import hashlib
+    path=root/doc["paper_file"]
+    if path.suffix.lower()!=".pdf":
+        return [],[]
+    import pymupdf
+    raw=path.read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=report["binding"]["repair_source"]["paper_sha256"]:
+        raise ValueError("changed figure source")
+    requested=doc["improvement"].get("figure_pages")
+    if requested is None:
+        requested=[p["page"] for p in context["paper"] if re.search(
+            r"(?i)\b(?:fig(?:ure)?\.?\s*\d|table\s*\d|nomenclature)|图\s*\d|表\s*\d",p["excerpt"])]
+    pages,images=[],[]
+    with pymupdf.open(stream=raw,filetype="pdf") as pdf:
+        if not isinstance(requested,list) or any(type(n) is not int or not 1<=n<=len(pdf) for n in requested):
+            raise ValueError("unbound figure page")
+        for n in sorted(set(requested)):
+            png=pdf[n-1].get_pixmap(matrix=pymupdf.Matrix(2,2)).tobytes("png")
+            images.append(png)
+            pages.append(dict(page=n,png_sha256=hashlib.sha256(png).hexdigest()))
+    return pages,images
+
+
+def ask(folder,out,base,contract,payload,prompt,schema,replay,budget,images=()):
     key=wf.digest([contract,prompt,schema,payload])
     path=folder/("discovery-"+key+".json")
     if not path.exists():
@@ -50,7 +75,7 @@ def ask(folder,out,base,contract,payload,prompt,schema,replay,budget):
         managed_job.check_open()
         if managed_job.remaining(base["deadline_ns"])<=budget:
             raise ValueError("insufficient original time for discovery and solve")
-        answer=research_agent.consult(payload,base["deadline_ns"],prompt=prompt,schema=schema,
+        answer=research_agent.consult(payload,base["deadline_ns"],prompt=prompt,schema=schema,images=images,
                                       watch_end_tick=managed_job.ceiling(base))
         revision_assets.immutable(path,wf.encode(dict(key=key,answer=answer)).encode())
     record=wf.read(path)
@@ -100,7 +125,7 @@ def validate(t,ctx):
     return page,state
 
 
-def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note):
+def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note,*,supplement=None):
     history=out["history"]
     best=out["best"]
     if not best or doc.get("diagnosis",{}).get("domain","calibration")!="calibration":
@@ -166,12 +191,24 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
         if review["issues"]:
             raise ValueError("; ".join(review["issues"]))
         ctx["triad"]=review
-    answer=ask(folder,out,base,contract,ctx,PROMPT,SCHEMA,replay,budget)
+    images=()
+    if supplement:
+        pages,images,previous=supplement
+        ctx.update(figure_pages=pages,previous_review=previous,
+                   retained_controls=doc.get("controls",[]),
+                   evidence_task="Inspect the supplied diagrams and tables independently. Check amplitude versus "
+                   "peak-to-peak, channel count and flow reference, pressure stations, development, projected length "
+                   "and actual length. Separate discretization from physical uncertainty. Challenge the preceding "
+                   "diagnosis. Image interpretation alone cannot unlock a value. Cite a matching text passage. "
+                   "Report missing mappings and conflicting evidence. Do not retest rejected mechanisms.")
+    answer=ask(folder,out,base,contract,ctx,PROMPT,SCHEMA,replay,budget,images)
     if (not isinstance(answer,dict) or set(answer)!=set(SCHEMA["required"])
             or not isinstance(answer["trials"],list) or not answer["next_check"] or not answer["diagnosis"]):
         raise ValueError("missing discovery diagnosis")
     rejected=[]
     out["research_summary"]=dict(diagnosis=answer["diagnosis"],next_check=answer["next_check"],rejected=rejected)
+    if supplement:
+        out["research_summary"].update(previous_review=previous,figure_pages=pages)
     for t in answer["trials"]:
         try:
             page,state=validate(t,ctx)
@@ -180,7 +217,7 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
         except (ValueError,KeyError,TypeError,OverflowError) as exc:
             rejected.append(str(exc))
             continue
-        review=ask(folder,out,base,contract,dict(ctx,experiment=t),CRITIC,REVIEW,replay,budget)
+        review=ask(folder,out,base,contract,dict(ctx,experiment=t),CRITIC,REVIEW,replay,budget,images)
         if (set(review)!=set(REVIEW["required"]) or not review["reason"]
                 or not all(review[k] is True for k in REVIEW["required"] if k!="reason")):
             rejected.append(review.get("reason","missing counterevidence review"))
@@ -207,7 +244,17 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
         revision_assets.immutable(record,wf.encode(note).encode())
         out.setdefault("decisions",[]).append(str(record))
         return note
-    if series:
+    if (not supplement and plan["solver"]=="comsol" and doc.get("controls")
+            and doc["improvement"].get("research_agent") is not False):
+        if not replay and managed_job.remaining(base["deadline_ns"])<=budget:
+            out["research_summary"]["blocker"]="Insufficient budget for figure review and trial"
+            return dict(point=None,method="NO_BOUND_TRIAL")
+        pages,images=figure_evidence(root,doc,report,ctx)
+        if images:
+            return propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note,
+                           supplement=(pages,images,out["research_summary"]))
+        out["research_summary"]["blocker"]="No source figure pages identified. Supply reviewed page locations"
+    if series and not out["research_summary"].get("blocker"):
         out["research_summary"]["blocker"]="No new grounded experiment survived review"
         out["research_summary"]["source_checks"]=ctx["source_checks"]
     return dict(point=None,method="NO_BOUND_TRIAL")

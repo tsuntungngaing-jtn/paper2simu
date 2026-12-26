@@ -166,7 +166,8 @@ def attach(folder,doc,report,out,execute):
     elif wf.digest({k:v for k,v in wf.read(request).items() if k!="remaining_s"})!=key:
         raise ValueError("changed next review")
     answer=folder/("next-review-answer-"+key+".json")
-    if out.get("research_summary") and not (series and out["state"]=="NO_BOUND_TRIAL"):
+    if out.get("research_summary") and not ((series or (doc.get("controls") and
+            cfg.get("pivot_strategy")=="physics-discovery-v1")) and out["state"]=="NO_BOUND_TRIAL"):
         packet["research"]=dict(state="REVIEWED",**out["research_summary"])
     elif (execute and packet["state"]!="EXPIRED" and packet["remaining_s"]>0 and trial_policy.enabled(doc)
             and doc.get("revision",{}).get("authorized") is True

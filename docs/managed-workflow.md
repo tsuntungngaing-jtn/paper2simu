@@ -253,3 +253,24 @@ its submitted native ledger must be reconciled. A completed comparison cannot la
 Inspect the journal and native terminal evidence for the original release, exit, independent
 reopen, scoring and KEEP/REVERT decisions. An outstanding review, active Job or missing
 evidence keeps the point pending. The next selected experiment retains its own grant.
+
+## Signed incident review
+
+Use the original host and all original --profile PATH SHA256 pairs with scripts/managed_queue.py.
+Start with --status-only. For an expired managed COMSOL revision with an existing Job,
+PREPARING and zero recorded submissions, use --incident-review DIRECTORY. This dedicated
+workflow_reconcile service cannot launch. Preserve the complete interrupted directory.
+A live or reused PID, partial Guard data, changed recipe or conflicting release evidence blocks review.
+Require the matching inherited Guard termination and zero-member receipt or an independently
+verified later Windows kernel start after expiry with corroborating uptime. Never force a restart.
+
+The host administrator must explicitly delegate IncidentReviewerSID to the distinct ClinicC2
+ReviewerSID in the same machine trust key. The executor cannot sign. Have that reviewer verify
+the original evidence, scope, missing facts and resource proof locally. Sign the clinic_approval
+canonical {request, expires_ns} bytes with the delegated Ed25519 key. Store request, expires_ns
+and hex signature in approval-<same stem>.json beside the request under .fyp-incidents/DIRECTORY.
+Use --incident-accept DIRECTORY with the identical profile set. Preserve accepted records.
+Recheck --status-only. Only ADMIN_ARCHIVED_UNMET with the verified next head permits normal
+queue operation under existing grants. Original status remains visible. Changed evidence or stale
+authority blocks advancement. Renew review if required. Never edit the old journal, infer release,
+reuse the clock or submit a replacement. Missing phase observations remain unknown.

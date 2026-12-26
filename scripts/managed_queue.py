@@ -37,7 +37,7 @@ def selection(profiles):
     return file, pin, cases, entries
 
 
-def head(file,pin,cases,entries):
+def head(file,pin,cases,entries,archived=None):
     require(sha(file)==pin, "changed queue")
     ledger = file.parent/".fyp.sqlite3"
     done = {}
@@ -47,16 +47,22 @@ def head(file,pin,cases,entries):
                 event = wf.decode(raw)
                 require(stamp==pin and event["owner"]==entries[name][1], "foreign queue receipt")
                 done[name] = event
+    from server.fyp_incident import apply as apply_incidents
+    apply_incidents(file.parent,wf.read(file),pin,done)
+    if archived is not None:
+        archived.update(k for k,v in done.items() if "incident" in v)
     current = next((k for k in cases if not done.get(k,{}).get("complete")),None)
     if current is None:
         queue.neighbors(file.parent,cases,None,done)
     return current
 
 
-async def invoke(profile,digest,operation,*,history_output=None,status_only=False):
+async def invoke(profile,digest,operation,*,history_output=None,status_only=False,incident=None):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     env = dict(os.environ,P2S_ENROLLMENT=str(profile),P2S_ENROLLMENT_SHA256=digest)
+    if incident:
+        env["P2S_INCIDENT_ACTION"]=incident
     script="managed_stdio.py"
     if history_output is not None:
         script="history_stdio.py"
@@ -72,6 +78,8 @@ async def invoke(profile,digest,operation,*,history_output=None,status_only=Fals
             require(not response.isError, tool+" failed: "+str(response.content))
             return json.loads(response.content[0].text)
 
+        if incident:
+            return await call("workflow_reconcile")
         status = await call("workflow_status")
         if status_only or status["state"] in ("RUNNING","PREPARING") or (
                 status["state"]=="HOLD_RECONCILE" and status.get("observation",{}).get("reconciliation")):
@@ -85,7 +93,8 @@ async def invoke(profile,digest,operation,*,history_output=None,status_only=Fals
 
 async def observe_queue(profiles):
     file,pin,cases,entries=selection(profiles)
-    current=head(file,pin,cases,entries)
+    archived=set()
+    current=head(file,pin,cases,entries,archived)
     if (file.parent/".fyp.sqlite3").exists():
         queue.verify_owners(file.parent,wf.read(file),pin)
     observations={}
@@ -93,6 +102,8 @@ async def observe_queue(profiles):
         result=await invoke(*entries[name],status_only=True)
         observations[name]={k:result.get(k) for k in
             ("state","reason","case_complete","next_action","observation","scientific_pass")}
+    for key in archived:
+        observations[key]["administrative"]="ADMIN_ARCHIVED_UNMET"
     require(head(file,pin,cases,entries)==current,"queue moved during observation")
     return dict(head=current,cases=observations,execution_performed=False)
 
@@ -151,13 +162,25 @@ if __name__ == "__main__":
                       help="Recompute diagnostics for prior direct runs without issuing a launch permit")
     cli.add_argument("--once",action="store_true",help="return at a hold instead of waiting for expiry")
     cli.add_argument("--status-only",action="store_true",help="workflow_status only for all frozen FYP profiles")
+    incident=cli.add_mutually_exclusive_group()
+    incident.add_argument("--incident-review",metavar="CASE_DIRECTORY")
+    incident.add_argument("--incident-accept",metavar="CASE_DIRECTORY")
     options = cli.parse_args()
+    if options.incident_review is not None or options.incident_accept is not None:
+        if not options.profile or options.once or options.status_only:
+            cli.error("incident review requires only the full original profile set")
+        file,pin,cases,entries=selection(options.profile)
+        name=options.incident_review or options.incident_accept
+        require(name in entries,"unknown incident case")
+        result=asyncio.run(invoke(*entries[name],incident="accept" if options.incident_accept else "review"))
+        print(wf.encode(result))
+        raise SystemExit(0 if result["state"]=="ADMIN_ARCHIVED_UNMET" else 3)
     if options.status_only:
         if not options.profile or options.once:
             cli.error("--status-only requires only the complete set of --profile pairs")
         observed=asyncio.run(observe_queue(options.profile))
         print(wf.encode(observed))
-        raise SystemExit(3 if any(x["state"].startswith("HOLD") for x in observed["cases"].values()) else 0)
+        raise SystemExit(3 if any(x["state"].startswith("HOLD") and not x.get("administrative") for x in observed["cases"].values()) else 0)
     if options.pair_audit:
         profile,pin=options.pair_audit
         report=asyncio.run(invoke(Path(os.path.abspath(profile)),pin,"history-"+pin,history_output=""))
