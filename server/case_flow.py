@@ -32,6 +32,9 @@ def live(row):
 
 
 def source(root, doc, plan):
+    from .score_binding import preflight, verify_compiled
+    verify_compiled(doc, plan, root)
+    preflight(doc.get("metrics"), plan)
     rnd = doc["round_evidence"]
     if not all(
         str(rnd.get(k) or "").strip()
@@ -80,6 +83,8 @@ def run(mode, path, execute=False, observations=None):
     if observations is not None and mode != "diagnose":
         raise ValueError("observations are for read-only diagnosis only")
     path = Path(path).resolve(strict=True)
+    from .score_binding import compile_scores, prepare_task
+    path = prepare_task(path) if mode == "new" else compile_scores(path)
     root = path.parent
     doc = science.read(path)
     plan_path = (root / doc["plan"]).resolve(strict=True)
@@ -95,7 +100,8 @@ def run(mode, path, execute=False, observations=None):
         # The comparison mutex has been released. Never resubmit a replay.
         if execute and result.get("new_submissions"):
             follow = science.continue_authorized(path, dict(
-                verdict=result["verdict"], submitted=result["new_submissions"]), True)
+                verdict=result["verdict"], native_state=result["native_state"],
+                submitted=result["new_submissions"]), True)
             if follow:
                 result["improvement"] = follow
         return result
@@ -129,8 +135,13 @@ def run(mode, path, execute=False, observations=None):
         follow=science.continue_authorized(path,report,execute)
         from .c3_research import supplement
         supplement(path,folder,report,follow,execute)
+        effective = science.read(path)
         return {
             "mode": mode,
+            "effective_task": str(path),
+            "score_routes": list(report.get("metrics", {})),
+            "revision_authorized": effective.get("revision", {}).get("authorized") is True,
+            "trial_policy": effective.get("improvement", {}).get("trial_policy"),
             "verdict": report["verdict"],
             "improvement": follow,
             "native_state": report["native_state"],
@@ -180,7 +191,8 @@ def run(mode, path, execute=False, observations=None):
         not pin.exists() or local.fr._hash(pin) != row["science_snapshot_sha256"]
     ):
         raise ValueError("original science snapshot changed")
-    if pin.exists():
+    bound = pin.exists()
+    if bound:
         frozen = science.read(pin)
         if (
             frozen["asset_sha256"] != row["input_sha256"]
@@ -190,8 +202,11 @@ def run(mode, path, execute=False, observations=None):
         doc["diagnostic_readbacks"] = {**doc.get("diagnostic_readbacks", {}),
                                        **frozen.get("diagnostic_readbacks", {})}
     scores, findings = checked_scores(doc, row, info)
+    if not bound:
+        from .science_review import posthoc_comparisons
+        scores, result["diagnostic_comparisons"] = posthoc_comparisons(scores)
     result.update(
-        verdict="AUDIT_ONLY" if pin.exists() else "POSTHOC",
+        verdict="AUDIT_ONLY" if bound else "POSTHOC",
         scores=scores, diagnosis=findings,
     )
     return result
@@ -205,8 +220,11 @@ def main(argv=None):
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args(argv)
     try:
-        result = run(args.mode, args.task, args.execute, args.observations)
+        from .fyp import dispatch
+        result = dispatch(run, args.mode, args.task, args.execute, args.observations)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))
+        if "workflow_complete" in result:
+            return 0 if result["scientific_pass"] else 124 if result["case"]["action"]=="EXPIRED_UNMET" else 3
         if result.get("state", result.get("native_state")) in ("EXPIRED", "TIMEOUT"):
             return 124
         if args.execute:

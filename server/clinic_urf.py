@@ -1,8 +1,16 @@
 """Fresh Fluent setup only. No solve, no implicit method changes or TUI fallback."""
 import math
 
-PROFILES={"23.1":("23.1.0","0.37.0"),"23.1.0":("23.1.0","0.37.0"),"24.2":("24.2","0.43.0")}
-ALIASES={"23.1.0":{"23.1","23.1.0","2023 R1","2023R1"},"24.2":{"24.2","24.2.0","2024 R2","2024R2"}}
+PROFILES={"23.1":("23.1.0","0.37.0"),"23.1.0":("23.1.0","0.37.0"),"24.2":("24.2","0.43.0"),"25.2":("25.2","0.40.1")}
+ALIASES={"23.1.0":{"23.1","23.1.0","2023 R1","2023R1"},"24.2":{"24.2","24.2.0","2024 R2","2024R2"},"25.2":{"25.2","25.2.0","2025 R2","2025R2"}}
+
+def release(observed):
+    label=str(observed)
+    exact={"Ansys Fluent 2023 R1":"23.1.0","Ansys Fluent 2024 R2":"24.2.0","Ansys Fluent 2025 R2":"25.2.0"}.get(label)
+    if exact and getattr(observed,"value",None)==exact:
+        return exact
+    return label
+
 
 def require(ok,reason):
     if not ok: raise ValueError("HOLD_URF "+reason)
@@ -28,7 +36,7 @@ def apply(session,cfg,api,update):
     try:
         spec=validate(cfg)
         version,pin=PROFILES[cfg["version"]]
-        log["observed"]=str(session.get_fluent_version())
+        log["observed"]=release(session.get_fluent_version())
         require(api==pin and log["observed"] in ALIASES[version],"API or solver mismatch")
         log["before"]=zero(session)
         controls=session.settings.solution.controls
@@ -70,7 +78,7 @@ def verify_loaded(session,plan,api):
     cfg=dict(version=plan["version"],solver="fluent",solve=False,urf=plan["urf"])
     spec=validate(cfg)
     ver,pin=PROFILES[cfg["version"]]
-    require(api==pin and str(session.get_fluent_version()) in ALIASES[ver],"loaded version")
+    require(api==pin and release(session.get_fluent_version()) in ALIASES[ver],"loaded version")
     before=zero(session)
     controls=session.settings.solution.controls
     require(spec["node"] in controls.get_active_child_names(),"loaded node inactive")

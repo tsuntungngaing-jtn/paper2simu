@@ -3,6 +3,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import secrets
@@ -27,6 +28,11 @@ def file_hash(path):
     return h.hexdigest()
 
 
+def consistent(a,b):
+    """Existing CSV round-trip check, unrelated to solution accuracy."""
+    return math.isfinite(a) and math.isfinite(b) and abs(a-b) <= 1e-10 * max(1,abs(a))
+
+
 def read_results(folder):
     mph = folder / "model.mph"
     csv_path = folder / "results.csv"
@@ -41,8 +47,7 @@ def read_results(folder):
         for name, computed, reopened in rows:
             a, b = float(computed), float(reopened)
             if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", name) or name in values
-                    or not math.isfinite(a) or not math.isfinite(b)
-                    or abs(a-b) > 1e-10 * max(1,abs(a))):
+                    or not consistent(a,b)):
                 raise ValueError("invalid or inconsistent result")
             values[name] = {"computed":a,"reopened":b}
     if not values:
@@ -83,6 +88,8 @@ class JavaWorker:
             log.write(json.dumps(dict(phase=phase, time_ns=time.time_ns(),
                 operation=self.scope["operation_id"], run=self.run_id,
                 pid=self.process.pid if self.process else None))+"\n")
+            log.flush()
+            os.fsync(log.fileno())
 
     def send(self, command):
         self.process.stdin.write((command+" "+self.key+"\n").encode("ascii"))
@@ -126,6 +133,9 @@ class JavaWorker:
         classes = self.folder / "source"
         classes.mkdir()
         cmd = compile_worker(self.root, classes, self.files)
+        if "phase" in getattr(self,"transient",{}):
+            from scripts.check_comsol_java import phase_classpath
+            self.phase_cp = cmd[-1] = phase_classpath(self.root,classes)
         self.claim("launching")
         self.recheck()
         with (self.folder / "native.log").open("xb") as log:
@@ -142,8 +152,10 @@ class JavaWorker:
         self.deadline.daemon = True
         self.deadline.start()
         self.process.stdin.write((self.key+"\n").encode("ascii"))
+        self.record("INITIALIZATION_AND_MODEL_BUILD_REQUESTED")
         self.send("PREPARE")
         self.receive("HELD")
+        self.record("BUILD_HELD")
         self.phase = "held"
 
     def recheck(self):

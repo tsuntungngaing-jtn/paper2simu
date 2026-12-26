@@ -106,8 +106,34 @@ class RoundTests(unittest.TestCase):
     def test_save_timeout(self):
         self.check_timeout("save")
 
+    def test_precise_windows_wall_clock(self):
+        # Exercise the older Python branch even on newer Windows runners.
+        with patch.object(sys, "version_info", (3, 12)):
+            utc_ns = fr._wall_clock()
+        before = time.time_ns()
+        time.sleep(.03)
+        sample = utc_ns()
+        time.sleep(.03)
+        self.assertLessEqual(before, sample)
+        self.assertLessEqual(sample, time.time_ns())
+
     def test_read_timeout(self):
         self.check_timeout("reopen")
+
+    def test_coarse_tick_cannot_stop_reopen_early(self):
+        # Emulate the legacy Windows tick changing just after submission.
+        publish = fr.publish
+        offset = 0
+
+        def write(path, value):
+            nonlocal offset
+            publish(path, value)
+            if path.name == "release.json":
+                offset = 15_625_000
+
+        with patch.object(fr, "time", wraps=time) as clock, patch.object(fr, "publish", write):
+            clock.monotonic_ns.side_effect = lambda: time.monotonic_ns() + offset
+            self.check_timeout("reopen")
 
     def test_exit_timeout(self):
         self.check_timeout("exit")
@@ -188,6 +214,7 @@ class RoundTests(unittest.TestCase):
         fr.publish(root/"plan.json", self.ctx["current_round"])
         fr.publish(root/"release.json",dict(operation_id="op1",deadline_ns=time.time_ns()+10**10))
         first, fresh = MagicMock(), MagicMock()
+        first.get_fluent_version.return_value = fresh.get_fluent_version.return_value = "23.1.0"
         fresh.rp_vars.return_value = 5
         fr.publish(root/"settled.json", {"recorded": True})
         fr.publish(root/"observed.json", {})

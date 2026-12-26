@@ -18,14 +18,31 @@ def sha(path):
 def encode(obj):
     return json.dumps(obj,sort_keys=True,separators=(",",":"),allow_nan=False,ensure_ascii=False).encode()
 
+def machine_values(*names):
+    import winreg
+    try:
+        registry=winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,r"SOFTWARE\Paper2Simu\ClinicC2",0,
+                                winreg.KEY_READ|winreg.KEY_WOW64_64KEY)
+    except FileNotFoundError as exc:
+        raise ValueError("ClinicC2 HKLM64 missing") from exc
+    values=[]
+    with registry as k:
+        for name in names:
+            try:
+                value,kind=winreg.QueryValueEx(k,name)
+            except FileNotFoundError as exc:
+                raise ValueError("ClinicC2 missing "+name) from exc
+            require(kind==winreg.REG_SZ and isinstance(value,str) and value.strip(),"invalid "+name)
+            values.append(value)
+    return values
+
 def trust():
-    import winreg,win32security,win32api,win32con
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,r"SOFTWARE\Paper2Simu\ClinicC2",0,
-            winreg.KEY_READ|winreg.KEY_WOW64_64KEY) as k:
-        key,reviewer,executor=[winreg.QueryValueEx(k,n)[0] for n in ("PublicKeyHex","ReviewerSID","ExecutorSID")]
+    import win32security,win32api,win32con
+    key,reviewer,executor=machine_values("PublicKeyHex","ReviewerSID","ExecutorSID")
     token=win32security.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_QUERY)
     actual=win32security.ConvertSidToStringSid(win32security.GetTokenInformation(token,win32security.TokenUser)[0])
     require(actual==executor and reviewer!=executor and reviewer.startswith("S-1-"),"identity")
+    require(len(key)==64 and all(c in "0123456789abcdefABCDEF" for c in key),"invalid PublicKeyHex")
     return bytes.fromhex(key),reviewer,executor
 
 def verify(request,approval,key):

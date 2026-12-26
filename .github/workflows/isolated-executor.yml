@@ -25,8 +25,37 @@ jobs:
         run: python -c "from pathlib import Path; import subprocess; p = Path(r'${{ runner.temp }}/isolated-artifacts/COMMIT_SHA.txt'); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True), encoding='ascii')"
       - name: Install offline dependencies
         run: python -m pip install -e ".[test,isolated]" build
+      - name: Bind comparison fixtures to the checkout release manifest
+        run: python scripts/ci_manifest.py
+      - name: Supply English OCR data for the mixed PDF regression
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr-eng
+          data=$(dpkg -L tesseract-ocr-eng | grep '/eng.traineddata$')
+          test -s "$data"
+          echo "TESSDATA_PREFIX=$(dirname "$data")" >> "$GITHUB_ENV"
+      - name: Install pinned CLI for temporary app-server archive regression
+        if: runner.os == 'Windows'
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/cli" --ignore-scripts --no-audit --no-fund @openai/codex@0.179.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cli = Get-ChildItem "$env:RUNNER_TEMP/cli" -Filter codex.exe -Recurse | Select-Object -First 1
+          if (!$cli) { throw "Codex CLI binary missing" }
+          $cli.DirectoryName >> $env:GITHUB_PATH
+      - name: Windows kernel integration
+        if: runner.os == 'Windows'
+        env:
+          P2S_TEST_LOCAL_ARCHIVE: '1'
+        run: |
+          python -m pytest -q tests_windows --junitxml="${{ runner.temp }}/isolated-artifacts/windows-native.xml"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check_windows_native.py "${{ runner.temp }}/isolated-artifacts/windows-native.xml"
       - name: Full offline regression
         run: python -m pytest -q tests --junitxml="${{ runner.temp }}/isolated-artifacts/full.xml"
+      - name: Require mixed PDF execution
+        if: runner.os == 'Linux'
+        run: python -c "from xml.etree import ElementTree as ET; import sys; cases = ET.parse(sys.argv[1]).iter('testcase'); assert any(t.get('name') == 'test_mixed_pdf_cli' and t.find('skipped') is None for t in cases)" "${{ runner.temp }}/isolated-artifacts/full.xml"
       - name: Focused coordination and isolation regression
         run: python -m pytest -q tests/test_coordination.py tests/test_isolated_executor.py tests/test_isolated_integration.py tests/test_isolated_release.py tests/test_historical_evidence.py tests/test_historical_ledger.py tests/test_historical_recovery.py tests/test_connection_supervisor.py tests/test_scheduled_cli.py tests/test_central_reliability.py tests/test_readonly_dispatch.py tests/test_revision_transactions.py tests/test_research_transaction.py tests/test_pc10_native_entry.py tests/test_pc10_registered_window.py tests/test_pc10_worker_process.py tests/test_pc10_delegated_run.py --junitxml="${{ runner.temp }}/isolated-artifacts/isolated.xml"
       - name: Build installable distributions

@@ -12,6 +12,13 @@ from unittest.mock import MagicMock, patch
 from server import cli, standalone, vendor_connect as vc
 
 
+def setUpModule():
+    # _assigned returns None off the enrolled host. Never pass it as a hostname.
+    assignments = patch.multiple(vc, PC7="FIXTURE-A", PC8="FIXTURE-B", PC9="FIXTURE-C")
+    assignments.start()
+    unittest.addModuleCleanup(assignments.stop)
+
+
 class Entries(unittest.TestCase):
     def test_isolated_project_dispatch(self):
         script = Path(__file__).resolve().parents[1]/"scripts/project_cli.py"
@@ -54,6 +61,7 @@ class Entries(unittest.TestCase):
             self.assertEqual(row["root"],str(folder))
             self.assertEqual(row["selection"],"COMSOL_ROOT")
 
+    @patch.dict(sys.modules, {} if os.name=="nt" else {"win32api":MagicMock(),"win32file":MagicMock()})
     def test_pc9_no_root_uses_original_fixed_drive_order(self):
         with tempfile.TemporaryDirectory() as d, patch("socket.gethostname",return_value=vc.PC9), \
                 patch.dict(os.environ,COMSOL_ROOT=""), patch("win32api.GetLogicalDriveStrings") as drives, \
@@ -91,6 +99,7 @@ class Entries(unittest.TestCase):
                     cli.native(["connect","--open",str(folder/"test")])
             self.assertEqual(json.loads((folder/"test/request.json").read_bytes())["root"],str(chosen))
 
+    @patch.dict(sys.modules, {} if os.name=="nt" else {"win32api":MagicMock(),"win32file":MagicMock()})
     def test_pc9_no_candidate(self):
         with patch("socket.gethostname",return_value=vc.PC9), patch.dict(os.environ,COMSOL_ROOT=""), \
                 patch("win32api.GetLogicalDriveStrings",return_value="\0"):

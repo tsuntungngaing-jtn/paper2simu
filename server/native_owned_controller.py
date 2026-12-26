@@ -11,9 +11,10 @@ from .review_authority import content_digest
 
 
 class NativeOwnedController:
-    def __init__(self, job, *, job_id, operation_id, native_run_id):
+    def __init__(self, job, *, job_id, operation_id, native_run_id, now_ns=time.time_ns):
         if not all(isinstance(x, str) and x.strip() for x in (job_id, operation_id, native_run_id)):
             raise ValueError("original operation, claim and run required")
+        self.now_ns = now_ns
         self.job = job
         self.job_id = job_id
         self.operation_id = operation_id
@@ -28,7 +29,7 @@ class NativeOwnedController:
         with self.lock:
             if self.job.active():
                 if self.stop_requested_ns is None:
-                    self.stop_requested_ns = time.time_ns()
+                    self.stop_requested_ns = self.now_ns()
                 self.job.terminate()
 
     def verify_terminal(self, scope, row, native_run_id):
@@ -43,6 +44,6 @@ class NativeOwnedController:
                                 native_run_id=self.native_run_id, pid=self.job.pid,
                                 created_at=self.job.created_at, active_processes=0,
                                 stop_requested_ns=self.stop_requested_ns,
-                                exit_observed_ns=time.time_ns(), exit_code=self.job.exit_code())
+                                exit_observed_ns=self.now_ns(), exit_code=self.job.exit_code())
                 self.proof = dict(evidence, evidence_sha256=content_digest(evidence))
             return dict(self.proof)

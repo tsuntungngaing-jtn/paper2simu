@@ -34,7 +34,7 @@ def test_registration(tmp_path,monkeypatch,host,version,ok):
 BODY=fx.BOOT+"""
 import json
 api=MagicMock()
-api.__version__="0.37.0" if legacy else "0.43.0"
+api.__version__="0.37.0" if legacy else "0.40.1" if version=="25.2" else "0.43.0"
 session=api.launch_fluent.return_value
 session.get_fluent_version.return_value=version
 session.rp_vars.side_effect=[0,3] if sys.argv[2]=="solve" else [3,3]
@@ -49,27 +49,11 @@ def command(mode):
     return [sys.executable,"-I","-B","-c",sys.argv[3],sys.argv[1],mode,sys.argv[3]]
 with patch.dict(sys.modules,mods),patch.object(w,"command",command),patch.object(w.fr,"command",command):
     w.worker(sys.argv[2])
+    if version=="25.2":assert api.launch_fluent.call_args.kwargs["product_version"]==version
     assert api.launch_fluent.call_args.kwargs["ui_mode"]==("hidden_gui" if legacy else "no_gui")
     assert session.settings.file.read_case_data.call_count==int(sys.argv[2]=="reopen")
     assert session.settings.solution.run_calculation.iterate.call_count==int(sys.argv[2]=="solve")
 """
-@pytest.mark.parametrize("v",["23.1","23.1.0","24.2"])
-def test_worker(v):
-    t=fx.Ordinary()
-    t.setUp()
-    try:
-        t.write(dict(t.plan,version=v))
-        script=f"version={v!r}\nlegacy={v!='24.2'}\n"+BODY
-        cmd=[sys.executable,"-B","-I","-c",script,str(fx.ROOT),"solve",script]
-        with patch.object(lc,"command",return_value=cmd) as launch:
-            code,(r,)=t.invoke()
-            assert code==0 and r["state"]=="CLOSED",r
-            assert r["returned"]["iteration_delta"]==3 < r["returned"]["iteration_limit"]
-            assert r["readback"]["iterations_before"]==r["readback"]["iterations_after"]==3
-            assert r["readback"]["pid"]!=r["ready"]["pid"]
-            assert len(r["saved"])==2 and r["readback"]["additional_iterations"]==0
-            assert t.invoke()[1][0]["reused"] and launch.call_count==1
-    finally:t.doCleanups()
 
 @pytest.mark.parametrize("change",["ok","self","domain","quantity","tamper","stale","blocked","missing"])
 def test_review(tmp_path,change):

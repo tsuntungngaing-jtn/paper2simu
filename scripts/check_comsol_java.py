@@ -40,6 +40,23 @@ def fingerprint(files):
     return h.hexdigest()
 
 
+def phase_classpath(root, target):
+    """Standalone JVM only. An OSGi SLF4J bridge cannot run outside its container."""
+    import zipfile
+    plugins = Path(root).resolve(strict=True) / "plugins"
+    jars = sorted(plugins.glob("*.jar"))
+    plain = str(target)+os.pathsep+str(plugins/"*")
+    if not any(j.name.startswith("org.osgi.slf4j.osgi-") for j in jars):
+        return plain
+    line = "Class-Path: "+" ".join(
+        j.as_uri() for j in jars if not j.name.startswith("org.osgi.slf4j.osgi-"))
+    path = target/"phase-classpath.jar"
+    with zipfile.ZipFile(path, "x") as z:
+        z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\n"
+                   +"\r\n ".join(line[i:i+66] for i in range(0,len(line),66))+"\r\n\r\n")
+    return str(target)+os.pathsep+str(path)
+
+
 def compile_worker(root, target, files, *, standalone=False):
     java = tools(root)
     cp = str(Path(root).resolve(strict=True) / 'plugins' / '*')

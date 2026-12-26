@@ -56,6 +56,16 @@ def analyze(root,doc,folder,decisions,gaps,incomplete,metrics):
             alternatives=d["alternatives"],rejected=d["rejected"],trace=d["source_trace"],
             conflict=bool(d["alternatives"] or d["rejected"]),domain=spec.get("domain","metric"),
             question=spec.get("question") or name,blocked=not selected or not ph))
+    pair = None
+    if "paired_nu" in doc:
+        from .paired_nu import preflight
+        pair = preflight(root, doc)
+        # A complete paired objective replaces only the empty single-member metric.
+        # Keep the independent baseline review even alongside bounded input issues.
+        metrics = [item for item in metrics if item != "缺对标项"]
+        issues.append(dict(field="baseline", domain="metric", unit="1", blocked=True,
+            question="Review Fig16a Nu(H0)/Nu(smooth), both selections and common conditions",
+            paired_nu=pair))
     for label,items,domain in (("inventory",gaps,"metric"),("topology",incomplete,"geometry"),
                               ("measurement",metrics,"metric")):
         for item in items:
@@ -84,12 +94,12 @@ def analyze(root,doc,folder,decisions,gaps,incomplete,metrics):
     for issue in issues:
         payload=dict(issue=issue,case=doc.get("case_id"),topology=doc.get("template_type"),
             locked={n:v["selected"] for n,v in decisions.items() if (v.get("selected") or {}).get("kind")=="reported"},
-            metrics=list(doc.get("metrics",{})))
+            metrics=["nu_ratio"] if pair else list(doc.get("metrics",{})))
         row=dict(request=payload,start_ns=time.time_ns())
         record["rows"].append(row)
         save()
         try:
-            a=agent.consult(payload,time.time_ns()+120_000_000_000,prompt=PROMPT,schema=SCHEMA)
+            a=agent.consult(payload,None,prompt=PROMPT,schema=SCHEMA)
             row["reply"]=a
             if not isinstance(a.get("query"),str) or not 0<len(a["query"].strip())<=512:raise ValueError("invalid query")
             follow=refs(root,doc,a["query"],issue["domain"])
@@ -142,6 +152,11 @@ def review_gate(root,folder,doc,plan):
          data["reviewer"].strip().casefold()!=data["executor"].strip().casefold(),"independent review")
     need(plan["paper_sha256"] and sha(root/doc["paper_file"])==plan["paper_sha256"],"paper changed")
     need(len(data["checks"])==len(plan["rows"])>0,"incomplete review")
+    if "paired_nu" in doc:
+        from .paired_nu import preflight
+        pair = preflight(root, doc)
+        need([r["request"]["issue"].get("paired_nu") for r in plan["rows"]
+              if r["request"]["issue"]["field"]=="baseline"] == [pair], "changed pair")
     for r,c in zip(plan["rows"],data["checks"]):
         issue=r["request"]["issue"]
         need(c["field"]==issue["field"] and c["question"]==issue["question"],"issue mismatch")

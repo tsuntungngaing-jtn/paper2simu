@@ -66,8 +66,16 @@ def review(root,doc,report,folder,history,best,point,method,token,until,replay):
                   domains=note["domains"],fields=note["fields"],mode="LOCAL_RULES")
     if doc["improvement"].get("research_agent") is True:
         context=dict(history=history,best=best)
-        suggestion,reason=research_agent.respond(root,doc,folder,report,note,context,point,
-                                                 method,token,until,replay)
+        try:
+            suggestion,reason=research_agent.respond(root,doc,folder,report,note,context,point,
+                                                     method,token,until,replay)
+        except research_agent.ConsultationFailed as exc:
+            # With no proposal, persist a hold. Never authorize a local substitute.
+            if point is not None or replay or not isinstance(exc.__cause__, OSError):
+                raise
+            evidence.update(applied=False, error=type(exc.__cause__).__name__,
+                            next_action="RETRY_REQUIRED_CONSULTATION")
+            return None, "HOLD_AGENT_REVIEW", evidence
         agent=note["agent"]
         evidence.update(mode=agent["mode"],request=agent["request"],answer=agent["answer"],
                         applied=agent["applied"],hits=len(agent["followup"]["hits"]))

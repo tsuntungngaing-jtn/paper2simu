@@ -14,7 +14,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = {'supervise.py','SKILL.md','README.md','LICENSE','NOTICE.md','.gitignore','pyproject.toml','setup.py','MANIFEST.in','COMSOFLENT_SKILL.md'}
-DIRECTORIES = {'agent-knowledge','server','vendor','examples','docs','scripts','tests','schemas','benchmarks','tutorials','paper2simu','paper2simu-execution-trace','prompts','rsi','uncertainty','comsoflent','research_design'}
+DIRECTORIES = {'agent-knowledge','server','vendor','examples','docs','scripts','tests','tests_windows','schemas','benchmarks','tutorials','paper2simu','paper2simu-execution-trace','prompts','rsi','uncertainty','comsoflent','research_design'}
 EXTENSIONS = {'.py','.md','.toml','.json','.cff','.ps1'}
 SKIP_PARTS = {'.git','.venv','__pycache__','.pytest_cache','runs','runtime','dist','build'}
 FORBIDDEN_EXTENSIONS = {'.csv','.png','.mph','.mphbin','.log','.pdf','.step','.stp','.pem','.key','.pfx','.zip','.pyc','.pyo'}
@@ -59,7 +59,7 @@ def publication_path(rel):
                   and rel.parts[:2] == ('agent-knowledge', 'packs')
                   and rel.parts[2] in {'Paper2Simu-Knowledge-r1', 'Paper2Simu-Solver-Knowledge-r2'})
     formal = rel.as_posix() in {'docs/formal/Coordination.tla','docs/formal/Coordination.cfg'}
-    if rel.as_posix() in {'scripts/EditableMph.java','scripts/NativeComsol.java','scripts/NativeRecipe.java','scripts/StandaloneComsol.java'}:
+    if rel.as_posix() in {'scripts/EditableMph.java','scripts/IndependentRead.java','scripts/NativeComsol.java','scripts/NativeRecipe.java','scripts/StandaloneComsol.java'}:
         return True
     if rel.suffix.lower() not in EXTENSIONS and rel.name not in ROOT_FILES and not pack_jsonl and not formal:
         raise ValueError(f'Unreviewed file type in publication directory: {rel}')

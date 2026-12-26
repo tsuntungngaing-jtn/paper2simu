@@ -6,6 +6,7 @@ import json
 import time
 from pathlib import Path
 
+from . import managed_job
 from . import local_cases
 from .science_inputs import coverage, lookup, reconstruct, render, scan, topology
 from .science_report import publish
@@ -23,6 +24,10 @@ def digest(obj):
 
 
 def read(path):
+    return decode(path.read_text(encoding="utf-8-sig"))
+
+
+def decode(text):
     def unique(items):
         result = {}
         for k, v in items:
@@ -31,7 +36,7 @@ def read(path):
             result[k] = v
         return result
 
-    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+    return json.loads(text, object_pairs_hook=unique)
 
 
 def undefined_metrics(metrics):
@@ -53,11 +58,36 @@ def undefined_metrics(metrics):
 
 def run(path, execute=False, built=False, *, supplement=None):
     path = path.resolve(strict=True)
+    if execute:
+        from .fyp_managed import protect
+        protect(path.parent)
+    from .managed_job import binding as managed_binding
+    owner = managed_binding.get()
+    if owner and owner.task != path:
+        raise ValueError("different task requires new host review")
     root = path.parent
     doc = read(path)
+    if "score_binding" in doc:
+        if owner or supplement is not None:
+            raise ValueError("use the reviewed compiled score task")
+        from .score_binding import compile_scores
+        compiled = compile_scores(path)
+        result, location = run(compiled, execute, built)
+        result.setdefault("effective_task", str(compiled))
+        return result, location
     paper, case, op = local_cases.identity(doc)
     folder = root / ".paper2simu-science" / digest([paper, case])[:24]
     folder.mkdir(parents=True, exist_ok=True)
+    from .trial_policy import requested
+    if ((execute or built) and not owner and supplement is None and requested(doc)
+            and not doc.get("improvement") and not (folder/"submitted.json").exists()
+            and not (root/".paper2simu-local"/"cases.sqlite3").exists()):
+        from .campaign import compile_task
+        prepared=compile_task(path)
+        if prepared!=path:
+            result,location=run(prepared,execute,built)
+            result.setdefault("effective_task",str(prepared))
+            return result,location
     if (execute or built) and supplement is None and doc.get("paper_file"):
         from .uncertainty_plan import enabled
         if enabled() and not (root/doc["paper_file"]).resolve().is_relative_to(root):
@@ -69,6 +99,14 @@ def run(path, execute=False, built=False, *, supplement=None):
     conditional = [name for name, item in decisions.items() if item["conditional"]]
     incomplete = topology(doc.get("model", {}))
     metrics = doc.get("metrics", {})
+    if (metrics and doc.get("plan") and "paired_nu" not in doc
+            and not (folder/"submitted.json").exists() and (root/doc["plan"]).is_file()):
+        from .score_binding import preflight
+        plan_file = (root/doc["plan"]).resolve(strict=True)
+        if plan_file.parent != root:
+            raise ValueError("keep the selected plan in the original task directory")
+        initial, = local_cases.selected(plan_file)
+        preflight(metrics, initial)
     from . import uncertainty_plan as r4
     planning=None
     if r4.enabled() and (execute or built) and supplement is None:
@@ -127,7 +165,13 @@ def run(path, execute=False, built=False, *, supplement=None):
     artifact = None
     if handoff is not None:
         artifact = "model-" + digest(handoff)[:24] + ".json"
-        (folder / artifact).write_text(encode(handoff), encoding="utf-8")
+        model_file = folder / artifact
+        if model_file.exists():
+            if model_file.read_text(encoding="utf-8") != encode(handoff):
+                raise ValueError("changed model snapshot")
+        else:
+            with model_file.open("x", encoding="utf-8") as stream:
+                stream.write(encode(handoff))
     native = {"state": "NOT_RUN"}
     plan_path = None
     ready = False
@@ -143,6 +187,10 @@ def run(path, execute=False, built=False, *, supplement=None):
             if len(plans) != 1 or local_cases.identity(plans[0]) != (paper, case, op):
                 raise ValueError("expected a single matching paper, case and operation")
             plan = plans[0]
+            if not (folder/"submitted.json").exists() and "paired_nu" not in doc:
+                from .score_binding import preflight, verify_compiled
+                verify_compiled(doc, plan, root)
+                preflight(metrics, plan)
             asset = (
                 plan_path.parent
                 / plan["recipe" if plan["solver"] == "comsol" else "case"]
@@ -174,10 +222,31 @@ def run(path, execute=False, built=False, *, supplement=None):
         "metrics": metrics,
         "artifact": artifact,
     }
+    if doc.get("analysis_type")=="transient" and (not plan_path or not plan_path.is_file() or "transient" not in plan):
+        raise ValueError("transient study requires a numerical plan")
+    if plan_path and plan_path.is_file() and "transient" in plan:
+        from .transient import contract,history
+        binding["transient"]=c=contract(plan)
+        matches=history(root,plan)
+        if c.get("reuse_sha256") and not (folder/"submitted.json").exists():
+            if not any(m["receipt"]==c["reuse_sha256"] and m["internal_s"]==c["internal_s"]
+                       and m["mode"]==c["mode"] for m in matches):
+                raise ValueError("unverified numerical history")
+    if "score_binding_sha256" in doc:
+        binding["score_binding_sha256"] = doc["score_binding_sha256"]
+        binding["score_context"] = doc["score_context"]
+    pair = "paired_nu" in doc
+    if pair:
+        from .paired_nu import validate
+        if not ready or not plan_path or (root / plan["case"]).resolve().parent != root:
+            raise ValueError("paired Nu requires a prepared local case")
+        binding["paired_nu"] = validate(doc, plan, root)
+        if asset_hash != plan["case_sha256"]:
+            raise ValueError("paired Nu input changed")
     from .trial_policy import enabled
     if enabled(doc):
         binding["trial_policy_sha256"] = digest(doc["improvement"])
-    undefined = undefined_metrics(metrics)
+    undefined = [] if pair else undefined_metrics(metrics)
     if "after_prepared" in doc.get("improvement",{}):
         from .adaptive_channel import contract
         binding["after_prepared"]=contract(root,doc)
@@ -198,7 +267,18 @@ def run(path, execute=False, built=False, *, supplement=None):
         for field in ("approval_key","approved_task","approved_task_sha256","build_authorization"):
             if field in prior:binding[field]=prior[field]
     build_file = folder / "build.json"
+    if "numerical_verification" in doc:
+        from .numerical_verification import requirements
+        binding["verification_sha256"]=digest(doc["numerical_verification"])
+        binding["verification_inventory"]=requirements(doc)
     build = {k: v for k, v in binding.items() if k != "metrics"}
+    # A new autonomous request still needs an evidence review if the reports
+    # were omitted. Do not retrofit already compiled legacy recovery grants.
+    if "verification_sha256" not in binding and (
+            ("verification_sha256" in read(pin)) if pin.exists() else
+            bool(owner and requested(doc) and (doc.get("trial_policy") or doc.get("autonomy"))
+                 and not native.get("first_submit_ns"))):
+        binding["verification_sha256"]=digest({})
     # Immutable eligibility and diagnostic definitions belong to the first submission.
     # Replayed labels cannot expand the allowed set, even if report history disappears.
     if pin.exists():
@@ -274,16 +354,21 @@ def run(path, execute=False, built=False, *, supplement=None):
                 fp.write(encode(binding))
         try:
             with permit:
+                if owner:
+                    owner.in_preflight = False
                 (native,) = local_cases.run(plan_path)
         except (ValueError, RuntimeError, KeyError, OSError, ImportError) as exc:
             # Recover the original local submission state. Never infer an extra attempt.
             (native,) = local_cases.run(plan_path, status=True)
+            if owner and not owner.in_preflight and native["state"]=="NOT_STARTED":
+                # Preserve the binding. Missing receipts cannot disprove a launch.
+                raise
             native = dict(native, error=str(exc))
-        if not native.get("first_submit_ns") and native["state"] in (
-            "FAILED",
-            "NOT_STARTED",
-        ):
-            pin.unlink(missing_ok=True)
+        if not native.get("first_submit_ns") and native["state"] in ("FAILED","NOT_STARTED"):
+            # An older failed attempt read back after receipt loss cannot clear this pin.
+            if (not owner or owner.in_preflight or
+                    (getattr(owner,"current_row",None) is native and native.get("launch_attempted") is False)):
+                pin.unlink(missing_ok=True)
     if native.get("first_submit_ns") and native.get("input_sha256") != asset_hash:
         changed = True
     from .science_review import checked_scores
@@ -293,7 +378,14 @@ def run(path, execute=False, built=False, *, supplement=None):
             raise ValueError("supplement cannot launch or change inputs")
         native=supplement.effective(native)
     events = describe(native)
-    scores, findings = checked_scores(doc, {} if changed else native, events)
+    incomplete_time=("transient" in binding and native.get("first_submit_ns") and
+                     (native["state"]!="CLOSED" or native.get("time_contract")!=digest(binding["transient"])
+                      or (native.get("transient") or {}).get("contract")!=native.get("time_contract")
+                      or (native.get("transient") or {}).get("reopened_s")!=binding["transient"]["target_s"]))
+    scores, findings = checked_scores(doc, {} if changed or incomplete_time else native, events)
+    if posthoc:
+        from .science_review import posthoc_comparisons
+        scores, comparisons = posthoc_comparisons(scores)
     passed = (
         (native.get("solver") != "fluent" or events["termination"] == "CONVERGED" or "iteration_limit" not in native.get("returned",{}))
         and not changed
@@ -302,7 +394,7 @@ def run(path, execute=False, built=False, *, supplement=None):
         and bool(scores)
         and all(v["status"] == "PASS" for v in scores.values())
     )
-    queue, repair = remediation(
+    queue, repair = ([], None) if posthoc else remediation(
         root, dict(doc, _findings=findings, _conditional_context={
             "decisions": decisions,
             "matched": linked and pin.exists() and not (posthoc or changed or missing or incomplete or undefined or offline)
@@ -314,6 +406,14 @@ def run(path, execute=False, built=False, *, supplement=None):
             "has_limit": "iteration_limit" in native.get("returned", {}),
         }), scores, searches
     )
+    verification=None
+    if "verification_sha256" in binding and native.get("state")=="CLOSED" and not changed and not posthoc:
+        from .numerical_verification import assess, SUPPORTED
+        verification=assess(doc,native,events,scores)
+        if verification["status"]!=SUPPORTED:
+            passed=False
+            queue.insert(0,dict(domain="numerics",action=verification["next_action"],
+                                read_only=bool(queue and queue[0].get("read_only"))))
     stages = []
 
     def stage(owner, title, status, evidence, action):
@@ -374,8 +474,8 @@ def run(path, execute=False, built=False, *, supplement=None):
     check(
         "A01",
         "指标定义",
-        undefined if metrics else ["缺对标项"],
-        metrics,
+        undefined,
+        binding["paired_nu"] if pair else metrics,
         "补齐指定指标和统计口径",
     )
     check(
@@ -437,12 +537,14 @@ def run(path, execute=False, built=False, *, supplement=None):
         ],
         "",
     )
+    if verification:
+        stages[-1]["verification"]=verification["status"]
     stage(
         "A07",
         "逐项评价",
-        "PASS" if passed else "RETRY" if closed else "NOT_RUN",
+        "NOT_RUN" if posthoc else "PAIR_PENDING" if pair and closed else "PASS" if passed else "RETRY" if closed else "NOT_RUN",
         scores,
-        "从已保存解核对提取" if closed and not passed else "",
+        "从已保存解核对提取" if closed and not passed and not posthoc else "",
     )
     stage(
         "A06/A09",
@@ -453,9 +555,11 @@ def run(path, execute=False, built=False, *, supplement=None):
     )
     stage("A08", "决策归档", "COMPLETED", folder.name, "")
     report = {
+        **({"verification":verification} if verification else {}),
         **({"r4_plan":planning["key"],"review_sha256":review_sha} if planning else {}),
         "native_events": events,
         "deadline_ns":native.get("deadline_ns"),
+        "watch_end_tick":native.get("watch_end_tick"),
         "native_asset":native.get("input_sha256"),
         "binding": binding,
         "discovered": found,
@@ -468,13 +572,26 @@ def run(path, execute=False, built=False, *, supplement=None):
         "searches": searches,
         "model": artifact,
         "metrics": scores,
+        **({"diagnostic_comparisons": comparisons} if posthoc else {}),
         "queue": queue,
         "submitted": native.get("submissions", 0),
         "native_state": state,
+        **({"native_error":native["error"]} if native.get("error") else {}),
         "task_sha256": digest(doc),
         "timestamp_ns": time.time_ns(),
         "attempts": doc.get("attempts", {}),
     }
+    if "transient" in binding:
+        from .transient import AXES,latest_point
+        c=binding["transient"]
+        from .numerical import export,imported
+        report["time_history"]=matches
+        report["portable_settings"]=[export(plan,m) for m in matches]
+        report["imported_settings"]=imported(plan)
+        report["time_result"]=native.get("transient")
+        if incomplete_time:
+            report["last_partial"]=latest_point(native,c)
+            report["numerical_first"]=[x for k in c["physics"] for x in AXES[k]]
     report["next"] = [s["id"] + " " + s["action"] for s in stages if s["action"]]
     if passed:
         report["next"] = ["归档，不再优化或重投"] + [
@@ -488,6 +605,8 @@ def run(path, execute=False, built=False, *, supplement=None):
         ]
     if posthoc and closed and not changed:
         report["next"] = ["仅作事后对比，缺少提交前的指标快照，保留原提交"]
+    if verification and verification["gaps"]:
+        report["next"].insert(0,verification["next_action"])
     report["verdict"] = (
         "PASS"
         if passed
@@ -495,10 +614,14 @@ def run(path, execute=False, built=False, *, supplement=None):
         if changed
         else "POSTHOC"
         if posthoc and closed
+        else "PAIR_PENDING"
+        if pair and closed
         else "REVIEW"
         if closed
         else state
     )
+    if report["verdict"] == "PAIR_PENDING":
+        report["next"] = ["单案不可评分，待两案独立重开后使用 paired_nu 核验"]
     if report["verdict"] == "INPUT_CHANGED":
         report["next"] = ["保留原结果，恢复提交时的参数、原生文件及指标定义，禁止重投"]
     if closed and not posthoc and not changed and native.get("solver")=="fluent" and events["termination"]=="UNKNOWN" and "iteration_limit" in native.get("returned",{}):
@@ -508,9 +631,24 @@ def run(path, execute=False, built=False, *, supplement=None):
     if supplement is not None:
         folder=supplement.folder
     from .trial_policy import continuation
+    if (ready and not changed and not posthoc and doc.get("improvement",{}).get("visual_review") is True
+            and doc.get("paper_file","").lower().endswith(".pdf") and "repair_source" in binding
+            and plan["solver"]=="comsol" and (not native.get("first_submit_ns")
+                or (closed and events.get("reopen")=="VERIFIED"))):
+        from .paper_visual import context
+        try:
+            if native.get("first_submit_ns"):
+                evidence,_=context(root,doc,report,plan,native,render=False)
+            else:
+                evidence,_=context(root,doc,report,plan,dict(input_sha256=asset_hash),build_asset=asset,render=False)
+            report["visual_review"]=evidence
+        except (ImportError,OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+            report["visual_review"]=dict(status="UNRESOLVED",reason=str(exc))
     report["correction_entry"] = continuation(doc,report,execute)
+    from .review_handoff import review
+    report["review_handoff"] = review(doc, report, native, execute)
     publish(folder, report, doc)
-    if closed and not changed and supplement is None:
+    if closed and not changed and not posthoc and supplement is None:
         try:
             from .round_review import baseline
             baseline(root,doc,report,native,events,findings,folder)
@@ -524,11 +662,19 @@ def continue_authorized(path, report, execute):
     """Only a configured, authorized improvement task opts into native attempts."""
     if not execute or report["verdict"] not in ("REVIEW","FAILED"):
         return None
+    if report.get("effective_task") and Path(report["effective_task"]).resolve()!=Path(path).resolve():
+        target=Path(report["effective_task"]).resolve(strict=True)
+        from .campaign import compile_task
+        if (target.parent!=Path(path).resolve().parent or target!=compile_task(Path(path))
+                or digest(read(target))!=report["task_sha256"]):
+            raise ValueError("changed effective task")
+        path=target
     doc = read(path)
     from .trial_policy import continuation
     if continuation(doc,report,execute) != "ENTER_CORRECTION":
         return None
-    if (doc.get("construction") and "inlet_area_target" in doc["improvement"]
+    from .numerical_verification import supported
+    if (supported(report) and doc.get("construction") and "inlet_area_target" in doc["improvement"]
             and report["verdict"]=="REVIEW"):
         from .cad_correction import correct
         result=correct(path,True)
@@ -536,7 +682,7 @@ def continue_authorized(path, report, execute):
             return result
     if doc.get("ordinary_recovery") and report["native_state"]=="CLOSED":
         plan,=local_cases.selected(path.parent/doc["plan"])
-        ref=path.parent/doc["revision"]["stop_receipt"]
+        ref=managed_job.stop_path(path.parent,doc["revision"]["stop_receipt"])
         if not ref.is_file() and not doc.get("improvement",{}).get("max_revisions")==0:
             if plan["solver"]=="comsol":
                 from .java_study_stop import ensure
@@ -548,7 +694,13 @@ def continue_authorized(path, report, execute):
         ensure(path)
     from .improve_case import run as improve
     result = improve(path, True)
-    return {key: result.get(key) for key in ("state","new_submissions","best","reason","deadline_ns","agent_request","decisions","agent_calls")}
+    fields=("state","new_submissions","best","reason","deadline_ns","agent_request","decisions","agent_calls","research_failure","research_summary","next_review","estimated_with_reserve_s","trial_basis",
+            "control_review","read_only_recheck","actions","policy_calls")
+    if result.get("verification") or result.get("state")=="TIMEOUT":
+        fields+=("verification","verification_progress","history")
+    if result.get("state")=="TIMEOUT":
+        fields+=("proposal",)
+    return {key: result.get(key) for key in fields}
 
 
 def main(argv):

@@ -16,7 +16,7 @@ class Recovery(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.paper = self.root / "paper.txt"
-        self.paper.write_text("Base = 5 mm²\nBase = 3 mM\nBase = 9 mm/s\fBase = 1 mm")
+        self.paper.write_text("Base = 5 mm²\nBase = 3 mM\nBase = 9 mm/s\fBase = 1 mm", encoding="utf-8")
         self.bounds = {
             "lower": 0.2,
             "upper": 0.6,

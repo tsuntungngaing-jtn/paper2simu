@@ -9,6 +9,7 @@ from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
+from . import managed_job, trial_policy
 from . import assumption_search as search
 from . import case_revision, local_cases, revision_assets, round_events
 from . import science_workflow as wf
@@ -122,6 +123,9 @@ def original_locks(folder, report, variables):
 def run(path, execute=False, *, supplement=None):
     path = Path(path).resolve(strict=True)
     root = path.parent
+    if execute:
+        from .fyp_managed import protect
+        protect(path.parent)
     source_doc = wf.read(path)
     doc = dict(source_doc)
     cfg = doc.get("improvement", {})
@@ -132,6 +136,7 @@ def run(path, execute=False, *, supplement=None):
     else:
         report, folder = wf.run(path, False)
     out = {
+        **({"verification":report["verification"]} if report.get("verification") else {}),
         "state": report["verdict"],
         "history": [],
         "best": None,
@@ -157,6 +162,8 @@ def run(path, execute=False, *, supplement=None):
             except (OSError,ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
                 out.pop("round_reviews",None)
                 out["review_error"]=str(exc)
+        from .next_review import attach
+        attach(folder,source_doc,report,out,execute)
         data = wf.encode(out)
         journal = folder / "improvements"
         journal.mkdir(exist_ok=True)
@@ -178,6 +185,10 @@ def run(path, execute=False, *, supplement=None):
                     ("state","best","deadline_ns","new_submissions","proposal","reason")}))
         return out
 
+    if report.get("numerical_first"):
+        return finish("DIAGNOSE",reason="Incomplete transient solution; preserve fields and diagnose numerics",
+                      actions=report["numerical_first"],time_history=report.get("time_history",[]),
+                      last_partial=report.get("last_partial"))
     auto = (report.get("binding",{}).get("repair_source") and cfg
             and not cfg.get("prepared") and not doc.get("calibration_plan"))
     if (cfg.get("corrections") or auto) and report["verdict"] in ("FAILED","REVIEW"):
@@ -190,7 +201,9 @@ def run(path, execute=False, *, supplement=None):
         return finish(report["verdict"])
     if report["queue"] and report["queue"][0].get("read_only"):
         return finish("DIAGNOSE", actions=report["queue"])
-    if not report["queue"] or report["queue"][0]["domain"] != "calibration":
+    numerical_study=(cfg.get("resolution_axis")=="mesh_cells" and doc.get("prepared_study") is True
+                     and report.get("verification") and report["queue"] and report["queue"][0]["domain"]=="numerics")
+    if not numerical_study and (not report["queue"] or report["queue"][0]["domain"] != "calibration"):
         return finish("DIAGNOSE", actions=report["queue"])
     variables = {
         k: i["variable"] for k, i in report["inputs"].items() if i.get("variable")
@@ -314,7 +327,10 @@ def run(path, execute=False, *, supplement=None):
             if round_events.checkpoint_changed(row):
                 return finish("REVISION_MISMATCH")
         trial, error = assess(doc, row, point)
+        from .numerical_verification import record, supported
+        record(doc,report,row,trial,out)
         trial["method"] = method
+        trial["elapsed_s"]=max(0,row["finished_ns"]-row.get("started_ns",first))/1e9
         out["history"].append(trial)
         if error and (dynamic or row is base or row["state"]=="TIMEOUT" or row.get("submissions")!=1
                       or row.get("stop_requested_ns") is not None
@@ -337,20 +353,21 @@ def run(path, execute=False, *, supplement=None):
             trial["observed"]=ac.compare(trial,expected)
             out.pop("next_analysis",None)
         better = not error and search.retain(out["best"], trial)
-        trial["decision"] = "INVALID" if error else "KEEP" if better else "REVERT"
+        trial["decision"] = "INVALID" if error else "KEEP" if better else trial.get("decision","REVERT")
         if error:
             trial["reason"] = error
         if better:
             out["best"] = trial
         estimate = max(estimate, row["finished_ns"] - row.get("started_ns", first))
-        trial["selected_after"] = out["best"]["asset"]
-        if not error and all(s["status"] == "PASS" for s in trial["scores"].values()):
+        trial["selected_after"] = out["best"]["asset"] if out["best"] else None
+        if len(out["history"])>len(rows) and supported(trial) and not error and all(s["status"] == "PASS" for s in trial["scores"].values()):
             return finish("CONDITIONAL_PASS" if row is not base else "PASS")
         index = len(out["history"]) - 1
         if index < len(rows):
             row = rows[index]
             continue
-        remaining = end - time.time_ns()
+        out["comparable_trial_s"]=estimate/1e9
+        remaining = managed_job.remaining(end)
         out["remaining_s"] = max(remaining, 0) / 1e9
         if remaining <= 0:
             return finish("EXPIRED")
@@ -358,18 +375,24 @@ def run(path, execute=False, *, supplement=None):
             return finish("BUDGET_EXHAUSTED")
         if remaining <= estimate + int(reserve * 10**9):
             return finish("INSUFFICIENT_TIME")
+        if not supported(trial) and not numerical_study:
+            return finish("DIAGNOSE",reason=trial["verification"]["next_action"])
         if cfg.get("resolution_axis") is not None:
             from .attended_revision import candidates
             if not pool or pool!=candidates(path,doc,plan):return finish("REVISION_MISMATCH")
             if len(rows)==len(pool):return finish("PREPARED_EXHAUSTED")
+            from .numerical_verification import permitted
+            if not permitted(doc.get("numerical_verification") or {},list(pool)[len(rows)],
+                             dict(domain="numerics"),trial.get("verification")):
+                return finish("DIAGNOSE",reason="Review the next mesh experiment against observed evidence")
             point,method=list(pool.values())[len(rows)]["point"],"ORDERED_RESOLUTION"
         else:
             point, method = (ac.propose(doc,bounds,out["history"],out["best"]) if dynamic
                              else search.propose(bounds, out["history"], out["best"]))
         if point is None:
             # A depleted proposal generator is not evidence of a physically admissible point.
-            if not (execute and dynamic and auto_channel and cfg.get("research_agent") is True
-                    and pool and len(rows)>=len(pool) and out["best"] and
+            if not (execute and dynamic and auto_channel and (cfg.get("research_agent") is True or trial_policy.local_pivot(cfg))
+                    and len(rows)>=len(pool) and out["best"] and
                     all(any(t["point"]==v["point"] for t in out["history"]) for v in pool.values())):
                 return finish("EXHAUSTED")
         model = None
@@ -384,10 +407,10 @@ def run(path, execute=False, *, supplement=None):
                     return finish("BUILD_REQUIRED", proposal=point, method=method)
                 if dynamic and execute:
                     req=doc["revision"]
-                    if not (root/req["stop_receipt"]).is_file():
+                    if not managed_job.stop_path(root,req["stop_receipt"]).is_file():
                         return finish("STOP_RECEIPT_UNAVAILABLE")
                     ac.clock(base)
-                    until=min(end,time.time_ns()+base["watch_end_tick"]-time.perf_counter_ns())-estimate-int(reserve*10**9)
+                    until=min(end,time.time_ns()+base["watch_end_tick"]-time.perf_counter_ns())
                     point,method,source=ac.review(root,doc,report,folder,out["history"],out["best"],
                                                   point,method,contract,until,False)
                     ac.clock(base)
@@ -428,7 +451,7 @@ def run(path, execute=False, *, supplement=None):
             return finish("NO_REVISION_AUTHORITY")
         if req.get("parent_sha256", parent) != parent or req.get("input_sha256"):
             return finish("SPECIFIC_REVISION_ONLY")
-        if not req.get("stop_receipt") or not (root / req["stop_receipt"]).is_file():
+        if not req.get("stop_receipt") or not managed_job.stop_path(root,req["stop_receipt"]).is_file():
             return finish("STOP_RECEIPT_UNAVAILABLE", proposal=point)
         if (
             wf.read(path) != source_doc
@@ -474,7 +497,7 @@ def run(path, execute=False, *, supplement=None):
                 or local_cases.fr._hash(root / plan["case"]) != parent
             ):
                 return finish("INPUT_CHANGED")
-            if time.time_ns() + estimate + int(reserve * 10**9) >= end:
+            if managed_job.remaining(end) <= estimate + int(reserve * 10**9):
                 return finish("INSUFFICIENT_TIME")
         # Match case_revision.request before hashing the child, without mutating the baseline.
         child_plan = plan
@@ -504,7 +527,7 @@ def run(path, execute=False, *, supplement=None):
             folder / ("candidate-" + stamp + ".json"), wf.encode(info).encode()
         )
         finish("REQUESTED", pending=info)
-        if time.time_ns() + estimate + int(reserve * 10**9) >= end:
+        if managed_job.remaining(end) <= estimate + int(reserve * 10**9):
             return finish("INSUFFICIENT_TIME")
         try:
             if supplement is not None:supplement.alive()

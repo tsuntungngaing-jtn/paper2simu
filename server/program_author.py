@@ -21,7 +21,8 @@ assumptions. Follow the selected case, not the validation chapter. Only the foll
   No range(), other functions, keywords, imports, conditionals, prints, markdown or output paths.
 - Use each supplied length parameter by its exact name (already in mm). Never reassign it.
 - The exposed fluid patches on inlet_face and outlet_face are automatically ports.
-  No fluid may touch any other exterior face. Base below base_mm stays solid.
+  With explicit boundaries instead, use exactly the declared sides, roles and patch counts.
+  No undeclared exterior openings. Base below base_mm stays solid. Keep heater_mm on grid edges.
 - bindings are mandatory. argument is a ZERO-BASED index. For example argument 2 of
   fluid_cylinder is diameter. count is the number of expanded operations using the parameter.
   end_z fixes the top of each bound cylinder. Other dimensions remain independent constants.
@@ -44,21 +45,28 @@ def source(root,doc):
     if not selected or any(type(i)!=int or i<1 for i in selected):
         raise ValueError("provide 1-based source pages")
     images=[]
+    visual={}
     if path.suffix.lower()==".pdf":
         import pymupdf
         with pymupdf.open(stream=raw,filetype="pdf") as pdf:
             text={str(i):pdf[i-1].get_text() for i in selected}
-            for i in spec.get("figures",[]):
-                if i not in selected:
-                    raise ValueError("figure page outside source scope")
-                images.append(pdf[i-1].get_pixmap(matrix=pymupdf.Matrix(2,2)).tobytes("png"))
+            if doc.get("improvement",{}).get("visual_review") is True:
+                from .paper_visual import collect, GUIDE
+                pages,images=collect(pdf,selected,spec.get("figures"))
+                visual=dict(visual_index=pages,visual_guide=GUIDE)
+            else:
+                for i in spec.get("figures",[]):
+                    if i not in selected:
+                        raise ValueError("figure page outside source scope")
+                    images.append(pdf[i-1].get_pixmap(matrix=pymupdf.Matrix(2,2)).tobytes("png"))
     else:
         pages=raw.decode("utf-8-sig").split("\f")
         text={str(i):pages[i-1] for i in selected}
     question=spec["intent"]+" hydraulic diameter wetted perimeter mass flow control volume heat transfer"
     refs=science_inputs.lookup(root,doc,question,"geometry",4)
     return dict(paper_sha256=hashlib.sha256(raw).hexdigest(),pages=text,
-                references=refs,figure_pages=spec.get("figures",[])),images
+                references=refs,figure_pages=[p["page"] for p in visual["visual_index"]]
+                if visual else spec.get("figures",[]),**visual),images
 
 
 def generate(payload,images,deadline):
@@ -68,6 +76,8 @@ def generate(payload,images,deadline):
 def model(spec,script,values):
     from .geometry_program import compile_model
     fields=("water","silicon","velocity_m_s","inlet_k","bottom_w_m2","viscous","iterations")
+    if "inlet_kg_s" in spec:
+        spec={"velocity_m_s":None,**spec}
     result={k:spec[k] for k in fields}
     if "profile" in spec:
         from .material_study import CASES, KEY
@@ -75,8 +85,10 @@ def model(spec,script,values):
         if type(index) not in (float,int) or index not in CASES:
             raise ValueError("unknown material category")
         spec=dict(spec,profile=int(index))
-        if index>=3:
+        if index>=3 and not spec.get("fixed_solid"):
             result["silicon"]=dict(rho=8960,cp=385,k=400)
+    if "fixed_solid" in spec and (spec["fixed_solid"]!="copper" or spec.get("profile") not in (3,4)):
+        raise ValueError("fixed copper requires explicit copper profile")
     result["program"]=dict(spec={k:v for k,v in spec.items() if k not in fields},
                            script=script,parameters={k:values[k] for k in spec["parameters"]})
     compiled=compile_model(result)
@@ -95,6 +107,8 @@ def prepare(root,folder,doc,values,execute):
     for key in spec["parameters"]:
         if doc["inputs"][key]["unit"]!="mm" or not key.isidentifier():
             raise ValueError("expected named geometry parameters in mm")
+    if "boundaries" in spec and spec.get("cad_backend","structured")!="structured":
+        raise ValueError("multi-port construction requires structured backend")
     if doc.get("study") and spec.get("study_script"):
         return model(spec,spec["study_script"],values)[0]
     evidence,images=source(root,doc)
@@ -103,7 +117,7 @@ def prepare(root,folder,doc,values,execute):
     key=wf.digest(payload)
     target=folder/("construction-"+key)
     record=target/"accepted.json"
-    deadline=time.time_ns()+600_000_000_000
+    deadline=None
     authorized=execute and not (folder/"submitted.json").exists() and doc.get("improvement",{}).get("research_agent",True) is True
     if authorized:
         target.mkdir(exist_ok=True)
@@ -132,7 +146,7 @@ def prepare(root,folder,doc,values,execute):
     revision_assets.immutable(target/"evidence.json",wf.encode(payload).encode())
     history=[]
     seen=set()
-    while time.time_ns()<deadline:
+    while True:
         idx=len(history)
         file=target/("generation-%03d.json"%idx)
         if file.exists():
@@ -173,7 +187,6 @@ def prepare(root,folder,doc,values,execute):
                      attempt=idx+1,basis=answer["basis"],assumptions=answer["assumptions"])
         revision_assets.immutable(record,wf.encode(receipt).encode())
         return result
-    raise TimeoutError("model generation time exhausted")
 
 
 def revised(doc,report,baseline,values,point):
@@ -219,6 +232,10 @@ SCOUT={**SCHEMA,"properties":{**DIMS,"basis":{"type":"string"},"assumptions":{"t
 
 
 def complete(spec,target,payload,images,deadline,execute):
+    if "boundaries" in spec:
+        if not {"extent_mm","base_mm","grid","report_map"}<=spec.keys():
+            raise ValueError("incomplete multi-port construction")
+        return spec
     if set(DIMS)-{"sections","parallel_mm"}<=spec.keys():
         return spec
     path=target/"reading.json"

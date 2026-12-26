@@ -1,2 +1,4 @@
 # Keep knowledge pack bytes identical to original manifests across platforms
 agent-knowledge/packs/** -text
+# Historical advisory receipts identify the exact source bytes.
+server/paired_sensitivity.py text eol=crlf

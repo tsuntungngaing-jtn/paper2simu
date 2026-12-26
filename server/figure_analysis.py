@@ -93,7 +93,7 @@ def _pixel(image, spec, out):
     return {"samples": len(rows), "files": [str(target)], "preview": rows[:10]}
 
 
-def _curve(image, spec, out):
+def _curve(image, spec, out, *, scatter=False):
     import numpy as np
     from PIL import ImageDraw
     roi = _rect(spec["roi"], image.width, image.height)
@@ -104,6 +104,8 @@ def _curve(image, spec, out):
     if not 0 <= tolerance <= 441.673:
         raise ValueError("rgb_distance_max must be nonnegative and <= 441.673")
     x0, y0, x1, y1 = roi
+    if scatter and (x1-x0)*(y1-y0)>MAX_FIELD_PIXELS:
+        raise ValueError("scatter ROI exceeds 200000 pixels; select a smaller panel")
     # Reject invalid calibration even if no unambiguous curve pixels are found.
     _axis(x0, spec["x_axis"])
     _axis(y0, spec["y_axis"])
@@ -113,7 +115,13 @@ def _curve(image, spec, out):
     rows, ambiguity = [], 0
     overlay = image.copy()
     draw = ImageDraw.Draw(overlay)
-    for ix in range(mask.shape[1]):
+    if scatter:
+        for px,py in _markers(mask,spec):
+            x,y=x0+px,y0+py
+            rows.append((x,y,_axis(x,spec["x_axis"]),_axis(y,spec["y_axis"])))
+            draw.ellipse((x-2,y-2,x+2,y+2),outline=(255,0,255))
+        rows.sort()
+    for ix in range(0 if scatter else mask.shape[1]):
         matches = np.flatnonzero(mask[:, ix])
         if len(matches) == 0:
             continue
@@ -129,6 +137,9 @@ def _curve(image, spec, out):
     file_csv, file_png = out / "curve.csv", out / "curve_overlay.png"
     _save_csv(file_csv, ["pixel_x", "pixel_y", "x_value", "y_value"], rows)
     overlay.save(file_png)
+    if scatter:
+        return dict(points=len(rows),files=[str(file_csv),str(file_png)],
+                    warnings=["Inspect marker identities and centroids. Connected or edge-clipped marks may be omitted."])
     return {"points": len(rows), "ambiguous_columns_skipped": ambiguity,
             "missing_columns": (x1-x0)-len(rows)-ambiguity,
             "files": [str(file_csv), str(file_png)],
@@ -136,7 +147,59 @@ def _curve(image, spec, out):
                         (["No trace found; inspect ROI, RGB and tolerance."] if not rows else [])}
 
 
-def _field(image, spec, out):
+def _markers(mask,spec):
+    """Isolated connected symbols only. Do not interpolate gaps or split crossings."""
+    import numpy as np
+    low,high=spec["marker_span_px"]
+    if type(low)!=int or type(high)!=int or not 1<=low<=high:
+        raise ValueError("invalid marker span")
+    height,width=mask.shape
+    for y,x in zip(*np.nonzero(mask)):
+        if not mask[y,x]:
+            continue
+        pending=[(int(x),int(y))]
+        mask[y,x]=False
+        left=right=int(x)
+        top=bottom=int(y)
+        while pending:
+            a,b=pending.pop()
+            left,right=min(left,a),max(right,a)
+            top,bottom=min(top,b),max(bottom,b)
+            for j in range(max(0,b-1),min(height,b+2)):
+                for i in range(max(0,a-1),min(width,a+2)):
+                    if mask[j,i]:
+                        mask[j,i]=False
+                        pending.append((i,j))
+        if left and top and right<width-1 and bottom<height-1 and (
+                low<=right-left+1<=high and low<=bottom-top+1<=high):
+            yield (left+right)/2,(top+bottom)/2
+
+
+def _series(image,spec,out):
+    import numpy as np
+    results=[]
+    colors=[]
+    tolerance=_number(spec.get("rgb_distance_max",24),"rgb_distance_max")
+    if not isinstance(spec["series"],list) or not spec["series"]:
+        raise ValueError("provide at least one labeled series")
+    for i,item in enumerate(spec["series"]):
+        name=item["label"]
+        if not isinstance(name,str) or not name.strip() or any(r["label"]==name for r in results):
+            raise ValueError("missing or duplicate series label")
+        if item["mode"] not in ("curve","scatter"):
+            raise ValueError("use curve or scatter")
+        color=np.asarray(item["rgb"],dtype=float)
+        if any(np.linalg.norm(color-old)<=2*tolerance for old in colors):
+            raise ValueError("overlapping series colors; isolate panels before tracing")
+        colors.append(color)
+        folder=out/str(i)
+        folder.mkdir()
+        params=dict(spec,rgb=item["rgb"],marker_span_px=item.get("marker_span_px"))
+        results.append(dict(label=name,**_curve(image,params,folder,scatter=item["mode"]=="scatter")))
+    return dict(series=results,files=[p for r in results for p in r["files"]])
+
+
+def _field(image, spec, out, *, grid=False):
     import numpy as np
     from PIL import Image
     field = _rect(spec["field_roi"], image.width, image.height)
@@ -173,6 +236,8 @@ def _field(image, spec, out):
         best_idx[start:end] = idx
         errors[start:end] = np.sqrt(sqdist[np.arange(len(block)), idx])
     keep = errors <= threshold
+    if grid:
+        return np.where(keep,values[best_idx],np.nan).reshape(bottom-top,right-left)
     outfile, maskfile = out / "field_pixels.csv", out / "field_match_mask.png"
     def generate():
         for i, rgb in enumerate(patch.astype(np.uint8)):
@@ -189,6 +254,34 @@ def _field(image, spec, out):
             "mean_rgb_distance_matched": float(np.mean(errors[keep])) if keep.any() else None,
             "files": [str(outfile), str(maskfile)],
             "warnings": ["Colors may be nonunique or distorted by compression, transparency or interpolation; manual review required."]}
+
+
+def _field_pair(image,spec,out,root):
+    import numpy as np
+    if spec.get("aligned") is not True or any(not isinstance(spec.get(k),str) or not spec[k].strip()
+            for k in ("quantity","unit","section","case","orientation")):
+        raise ValueError("require aligned fields with shared quantity, unit, case, section and orientation")
+    other=inside(root,spec["simulation_image"])
+    if not other.is_file() or other.suffix.lower() not in (".png",".jpg",".jpeg",".tif",".tiff",".bmp"):
+        raise ValueError("missing simulation raster")
+    stamp=hashlib.sha256(other.read_bytes()).hexdigest()
+    if stamp!=spec["simulation_sha256"]:
+        raise ValueError("changed simulation image")
+    a=_field(image,spec["paper"],out,grid=True)
+    b=_field(_image(other),spec["simulation"],out,grid=True)
+    if a.shape!=b.shape or hashlib.sha256(other.read_bytes()).hexdigest()!=stamp:
+        raise ValueError("unaligned fields or changed simulation image")
+    keep=np.isfinite(a)&np.isfinite(b)
+    if not keep.any():
+        raise ValueError("no shared colorbar matches")
+    def features(field):
+        valid=field[keep]
+        y,x=np.nonzero(keep & (field==valid.max()))
+        return dict(minimum=float(valid.min()),maximum=float(valid.max()),mean=float(valid.mean()),
+                    maximum_centroid_roi_px=[float(x.mean()),float(y.mean())])
+    return dict(paper=features(a),simulation=features(b),common_fraction=float(keep.mean()),
+                mean_absolute_difference=float(np.abs(a[keep]-b[keep]).mean()),files=[],
+                warnings=["Diagnostic on shared pixels only. Verify masks, legends and physical registration."])
 
 
 def _ocr(image, spec, out):
@@ -241,23 +334,25 @@ def analyze_figure(output_root, operation: str, source_path: str, spec: dict) ->
         if not isinstance(spec, dict):
             raise ValueError("spec must be an object")
         operation = str(operation).lower()
-        if operation not in ("pdf_crop", "pixel", "curve", "field", "ocr"):
-            raise ValueError("Supported operations: pdf_crop, pixel, curve, field, ocr")
+        if operation not in ("pdf_crop","pdf_index","pixel","curve","series","field","field_pair","ocr"):
+            raise ValueError("Unsupported figure operation")
         root = Path(output_root).resolve()
         source = inside(root, source_path)
         if not source.is_file():
             raise FileNotFoundError("Source must be an existing file inside COMSOL_OUTPUT_ROOT")
-        suffix = ".pdf" if operation == "pdf_crop" else None
+        suffix = ".pdf" if operation in ("pdf_crop","pdf_index") else None
         if suffix and source.suffix.lower() != suffix:
-            raise ValueError("pdf_crop requires PDF input")
-        if operation != "pdf_crop" and source.suffix.lower() not in (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"):
+            raise ValueError(operation+" requires PDF input")
+        if not suffix and source.suffix.lower() not in (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"):
             raise ValueError("Image operation requires a raster image")
-        image = None if operation == "pdf_crop" else _image(source)
+        image = None if suffix else _image(source)
         destination = inside(root, "figure-evidence/" + uuid4().hex)
         destination.mkdir(parents=True, exist_ok=False)
-        actions = {"pdf_crop": _pdf_crop, "pixel": _pixel, "curve": _curve,
+        from .paper_visual import export_index
+        actions = {"pdf_crop": _pdf_crop,"pdf_index":export_index,"pixel": _pixel, "curve": _curve,
+                   "series":_series,"field_pair":lambda im,s,d: _field_pair(im,s,d,root),
                    "field": _field, "ocr": _ocr}
-        result = actions[operation](source if operation == "pdf_crop" else image, spec, destination)
+        result = actions[operation](source if suffix else image, spec, destination)
         h = hashlib.sha256()
         with source.open("rb") as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -278,5 +373,5 @@ def analyze_figure(output_root, operation: str, source_path: str, spec: dict) ->
 def register_figure_tools(mcp, runtime):
     @mcp.tool()
     async def paper_figure_analyze(operation: str, source_path: str, spec: dict) -> dict:
-        """Offline paper figure: pdf_crop, pixel RGB sampling, RGB-based curve tracing, calibrated field/colorbar inversion, or optional OCR. All files must be inside COMSOL_OUTPUT_ROOT; creates new evidence files only. No COMSOL interaction. Numeric results are digitized_estimate, never scientific PASS."""
+        """Offline pdf_index, pdf_crop, pixel, curve, series (curves or scatter), field, aligned field_pair or ocr. Use files inside COMSOL_OUTPUT_ROOT only. Results require inspection and cannot grant scientific PASS."""
         return analyze_figure(runtime.output_root, operation, source_path, spec)

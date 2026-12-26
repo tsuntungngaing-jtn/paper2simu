@@ -6,7 +6,11 @@ TESTS=['test_recovery_memory.py','test_release.py','test_multi_agent_v051.py','t
 
 
 def invoke(args,cwd=ROOT,timeout=240):
-    p=subprocess.run(args,cwd=cwd,check=True,capture_output=True,text=True,timeout=timeout)
+    try:
+        p=subprocess.run(args,cwd=cwd,check=True,capture_output=True,text=True,timeout=timeout)
+    except subprocess.CalledProcessError as exc:
+        print(exc.stdout, exc.stderr, file=sys.stderr)
+        raise
     return p.stdout.strip()
 
 

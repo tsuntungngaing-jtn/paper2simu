@@ -119,7 +119,8 @@ def exercise(g,reply=None,offline=False,no_hits=False):
 @pytest.mark.skipif(os.name!="nt",reason="real Windows Jobs")
 @pytest.mark.parametrize("g",[PIN,HEADER])
 def test_auto(g):
-    def choose(data,deadline):
+    def choose(data,deadline,*,watch_end_tick):
+        assert watch_end_tick>0
         assert data["allow_search"] and data["knowledge"]
         return dict(action="trial",field=next(iter(data["fields"])),
                     value=.00038 if g==PIN else .0012,query="hydraulic diameter",reason="check resistance")
@@ -148,7 +149,8 @@ def test_supported_geometry(g):
     def brief(*args,**kwargs):
         return dict(asset=args[2].get("asset"),mode="TEST_HYPOTHESIS",references=[card],query="fixture geometry flow redistribution",focus="flow",checks=[],warnings=[])
 
-    def choose(data,deadline):
+    def choose(data,deadline,*,watch_end_tick):
+        assert watch_end_tick>0
         assert data["allow_search"] and data["knowledge"]
         return dict(action="trial",field=next(iter(data["fields"])),
                     value=.00038 if g==PIN else .0012,query="fixture geometry flow redistribution",reason="FIXTURE_GEOMETRY test "+field+" only. Reject if flow uniformity does not improve.")
@@ -170,7 +172,8 @@ def test_bad_agent():
 
 @pytest.mark.skipif(os.name!="nt",reason="real Windows Jobs")
 def test_no_candidate_reread():
-    def follow(data,deadline):
+    def follow(data,deadline,*,watch_end_tick):
+        assert watch_end_tick>0
         assert data["suggested"] is None and not data["allow_search"]
         return dict(action="trial",field="geometry.diameter_m",value=.00041,
                     query="hydraulic diameter",reason="double check diameter")

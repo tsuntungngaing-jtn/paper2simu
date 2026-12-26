@@ -9,6 +9,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from . import managed_job
 from . import local_cases as local
 from .science_review import checked_scores
 from .science_workflow import digest, read, undefined_metrics
@@ -55,7 +56,7 @@ def _failure_evidence(row, error):
     for name in ("ready", "release", "returned", "saved", "readback", "observed"):
         if (folder / (name + ".json")).is_file():
             evidence["last_receipt"] = name
-    for mode in ("solve", "reopen"):
+    for mode in ("solve", "reopen", "independent"):
         log = folder / (mode + "-error.log")
         if not log.is_file() or log.is_symlink():
             continue
@@ -78,13 +79,23 @@ def perform(db, key, row, parent, storage, plan):
     try:
         folder = Path(tempfile.mkdtemp(dir=storage, prefix="revision-")).resolve()
         row["folder"] = str(folder)
+        if "transient" in plan:
+            from .science_workflow import digest
+            row["time_contract"]=digest(plan["transient"])
         if local.stage(parent, folder, plan) != row["input_sha256"]:
             raise ValueError("input changed while staging")
         if time.time_ns() >= row["deadline_ns"]:
             raise TimeoutError("original case expired")
-        job = OwnedJob(local.command("solve"), str(folder), before_create=lambda: None)
+        mode = "independent" if row.get("workflow_owner") and row["solver"] == "comsol" else "solve"
+        if row.get("launch_phase")=="NOT_STARTED":
+            # Commit before CreateProcess. A constructor exception is ambiguous.
+            row["launch_phase"]="CREATE_INTENT"
+            local.phase(row,"CREATE_INTENT")
+            persist()
+        job = OwnedJob(local.command(mode), str(folder), before_create=lambda: None)
         try:
             row.update(job_root_pid=job.pid, job_created=job.created_at)
+            local.phase(row,"JOB_CREATED")
             persist()
             local.supervise(job, folder, row, persist, watch_factory=RemainingWatch)
         finally:
@@ -107,19 +118,31 @@ def perform(db, key, row, parent, storage, plan):
 
 def metrics_for(parent, key, task, plan, history):
     pin = parent / ".paper2simu-science" / digest(list(key))[:24] / "submitted.json"
-    prior = read(pin)["metrics"] if pin.is_file() else {}
+    frozen = read(pin) if pin.is_file() else {}
+    prior = frozen["metrics"] if pin.is_file() else {}
+    if "score_context" in frozen:
+        ctx = frozen["score_context"]
+        if (list(local.identity(plan)) != ctx["identity"] or plan.get("reports") != ctx["reports"]
+                or any(plan.get(k)!=ctx.get(k) for k in ("report_map","viscous","water_table","void_wall"))):
+            raise ValueError("changed revision score scope")
     for item in history:
         if item.get("submissions") and item.get("metrics"):
+            if prior and item["metrics"] != prior:
+                raise ValueError("changed revision metric history")
             prior = item["metrics"]
     if task:
         doc = read(task)
         if local.identity(doc) != local.identity(plan):
             raise ValueError("wrong science task")
         metrics = doc["metrics"]
+        from .score_binding import preflight
+        preflight(metrics, plan)
         issues = undefined_metrics(metrics)
         if issues or (prior and metrics != prior):
             raise ValueError("changed or invalid metrics " + str(issues))
         return metrics
+    from .score_binding import preflight
+    preflight(prior, plan)
     return prior
 
 
@@ -135,11 +158,14 @@ def request(parent, task, plan, base, stamp):
         raise ValueError("revision reason or input binding mismatch")
     if req.get("authorized") is not True:
         raise ValueError("no authorized revision in task")
-    ref = parent / req.get("stop_receipt", "")
+    ref = managed_job.stop_path(parent,req.get("stop_receipt", ""))
     if not ref.is_file():
         raise ValueError("missing matching independent stop evidence")
     proof = read(ref)
     proof_hash = local.fr._hash(ref)
+    if managed_job.recovery():
+        from .java_study_stop import verify_recovery_stop
+        verify_recovery_stop(ref,proof,base)
     original = read(Path(base["folder"]) / "plan.json")
     expected = (
         original.get("version") or original.get("root") or "comsol-standalone-default"
@@ -178,7 +204,7 @@ def request(parent, task, plan, base, stamp):
         raise ValueError("stop log does not identify the claimed test Job")
     if original.get("solver") == "fluent" and not plan.get("version"):
         plan["version"] = original["version"]
-    for k in ("version", "root", "profile"):
+    for k in ("version", "root", "profile", "transient"):
         if original.get(k) != plan.get(k):
             raise ValueError("original route changed")
     return {
@@ -202,6 +228,9 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
         raise ValueError("managed tasks retain their original route")
     path = Path(path).resolve(strict=True)
     parent = path.parent
+    if execute:
+        from .fyp_managed import protect
+        protect(path.parent)
     plans = local.selected(path)
     if len(plans) != 1:
         raise ValueError("expected one revised plan in the original directory")
@@ -296,6 +325,14 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
                         or result["events"]["termination"] == "CONVERGED"
                     )
                 )
+                if result["scientific_pass"] and base.get("science_snapshot_sha256"):
+                    pin=parent/".paper2simu-science"/digest(list(key))[:24]/"submitted.json"
+                    if local.fr._hash(pin)!=base["science_snapshot_sha256"]:
+                        raise ValueError("original science snapshot changed")
+                    if "verification_sha256" in read(pin):
+                        # This receipt has no verification series. Only the
+                        # caller can evaluate this trial against its predecessors.
+                        result.update(scientific_pass=False,numerical_status="PENDING_WORKFLOW_REVIEW")
             return result
 
         if stamp == base["input_sha256"]:
@@ -346,12 +383,17 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
             "metrics": metrics,
             "revision_of": base["input_sha256"],
         }
+        if "score_context" in prior:
+            if prior["score_context"]["asset"] != base["input_sha256"]:
+                raise ValueError("wrong score parent")
+            row["score_context"] = prior["score_context"]
+            evidence["approved_input_sha256"] = stamp
         if correction is not None:
             row["correction_contract"] = contract
             row["parent_state"] = base["state"]
             row["parent_binding"] = correction[2]
         if base.get("watch_end_tick") is not None:
-            row["watch_end_tick"]=base["watch_end_tick"]
+            row["watch_end_tick"]=managed_job.ceiling(base)
             if time.perf_counter_ns()>=row["watch_end_tick"]:raise TimeoutError("original clock expired")
         from contextlib import nullcontext
         from . import clinic_approval as approvals, uncertainty_plan as r4
@@ -366,10 +408,21 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
                     raise ValueError("HOLD_APPROVAL changed revision")
                 return approvals.authorize(original,source.parent,research,"REVISION",asset,path,
                     dict(input=base["input_sha256"],deadline=deadline,revision_request=approvals.sha(Path(task)),
-                         snapshot=approvals.sha(source)))
+                         snapshot=approvals.sha(source),
+                         **({"recovery_clock":managed_job.recovery(),"stop":evidence["stop_sha256"]}
+                            if managed_job.recovery() else {})))
             from .c4_loop import wait_for
             proof=wait_for(check,source.parent,deadline,row.get("watch_end_tick"))
             scope=approvals.permit(path,proof,check)
+        from .managed_job import binding
+        owner = binding.get()
+        if (base.get("workflow_owner") or base.get("s09_profile")) and not owner:
+            raise ValueError("managed revision requires original workflow owner")
+        if owner:
+            owner.claim(row, plan, parent, base=base, history=history)
+            if plan["solver"]=="comsol":
+                local.phase(row,"SUPERVISOR_BOUND")
+                row["launch_phase"]="NOT_STARTED"
         save(db, key, row)
         with scope:
             perform(db, key, row, parent, storage, plan)

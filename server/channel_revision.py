@@ -9,6 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from . import case_revision, channel, local_cases, revision_assets
+from .native_reports import compatible
 from .channel_fit import UNITS
 from .science_workflow import digest, encode, read, render
 
@@ -32,7 +33,7 @@ REPORTS = {
 }
 
 
-def candidate(root, doc, report, plan, point):
+def candidate(root, doc, report, plan, point, *, physical=None):
     """The template must reproduce the submitted build, changing only the named slots."""
     source = (root / plan["case"]).parent
     index = read(source / "manifest.json")
@@ -55,7 +56,7 @@ def candidate(root, doc, report, plan, point):
     model = baseline["model"]
     version = baseline["version"]
     if (
-        version not in ("23.1", "23.1.0", "24.2")
+        version not in ("23.1", "23.1.0", "24.2", "25.2")
         or plan.get("version", version) != version
         or baseline["solver"] != "fluent"
         or baseline["solve"] is not False
@@ -65,7 +66,7 @@ def candidate(root, doc, report, plan, point):
         or status["host"].casefold() != socket.gethostname().casefold()
         or plan.get("profile")
         or plan.get("duct")
-        or not set(plan["reports"]) <= REPORTS
+        or not compatible(plan,model,REPORTS)
     ):
         raise ValueError("incompatible channel or report definition")
     values = {k: i["selected"]["value"] for k, i in report["inputs"].items()}
@@ -78,6 +79,9 @@ def candidate(root, doc, report, plan, point):
     expected = deepcopy(model)
     from .array_geometry import SLOTS
     units = {**UNITS,**SLOTS} if "geometry" in model else UNITS
+    from .physics_agent import active
+    if active(root, doc.get("improvement", {})) and "geometry" not in model:
+        units = {**units, "bottom_w_m2":"W/m2"}
     for name, value in point.items():
         variable = report["inputs"][name]["variable"]
         if name not in units or variable["unit"] != units[name]:
@@ -89,7 +93,21 @@ def candidate(root, doc, report, plan, point):
         if node[parts[-1]] != variable["value"]:
             raise ValueError("template baseline value mismatch")
         node[parts[-1]] = value
-    if render(root, doc, {**values, **point}) != expected or expected == model:
+    if render(root, doc, {**values, **point}) != expected:
+        raise ValueError("candidate changes unrelated fields")
+    if physical:
+        from .physical_models import VERSION, FLUENT, positive
+        if doc["improvement"].get("pivot_strategy")!=VERSION or "geometry" in model:
+            raise ValueError("unbound discovery route")
+        for name,value in physical.items():
+            if name not in FLUENT or name in doc["inputs"] or not positive(value):
+                raise ValueError("invalid physical property")
+            node=expected
+            *parts,key=name.split(".")
+            for part in parts:
+                node=node[part]
+            node[key]=value
+    if expected == model:
         raise ValueError("candidate changes unrelated fields or no field")
     channel.compile_case(expected)
     return {"model": expected, "version": version, "solver": "fluent", "solve": False, **extra}
@@ -183,7 +201,7 @@ def check(folder, cfg, job):
     version = str(status["observed_version"])
     legacy = cfg["version"].startswith("23.1")
     from .clinic_urf import ALIASES
-    versions = ALIASES["23.1.0" if legacy else "24.2"]
+    versions = ALIASES["23.1.0" if legacy else cfg["version"]]
     from .cad_route import matched
     if (
         status["solver"] != "fluent"
@@ -198,11 +216,15 @@ def check(folder, cfg, job):
         or status["phase"] != "COMPLETE"
         or status["host"].casefold() != socket.gethostname().casefold()
         or ("program" in model and status.get("viscous")!=model["viscous"])
+        or status.get("report_map")!=model.get("program",{}).get("spec",{}).get("report_map")
+        or any(not math.isclose(status.get("inlet_kg_s",{}).get(k,0),v,rel_tol=1e-7)
+               for k,v in model.get("layout",{}).get("inlet_kg_s",{}).items())
         or status["derived"] != model
         or status["solve_requested"] is not False
         or status["outputs"] != ["prepared.cas.h5"]
         or status.get("iterate_returned")
         or version not in versions
+        or (cfg["version"]=="25.2" and status.get("api_version")!="0.40.1")
         or status["ui_mode"] != ("hidden_gui" if legacy else "no_gui")
         or status["coupled"] != ["Coupled", "Coupled"]
         or not matched(folder,status["mesh"],model)

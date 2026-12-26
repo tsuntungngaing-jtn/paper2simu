@@ -3,6 +3,7 @@ from pathlib import Path
 import time
 import os
 
+from . import managed_job
 from . import failed_diagnosis, local_cases as local, revision_assets, round_events
 from . import science_workflow as wf
 from .science_review import number
@@ -165,7 +166,8 @@ def run(path, report, folder, doc, out, finish, execute):
     first, end = base["first_submit_ns"],base["deadline_ns"]
     cfg = doc["improvement"]
     req = doc.get("revision",{})
-    limit = cfg.get("max_revisions")
+    from .trial_policy import enabled
+    limit = cfg.get("max_revisions", "until_deadline" if enabled(doc) else None)
     reserve = number(cfg.get("reserve_s",0))
     parent = base["input_sha256"]
     out.update(first_submit_ns=first, deadline_ns=end, actions=report["queue"])
@@ -183,11 +185,17 @@ def run(path, report, folder, doc, out, finish, execute):
                     or req.get("parent_sha256",parent)!=parent or req.get("input_sha256")):
         return finish("NO_REVISION_AUTHORITY")
     binding = failed_binding(root,base) if base["state"]=="FAILED" else None
+    from . import physics_agent
+    physics = physics_agent.active(root,cfg)
     auto = not cfg.get("corrections")
+    discover = physics and auto and cfg.get("pivot_strategy")=="physics-discovery-v1"
     study = bool(auto and doc.get("study") and "construction" in doc and plan["solver"]=="fluent")
     cap = plan.get("iterations")
     pool = candidates(root,doc,plan,base)
-    point = {k:v["value"] for k,v in report["binding"].get("adjustable",{}).items()} if auto else {}
+    seeds = set(pool)
+    seeded = bool(seeds and enabled(doc) and not auto)
+    point = {k:v["value"] for k,v in report["binding"].get("adjustable",{}).items()} if auto or seeded else {}
+    generated_plans = {}
     controls = auto and doc.get("controls") and plan["solver"]=="comsol"
     if controls:
         from . import implementation_controls as impl
@@ -226,13 +234,30 @@ def run(path, report, folder, doc, out, finish, execute):
             out["best"] = None
             return finish("CHECKPOINT_CHANGED")
         trial, error = loop.assess(science,row,point)
-        from .trial_policy import enabled
         if enabled(doc) and not error and trial["events"].get("reopen") != "VERIFIED":
             trial.pop("residuals",None)
             trial.pop("objective",None)
             error="REOPEN_NOT_VERIFIED"
+        trial["elapsed_s"]=max(0,row["finished_ns"]-row.get("started_ns",first))/1e9
         trial["method"] = "baseline" if row is base else pool[stamp][1]["domain"]
+        if physics or seeded or cfg.get("evidence_pivot") is True or controls:
+            trial["finished_ns"]=row["finished_ns"]
+        if seeded and stamp in seeds:
+            trial["trial_plan"] = dict(cfg.get("trial_costs",{}).get(stamp,{}),
+                                       evidence=pool[stamp][1]["source"])
+        if stamp in generated_plans:
+            trial["trial_plan"] = generated_plans[stamp]
+            trial["axis"] = generated_plans[stamp]["field"]
+        elif controls and row is not base and (out.get("trial_basis") or {}).get("implementation"):
+            trial["trial_plan"]=out["trial_basis"]
+            trial["axis"]=trial["trial_plan"]["implementation"]["key"]
         trial["decision"] = "INVALID" if error else "REVERT"
+        from .numerical_verification import record as verify_trial, supported, permitted
+        verify_trial(science,report,row,trial,out)
+        needs_verification=not supported(trial)
+        verification_plan=doc.get("numerical_verification") or {}
+        if trial.get("verification"):
+            trial["finished_ns"]=row["finished_ns"]
         out["history"].append(trial)
         if error:
             trial["reason"] = error
@@ -254,31 +279,111 @@ def run(path, report, folder, doc, out, finish, execute):
         if "residuals" in trial and loop.search.retain(out["best"],trial):
             trial["decision"] = "KEEP"
             out["best"] = trial
+        if (stamp in generated_plans
+                and "response_test" in generated_plans[stamp]):
+            from .response_evidence import evaluate
+            trial["test_result"]=evaluate(trial["trial_plan"]["response_test"],trial.get("residuals"))
+            test=trial["trial_plan"]["response_test"]
+            if "expected_value" in test and "residuals" in trial:
+                actual=float(trial["scores"][test["target"]]["actual"])
+                expected=test["expected_value"]
+                trial["test_result"].update(actual=actual,expected=expected,
+                    prediction_error=None if expected is None else actual-expected,
+                    scope="score response only; mechanism unverified")
         trial["selected_after"] = out["best"]["asset"] if out["best"] else None
         estimate = max(estimate,row["finished_ns"]-row.get("started_ns",first))
         replay = len(seen)<len(rows)
-        if replay and not auto:
+        if replay and not auto and (not seeded or rows[len(seen)]["input_sha256"] in seeds):
+            point = {}
             row = rows[len(seen)]
             continue
-        if out["best"] and all(v["status"]=="PASS" for v in out["best"]["scores"].values()):
+        if not replay and not needs_verification and out["best"] and all(v["status"]=="PASS" for v in out["best"]["scores"].values()):
             return finish("CONDITIONAL_PASS")
-        left = end-time.time_ns()
+        left = managed_job.remaining(end)
         out["remaining_s"] = max(left,0)/1e9
         if not replay and left<=0:
             return finish("EXPIRED")
         if limit!="until_deadline" and len(seen)>=limit:
             return finish("BUDGET_EXHAUSTED")
         budget = estimate+int(reserve*10**9)
-        if not replay and left<=budget:
+        out["comparable_trial_s"]=estimate/1e9
+        if (not replay and left<=budget and (auto or not enabled(doc))
+                and not (controls and trial.get("verification"))):
             return finish("INSUFFICIENT_TIME")
         issues = [v["domain"] for v in trial.get("diagnosis",[])]
+        if needs_verification:
+            issues.insert(0,"numerics")
+            if auto and not controls:
+                return finish("DIAGNOSE",reason=trial["verification"]["next_action"])
         if trial["events"]["termination"]=="LIMIT_UNCONFIRMED":
             issues.insert(0,"numerics")
         if error=="EXTRACTION_REVIEW" or (trial["events"].get("checkpoint_diagnostic") or {}).get("invalid"):
             issues.insert(0,"metric")
         guard = (path,wf.digest(doc),binding,list(seen))
+        extending = seeded and seeds.issubset(seen) and not needs_verification
+        if extending:
+            if report["binding"].get("trial_policy_sha256") != wf.digest(cfg):
+                return finish("REVISION_MISMATCH", reason="Changed seed policy")
+            if physics or cfg.get("evidence_pivot") is True:
+                from .science_review import checked_scores
+                scores,findings=checked_scores(science,row,trial["events"])
+                if error or findings or scores!=trial["scores"] or trial["events"].get("reopen")!="VERIFIED":
+                    return finish("DIAGNOSE",reason="Verify seed scores and reopened fields")
+            if not report["binding"].get("repair_source") or cfg.get("research_agent") is False:
+                return finish("EXHAUSTED", reason="No frozen paper source or research disabled")
+            if not replay and not execute:
+                return finish("RESEARCH_PENDING", reason="Prepared trials measured. Re-diagnosis required.")
+            if not replay and (wf.read(path)!=doc or not req.get("stop_receipt")
+                    or not managed_job.stop_path(root,req["stop_receipt"]).is_file()):
+                return finish("INPUT_CHANGED" if wf.read(path)!=doc else "STOP_RECEIPT_UNAVAILABLE")
+            from . import seed_research, adaptive_repair
+            try:
+                if physics and cfg.get("pivot_strategy")=="physics-discovery-v1":
+                    from . import discovery
+                    if not replay and managed_job.remaining(end)<=budget:
+                        return finish("INSUFFICIENT_TIME")
+                    note=adaptive_repair.inspect_result(root,doc,report,trial)
+                    if note["unresolved"]:
+                        return finish("DIAGNOSE",reason="Unresolved source evidence")
+                    note=discovery.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note)
+                else:
+                    note = seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,observed_row=row)
+            except (OSError,RuntimeError,ValueError,KeyError,TypeError) as exc:
+                if not replay and managed_job.remaining(end)<=0:
+                    return finish("EXPIRED")
+                return finish("REVISION_MISMATCH" if replay else "CORRECTION_REVIEW",
+                              reason="Seed research: "+str(exc)[:240])
+            point = note["point"]
+            if not replay and managed_job.remaining(end)<=0:
+                return finish("EXPIRED")
+            if point is None:
+                research=out["research_summary"]
+                return finish("REVISION_MISMATCH" if replay else "NO_BOUND_TRIAL",
+                              reason=research.get("blocker") or "; ".join(research["rejected"]) or research["diagnosis"])
+            if not replay:
+                if managed_job.remaining(end)<=budget:
+                    return finish("INSUFFICIENT_TIME",reason="No documented shorter build and solve for this trial")
+                managed_job.check_open()
+                if wf.read(path)!=doc:
+                    return finish("INPUT_CHANGED")
+            try:
+                item=adaptive_repair.materialize(root,folder,doc,report,plan,base,point,contract,note,not replay)
+                if item["sha256"] in pool or item["sha256"]==parent:
+                    return finish("REVISION_MISMATCH" if replay else "NO_BOUND_TRIAL",
+                                  reason="Generated input duplicates a measured asset")
+                pool.update(candidates(root,doc,plan,base,item))
+            except (KeyError,ValueError,TypeError,OSError,RuntimeError) as exc:
+                return finish("REVISION_MISMATCH" if replay else "BUILD_REQUIRED",reason=str(exc))
+            target=item["sha256"]
+            generated_plans[target]=note["trial_plan"]
+            if replay:
+                row=rows[len(seen)]
+                if row["input_sha256"]!=target:
+                    return finish("REVISION_MISMATCH")
+                continue
+            guard += (folder,report,point,contract,note)
         if auto:
-            policy = (folder,end-budget,replay) if (
+            policy = (folder,end,replay) if (
                 (resumed and len(seen)>=previous_cap) or cfg.get("policy")=="adaptive-22") else None
             # A recorded iteration-only retry stays immutable on replay.
             redirect = None
@@ -297,11 +402,49 @@ def run(path, report, folder, doc, out, finish, execute):
                 if redirect:
                     note["numerical_redirect"]=redirect
             selected_control=False
+            exhausted_control=False
             if controls:
                 impl.enrich(root,doc,note)
-                point,method=impl.choose(doc,out,note)
-                selected_control=point is not None or method!="NO_FURTHER_SUPPORTED_CONTROL" or not note["fields"]
-            if selected_control:
+                physical_trial = stamp in generated_plans
+                point,method=impl.choose(doc,out,note,physical_trial=physical_trial,
+                    remaining_ns=end-row["finished_ns"],default_ns=budget,reserve_ns=int(reserve*10**9))
+                if method=="INSUFFICIENT_TIME":
+                    return finish(method,reason="No applicable reviewed control fits the original clock")
+                if (discover and point and trial.get("verification") and (execute or replay)):
+                    try:
+                        point,method=impl.investigate(folder,doc,out,note,base,contract,replay,budget,int(reserve*10**9))
+                    except (OSError,RuntimeError,ValueError,KeyError,TypeError,OverflowError) as exc:
+                        return finish("REVISION_MISMATCH" if replay else "DIAGNOSE",reason=str(exc)[:240])
+                    if not point:
+                        return finish(method,reason=out["research_summary"]["next_check"])
+                if trial.get("verification") and point:
+                    from .numerical_verification import experiment
+                    note["numerical_experiment"]=experiment(verification_plan,note["field"])
+                    from .next_review import documented_cost
+                    budget=documented_cost(note["numerical_experiment"],int(reserve*10**9)) or budget
+                    out["estimated_with_reserve_s"]=budget/1e9
+                elif needs_verification:
+                    return finish("DIAGNOSE",reason=trial["verification"]["next_action"])
+                if not replay and left<=budget:
+                    return finish("INSUFFICIENT_TIME")
+                exhausted_control=(enabled(doc) and not error and not point and not note["unresolved"]
+                    and not trial.get("diagnosis") and out["best"] and
+                    (method in ("NO_FURTHER_SUPPORTED_CONTROL","CONTROL_ALREADY_TRIED")
+                     or note.get("response_policy",{}).get("route")=="review_definition"))
+                if exhausted_control:
+                    from .science_review import checked_scores
+                    scores,findings=checked_scores(science,row,trial["events"])
+                    out["control_review"]=dict(asset=stamp,trigger=method,findings=findings,
+                        same_scores=scores==trial["scores"],locked=note["locked"],
+                        adjustable=sorted(note["fields"]),reopen=trial["events"]["reopen"])
+                    if findings or scores!=trial["scores"] or trial["events"]["reopen"]!="VERIFIED":
+                        return finish("DIAGNOSE",reason="Resolve saved score or measurement mismatch")
+                selected_control=(physical_trial or point is not None
+                                  or method!="NO_FURTHER_SUPPORTED_CONTROL" or not note["fields"])
+            if (discover and not controls and not study and not error and not note["unresolved"]
+                    and all(trial["point"].get(k)==v for k,v in note["locked"].items())):
+                point,method=None,"DISCOVER"
+            elif selected_control:
                 pass
             elif policy:
                 note,point,method=adaptive_repair.propose(doc,report,out,note,policy=policy)
@@ -327,19 +470,83 @@ def run(path, report, folder, doc, out, finish, execute):
                            or cfg.get("research_agent") is True
                            or (report["binding"].get("approval_key") and doc.get("template_type")=="channel"
                                and cfg.get("research_agent",True) is True))
+            from .trial_policy import local_pivot
+            local_response = local_pivot(cfg) and not agent_route
             routing = note.get("response_policy", {})
+            if (local_response and not controls and not study and not error
+                    and trial.get("test_result") and trial.get("axis")
+                    and trial["decision"]=="KEEP"):
+                routing = dict(route="review_definition", trigger="measured_response", axis=trial["axis"])
+                point,method = None,"DIAGNOSE"
             if error=="REOPEN_NOT_VERIFIED":
                 return finish("DIAGNOSE",reason=error)
             if routing.get("route")=="review_definition" and method=="DIAGNOSE":
                 out["diagnostic"]=routing
                 agent_route=False
+            pivot = (enabled(doc) and cfg.get("evidence_pivot") is True
+                     and (cfg.get("research_agent") is True or local_response) and not controls and not study
+                     and not point and (method=="EXHAUSTED" or
+                        (method=="DIAGNOSE" and routing.get("route")=="review_definition")))
+            if (physics and not controls and not study and not error
+                    and not note.get("unresolved") and not selected_control
+                    and not any(trial["point"].get(k)!=v for k,v in note["locked"].items())
+                    and method!="NUMERICAL_REBUILD"):
+                pivot=True
+                local_response=False
+            # Numerical controls do not exhaust a separately frozen physical
+            # policy. Keep the retained discretization when changing mechanism.
+            if (exhausted_control and (physics or local_response)
+                    and not any(trial["point"].get(k)!=v for k,v in note["locked"].items())
+                    and (discover or note["fields"])):
+                pivot=True
+                selected_control=False
+                routing=dict(route="review_definition",trigger=out["control_review"]["trigger"])
+            if (not pivot and not agent_route and not study and not error and not point
+                    and enabled(doc) and managed_job.binding.get() and doc.get("target_figure")
+                    and cfg.get("research_agent") is not False and not cfg.get("pivot_strategy")
+                    and not note["unresolved"] and note["fields"] and out["best"]
+                    and (exhausted_control or method=="EXHAUSTED"
+                         or routing.get("route")=="review_definition")):
+                # No implicit expansion to late-bound setters or an external agent.
+                # A literal scoped statement can still support an unused frozen axis.
+                local_response=pivot=True
+                selected_control=False
+                routing=dict(route="review_definition",trigger=method)
+            if needs_verification:
+                pivot=agent_route=False
+            if pivot:
+                agent_route=False
+                if not replay and not execute:
+                    return finish("RESEARCH_PENDING")
+                if not replay and (not req.get("stop_receipt") or not managed_job.stop_path(root,req["stop_receipt"]).is_file()):
+                    return finish("STOP_RECEIPT_UNAVAILABLE")
+                if wf.read(path)!=doc or report["binding"].get("trial_policy_sha256")!=wf.digest(cfg):
+                    return finish("INPUT_CHANGED")
+                from .science_review import checked_scores
+                from . import seed_research
+                scores,findings=checked_scores(science,row,trial["events"])
+                if (error or findings or scores!=trial["scores"] or not report["binding"].get("repair_source")
+                        or note["unresolved"] or trial["events"].get("reopen")!="VERIFIED"):
+                    return finish("DIAGNOSE",reason="Verify source, scores and reopened fields")
+                try:
+                    if discover:
+                        from . import discovery
+                        note=discovery.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note)
+                    else:
+                        note=seed_research.propose(root,folder,doc,report,out,contract,base,replay,budget,plan,
+                                                   trigger=routing if local_response else None, observed_row=row)
+                except (OSError,RuntimeError,ValueError,KeyError,TypeError) as exc:
+                    return finish("REVISION_MISMATCH" if replay else "CORRECTION_REVIEW",reason=str(exc)[:240])
+                point,method=note["point"],note["method"]
+                if not point:
+                    return finish("REVISION_MISMATCH" if replay else "NO_BOUND_TRIAL",reason=str(out["research_summary"]))
             if agent_route and not selected_control and (execute or replay):
-                if not replay and (not req.get("stop_receipt") or not (root/req["stop_receipt"]).is_file()):
+                if not replay and (not req.get("stop_receipt") or not managed_job.stop_path(root,req["stop_receipt"]).is_file()):
                     return finish("STOP_RECEIPT_UNAVAILABLE")
                 if wf.read(path)!=doc:
                     return finish("INPUT_CHANGED")
                 point,method = research_agent.respond(root,doc,folder,report,note,out,point,method,
-                                                       contract,end-budget,replay)
+                                                       contract,end,replay)
                 if "construction" in doc and method!="NUMERICAL_REBUILD":
                     from .program_author import resolved_point
                     point,method=resolved_point(doc,folder,report,note,out,point,method)
@@ -350,15 +557,15 @@ def run(path, report, folder, doc, out, finish, execute):
                         same_scores=scores==trial["scores"],scope="SAVED_READBACK_ONLY",
                         unresolved="Confirm sections, weights and window against source before another trial")
                 reread = reread or note["agent"].get("reread",False)
-                if not replay and time.time_ns()+budget>=end:
+                if not replay and managed_job.remaining(end)<=budget:
                     return finish("INSUFFICIENT_TIME")
-            if controls and point and not selected_control:
+            if controls and point and not selected_control and not pivot:
                 point={**{k:trial["point"][k] for k in impl.initial(doc)},**point}
             if "design" in note and point and out.get("best"):
                 note["changed_fields"] = sorted(k for k in point if point[k]!=out["best"]["point"][k])
                 if note["changed_fields"]:
                     note["field"] = note["changed_fields"][0]
-            if enabled(doc):
+            if enabled(doc) and not pivot:
                 # Replay uses the original finish timestamp, never a fresh clock.
                 note["trial_plan"] = dict(
                     method=method, prior_asset=stamp, deadline_ns=end,
@@ -366,12 +573,23 @@ def run(path, report, folder, doc, out, finish, execute):
                     prediction=routing.get("prediction", "Resolve observed discrepancy: "+method),
                     falsifier=routing.get("falsifier", "Unresolved discrepancy or invalid reopened result"),
                     next_check=routing.get("next_check"))
+            if selected_control and point and note.get("implementation"):
+                proposal=note.get("numerical_experiment") or {}
+                out["trial_basis"]=dict(proposal,implementation=note["implementation"],
+                                        prior_asset=stamp,deadline_ns=end)
+                if proposal and enabled(doc):
+                    out["trial_basis"]["next_check"]=proposal.get("next_check") or proposal.get("addresses") or proposal["falsifier"]
+                    if note.get("research"):
+                        out["trial_basis"].update(research=note["research"],calls=note["calls"],
+                                                 next_check=note["research"]["next_check"])
+                    note["trial_plan"].update(out["trial_basis"])
             note.update(contract=contract,point=point,method=method)
             record = folder/("decision-"+wf.digest(note)+".json")
             if replay and not record.is_file():
                 return finish("REVISION_MISMATCH",reason="missing or changed evidence record")
             revision_assets.immutable(record,wf.encode(note).encode())
-            out.setdefault("decisions",[]).append(str(record))
+            if not pivot:
+                out.setdefault("decisions",[]).append(str(record))
             if point is None or (not point and method!="NUMERICAL_REBUILD"):
                 if selected_control:
                     return finish("REVISION_MISMATCH" if replay else method,reason=method,evidence=str(record))
@@ -386,9 +604,9 @@ def run(path, report, folder, doc, out, finish, execute):
             if not replay:
                 if not execute:
                     return finish("CORRECTION_PROPOSED")
-                if not req.get("stop_receipt") or not (root/req["stop_receipt"]).is_file():
+                if not req.get("stop_receipt") or not managed_job.stop_path(root,req["stop_receipt"]).is_file():
                     return finish("STOP_RECEIPT_UNAVAILABLE")
-                if wf.read(path)!=doc or time.time_ns()+budget>=end:
+                if wf.read(path)!=doc or managed_job.remaining(end)<=budget:
                     return finish("INPUT_CHANGED" if wf.read(path)!=doc else "INSUFFICIENT_TIME")
                 revision_assets.immutable(lock,wf.encode({"contract":contract}).encode())
             try:
@@ -400,21 +618,41 @@ def run(path, report, folder, doc, out, finish, execute):
             addition = candidates(root,doc,plan,base,item)
             require(item["sha256"] not in pool,"duplicate generated input")
             pool.update(addition)
+            if pivot:
+                generated_plans[item["sha256"]]=note["trial_plan"]
             if replay:
                 row = rows[len(seen)]
                 if row["input_sha256"]!=item["sha256"]:
                     return finish("REVISION_MISMATCH")
                 continue
             guard += (folder,report,point,contract,note)
-        options = [(item["domain"] not in issues, i, h) for h,(i,item,_) in pool.items() if h not in seen]
+        eligible={h:entry for h,entry in pool.items() if auto or extending or
+                  permitted(verification_plan,h,entry[1],trial.get("verification"))}
+        options = [(item["domain"] not in issues, i, h) for h,(i,item,_) in eligible.items() if h not in seen]
         if not options:
+            if needs_verification:
+                return finish("DIAGNOSE",reason=trial["verification"]["next_action"])
             return finish("EXHAUSTED")
-        _,_,target = min(options)
+        if extending:
+            out["trial_basis"]=generated_plans[target]
+            out["estimated_with_reserve_s"]=budget/1e9
+        elif not auto and enabled(doc):
+            from .next_review import rank_prepared
+            ranked=rank_prepared(cfg,eligible,seen,out["history"],issues,left,budget,int(reserve*10**9))
+            if ranked is None:
+                return finish("INSUFFICIENT_TIME",reason="No remaining verified candidate fits the original clock")
+            _,_,budget,_,target=ranked
+            out["estimated_with_reserve_s"]=budget/1e9
+            out["trial_basis"]=cfg.get("trial_costs",{}).get(target)
+        else:
+            _,_,target = min(options)
+        if not auto and not extending:
+            point = {}
         _,item,child = pool[target]
         out["proposal"] = item
         if not execute:
             return finish("CORRECTION_PROPOSED")
-        if not req.get("stop_receipt") or not (root/req["stop_receipt"]).is_file():
+        if not req.get("stop_receipt") or not managed_job.stop_path(root,req["stop_receipt"]).is_file():
             return finish("STOP_RECEIPT_UNAVAILABLE")
         if wf.read(path)!=doc:
             return finish("INPUT_CHANGED")
@@ -426,7 +664,7 @@ def run(path, report, folder, doc, out, finish, execute):
                        reason=req["reason"]+" / "+item["domain"]+" / "+item["source"])
         revision_assets.immutable(task,wf.encode(dict(doc,plan=sibling.name,revision=request)).encode())
         finish("REQUESTED")
-        if time.time_ns()+budget>=end:
+        if managed_job.remaining(end)<=budget:
             return finish("INSUFFICIENT_TIME")
         receipt = case_revision.run(sibling,True,task,
             correction=guard,contract=contract)

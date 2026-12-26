@@ -52,9 +52,9 @@ def reconsider(folder,record,follow,data,until,replay,consult):
     else:
         review=dict(request=stamp,evidence=excerpts,methods=payload["methods"])
         try:
-            if not excerpts or record["mode"]!="CODEX" or until-time.time_ns()<15_000_000_000:
+            if not excerpts or record["mode"]!="CODEX" or time.time_ns()>=until:
                 raise ValueError("no grounded review within available time")
-            review["answer"]=consult(payload,min(until-5_000_000_000,time.time_ns()+60_000_000_000),
+            review["answer"]=consult(payload,until,
                                      prompt=PROMPT,schema=SCHEMA)
         except (OSError,ValueError,RuntimeError,OverflowError) as exc:
             review["error"]=str(exc)[:160]

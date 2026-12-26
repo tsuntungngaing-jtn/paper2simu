@@ -16,6 +16,8 @@ def wait_for(call,folder,deadline=None,tick=None):
         end=time.perf_counter_ns()+int(seconds*1e9)
         if tick is not None:end=min(end,tick)
         while True:
+            from .managed_job import check_open
+            check_open()
             left=end-time.perf_counter_ns()
             if deadline is not None:left=min(left,deadline-time.time_ns())
             if left<=0:raise
@@ -42,6 +44,9 @@ def packet(path,folder,plan):
     info=dict(task=path.name,task_sha256=a.sha(path),paper=doc["paper_file"],paper_sha256=a.sha(paper),
         key=plan["key"],plan_sha256=a.sha(src),prior=prior,inputs=decisions,metrics=doc.get("metrics"),
         physics=doc.get("physics"),issues=plan["rows"],scales=c.scales(decisions))
+    if "paired_nu" in doc:
+        from .paired_nu import preflight
+        info["paired_nu"] = preflight(root, doc)
     if doc.get("template"):
         template=(root/doc["template"]).resolve(strict=True)
         if not template.is_relative_to(root):raise ValueError("external template")
@@ -119,10 +124,10 @@ def evaluate(info,pages,until,*,log=None):
                     raise ValueError("HOLD prior issue")
         elif field!="baseline" and (not issue.get("variable") or row["decision"]!="CONDITIONAL_PROPOSAL"):
             raise ValueError("HOLD unbounded")
-        reply=r.agent.consult(dict(case=info,pages=pages,focus=row),min(until,time.time_ns()+120_000_000_000),
+        reply=r.agent.consult(dict(case=info,pages=pages,focus=row),until,
                               prompt=PROMPT,schema=SCHEMA)
         if log is not None:log.append(dict(field=field,prior=old,reply=reply))
-        if (time.time_ns()>=until or set(reply)!=set(NAMES) or
+        if ((until is not None and time.time_ns()>=until) or set(reply)!=set(NAMES) or
             any(not isinstance(v,str) or not v.strip() or len(v)>1800 for v in reply.values()) or
             reply["decision"]!="ACCEPT"):raise ValueError("HOLD reviewer veto")
         page=int(reply["page"])
@@ -169,7 +174,7 @@ def review(path):
     if dest.exists():raise ValueError("existing review preserved")
     log=[]
     try:
-        data=evaluate(info,c.pages(root/info["paper"]),time.time_ns()+600_000_000_000,log=log)
+        data=evaluate(info,c.pages(root/info["paper"]),None,log=log)
     except (ValueError,RuntimeError,OSError) as exc:
         followup(root,doc,folder,info,log,str(exc))
         raise
@@ -208,7 +213,7 @@ def diagnose(request):
     log=[]
     result=dict(native_authority=False,signature=False,request=wf.digest(info),analysis=log)
     try:
-        evaluate(info,c.pages(paper),time.time_ns()+600_000_000_000,log=log)
+        evaluate(info,c.pages(paper),None,log=log)
         result["state"]="DIAGNOSTIC_SUPPORTED"
     except (ValueError,OSError,RuntimeError) as exc:
         result.update(state="DIAGNOSTIC_HOLD",reason=str(exc))

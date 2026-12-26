@@ -29,7 +29,7 @@ def test_cancel(tmp_path,reverse):
 
 
 @pytest.fixture
-def task():
+def task(request):
     t=fixtures.Loop("test_java")
     t.setUp()
     try:
@@ -47,17 +47,28 @@ value=float("nan") if v in ("mock","bad") else float(v)
 ''').replace('{"bulk":[298]}','{"bulk":[value]}')
         t.cmd=[sys.executable,"-B","-I","-c",script,str(fx.ROOT),"solve",script]
         t.pool=[]
+        archive=getattr(request,"param",None)=="archive"
+        if archive:
+            (t.f.root/"new.cas.h5").write_text("155")
         parent=local.fr._hash(t.f.root/"new.cas.h5")
         for i,x in enumerate(["140","bad","170","104"]):
             p=t.f.root/("model%d.cas.h5"%i)
             p.write_text(x)
             t.pool.append(dict(case=p.name,sha256=local.fr._hash(p),parent_sha256=parent,
                           source="mock setup repair %d"%i,origin="NEW_FROM_PAPER",domain="metric"))
+        if archive:
+            t.pool=[t.pool[0],t.pool[2]]
+            t.doc["improvement"]["trial_policy"]="response-v1"
         t.doc["improvement"].update(corrections=t.pool)
+        if getattr(request,"param",None)=="short":
+            costs={item["sha256"]:dict(elapsed_s=1200 if i==3 else 5940,source="timed fixture",
+                prediction="recover defined report",falsifier="unchanged error")
+                for i,item in enumerate(t.pool)}
+            t.doc["improvement"].update(trial_policy="response-v1",trial_costs=costs)
         t.write()
         with patch.object(local,"command",return_value=t.cmd):
             report,t.folder=wf.run(t.task,True,True)
-        assert report["native_state"]=="FAILED"
+        assert report["native_state"]==("CLOSED" if archive else "FAILED")
         t.base,_=loop.history(t.f.root,local.selected(t.f.path)[0])
         assert t.base["submissions"]==1 and t.base["active_at_close"]==0
         synthetic_stop(t.f.root,t.base,t.proof)
@@ -188,3 +199,33 @@ def test_bad_parameter_attempt_continues():
             assert len(count)==3
     finally:
         t.doCleanups()
+
+
+@pytest.mark.parametrize("task",["short"],indirect=True)
+def test_frozen_shorter_trial_keeps_parent_deadline(task,monkeypatch):
+    from server import managed_job
+    t=task
+    monkeypatch.setattr(managed_job,"remaining",lambda end:2940*10**9)
+    with patch.object(local,"command",return_value=t.cmd) as launch:
+        result=loop.run(t.task,True)
+        assert result["state"]=="CONDITIONAL_PASS",result
+        assert launch.call_count==1
+        assert result["estimated_with_reserve_s"]==1200
+    base,rows=loop.history(t.f.root,local.selected(t.f.path)[0])
+    assert base==t.base and len(rows)==1
+    assert rows[0]["input_sha256"]==t.pool[3]["sha256"]
+    assert rows[0]["deadline_ns"]==base["deadline_ns"]
+
+
+@pytest.mark.parametrize("task",["archive"],indirect=True)
+def test_read_only_review_after_fluent_rollback(task):
+    from server.next_review import archive
+    with patch.object(local,"command",return_value=task.cmd):
+        result=loop.run(task.task,True)
+    assert result["state"]=="EXHAUSTED"
+    assert result["next_review"]["prior_outcome"]=="NO_IMPROVEMENT_IN_PROTECTED_OBJECTIVE"
+    with patch.object(local,"command",side_effect=AssertionError):
+        replay=archive(task.task)
+    assert replay["retained"]==task.pool[0]["sha256"]
+    assert replay["attempts"][-1]["decision"]=="REVERT"
+    assert replay["execution_authorized"] is False and len(replay["jobs"])==3

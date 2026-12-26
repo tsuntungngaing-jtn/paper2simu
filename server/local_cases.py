@@ -84,11 +84,11 @@ def stage(parent, folder, plan):
         from .vendor_connect import PC7, PC8
         import socket
         version = plan.get("version") or {PC7:"24.2", PC8:"23.1.0"}.get(socket.gethostname().upper())
-        if version not in ("24.2", "23.1", "23.1.0"):
-            raise ValueError("expected a prepared Fluent 24.2 or 23.1 case")
+        if version not in ("25.2", "24.2", "23.1", "23.1.0"):
+            raise ValueError("expected a prepared Fluent 25.2, 24.2 or 23.1 case")
         plan["version"] = version
         if (plan.get("duct") is not None or plan.get("profile") is not None):
-            if version == "24.2" or plan.get("profile") != duct231.PROFILE:
+            if version in ("24.2","25.2") or plan.get("profile") != duct231.PROFILE:
                 raise ValueError("duct profile mismatch")
             plan.setdefault("reports", duct231.REPORTS)
         source = (parent / plan["case"]).resolve(strict=True)
@@ -156,7 +156,8 @@ def claim(db, plan):
             or previous.get("job_root_pid") or previous["state"] not in ("FAILED","PREPARING")):
             db.commit()
             return previous, False
-        if previous["state"]=="PREPARING" or previous.get("guard"):
+        if (previous["state"]=="PREPARING" or previous.get("guard")
+                or (previous.get("workflow_owner") and previous.get("launch_attempted") is not False)):
             db.commit()
             return previous, False
     pid = os.getpid()
@@ -209,20 +210,54 @@ def _receipt(path, row):
     return fr._read_receipt(path, row)
 
 
+def phase(row,name):
+    if row.get("workflow_owner") and row["solver"]=="comsol":
+        row.setdefault("native_phases",[]).append(dict(stage=name,at_ns=time.time_ns()))
+
+
+def build_observations(folder,row):
+    """Progress log is diagnostic only. It never authorizes release or a retry."""
+    try:
+        for path in folder.glob("comsol-*/progress.log"):
+            if path.resolve()!=path:
+                continue
+            with path.open("rb") as stream:
+                stream.seek(max(0,path.stat().st_size-8192))
+                tail=stream.read(8192).decode("utf8","ignore").lower()
+            for stage,words in (("GEOMETRY_OBSERVED",("geometry","几何")),("MESH_OBSERVED",("mesh","网格"))):
+                if any(word in tail for word in words) and not any(
+                        e["stage"]==stage for e in row.get("native_phases",())):
+                    phase(row,stage)
+                    return True
+    except OSError:
+        pass
+    return False
+
+
 def supervise(job, folder, row, persist, *, watch_factory=Watch):
     from .clinic_guard import Guard
+    from . import managed_job
+    independent = row.get("workflow_owner") and row["solver"] == "comsol"
     watch = watch_factory(job, row)
     guard = None
     fresh = None
     try:
         if "revision_of" in row:
             guard=Guard(job,row,watch.end)
+            phase(row,"GUARD_BOUND")
             persist()
+        managed_job.check_open()
         job.resume()
+        next_observation=0
         while True:
+            managed_job.check_open()
             active = job.active()
             if not active:
                 break
+            if independent and row["state"]=="PREPARING" and time.monotonic()>=next_observation:
+                next_observation=time.monotonic()+1
+                if build_observations(folder,row):
+                    persist()
             if guard and guard.p.poll() is not None:
                 raise RuntimeError("independent guard stopped")
             if watch.stopped is not None:
@@ -236,27 +271,42 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
                 proof=gate()
                 if proof:row["authorization_sha256"]=proof
                 row["ready"] = ready
+                phase(row,"WORKER_HELD")
                 watch.arm()
                 if guard is None:
                     guard=Guard(job,row,watch.end)
+                    phase(row,"GUARD_BOUND")
                 guard.verify()
+                phase(row,"RELEASE_INTENT")
                 persist()  # durable before SOLVE/iterate, never repeat an uncertain release
                 if watch.remaining() <= 0:
                     raise TimeoutError("local case deadline")
                 if proof:gate()
                 guard.verify()
+                if independent:
+                    managed_job.arm(row, job, guard)
                 if watch.remaining()<=0:raise TimeoutError("late release")
+                managed_job.check_open()
                 fr.publish(folder/"release.json", dict(operation_id=row["operation_id"],
                                                        deadline_ns=row["deadline_ns"]))
                 row["release_published_ns"]=time.time_ns()
+                if independent:
+                    phase(row,"RELEASE_PUBLISHED")
+                    persist()
             if row["submissions"] and "returned" not in row and (folder/"returned.json").exists():
                 returned = _receipt(folder/"returned.json", row)
                 row.update(returned=returned, state="SAVING")
                 if returned.get("iteration_source") == "session-v1":
                     from .fluent_trace import bind
                     row["stream_binding"] = bind(row)
+                phase(row,"SOLVE_RETURNED")
                 persist()
                 fr.publish(folder/"settled.json", {"recorded":True})
+            if (independent and "returned" in row and "independent_pid" not in row
+                    and (folder/"reader-ready.json").exists()):
+                managed_job.admit_reader(row, folder, job, guard)
+                phase(row,"READER_BOUND")
+                persist()
             if (row["solver"] == "fluent" and "returned" in row and fresh is None
                     and (folder/"readback.json").exists()):
                 fresh = fr.observe_reopen(job,folder,row["ready"]["pid"])
@@ -280,6 +330,12 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
         else:
             from .comsol_java import read_results
             row["readback"] = read_results(Path(row["ready"]["folder"]))
+            if "time_contract" in row or "transient" in row["returned"]:
+                from .transient import check_final
+                check_final(row,folder)
+            if independent:
+                row["independent_sha256"] = managed_job.verify_reader(row)
+                phase(row,"INDEPENDENT_READBACK")
         if watch.remaining() <= 0:
             raise TimeoutError("local case deadline")
         row["state"] = "CLOSED"
@@ -294,12 +350,15 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
         if job.active():
             if guard and watch.remaining()<=guard.margin:
                 row.setdefault("stop_requested_ns",time.time_ns())
+            row["cleanup_reason"] = "deadline" if watch.stopped else "worker protocol cleanup"
             job.terminate()
         from .standalone import wait_empty
         wait_empty(job)
-        if watch.stopped is not None:
+        if job.active()==0:
             row['empty_observed_ns'] = time.time_ns()
         row.update(active_at_close=job.active(), exit_code=job.exit_code())
+        if row["active_at_close"]==0:
+            phase(row,"JOB_EMPTY")
         if guard:
             try:guard.close()
             finally:
@@ -309,12 +368,18 @@ def supervise(job, folder, row, persist, *, watch_factory=Watch):
 
 def execute(db, parent, storage, plan):
     from .windows_job import OwnedJob
+    if "transient" in plan:
+        from .transient import contract
+        contract(plan)
     row, new = claim(db, plan)
     if not new:
         return replay_receipt(parent,plan,row)
     try:
         folder = Path(tempfile.mkdtemp(dir=storage, prefix="run-")).resolve()
         row["folder"] = str(folder)
+        if "transient" in plan:
+            from .science_workflow import digest
+            row["time_contract"]=digest(plan["transient"])
         row["input_sha256"] = stage(parent,folder,plan)
         from .science_workflow import digest
         pin = parent / ".paper2simu-science" / digest(list(identity(plan)[:2]))[:24] / "submitted.json"
@@ -322,9 +387,26 @@ def execute(db, parent, storage, plan):
             if "approval_key" in json.loads(pin.read_bytes()) and os.getenv("P2S_R4")!="1":
                 raise ValueError("HOLD_APPROVAL R4 required")
             row["science_snapshot_sha256"] = fr._hash(pin)
-        job = OwnedJob(command("solve"), str(folder), before_create=lambda:None)
+        from .managed_job import binding
+        scope = binding.get()
+        if scope:
+            scope.claim(row, plan, parent)
+            row["launch_attempted"] = False
+            if row["solver"]=="comsol":
+                phase(row,"SUPERVISOR_BOUND")
+                store(db,plan,row)
+        mode = "independent" if scope and row["solver"] == "comsol" else "solve"
+        cmd = command(mode)
+        if scope:
+            # A constructor failure need not mean CreateProcess never ran.
+            row["launch_attempted"] = True
+            if row["solver"]=="comsol":
+                phase(row,"CREATE_INTENT")
+                store(db,plan,row)
+        job = OwnedJob(cmd, str(folder), before_create=lambda:None)
         try:
             row.update(job_root_pid=job.pid, job_created=job.created_at)
+            phase(row,"JOB_CREATED")
             store(db,plan,row)
             supervise(job,folder,row,lambda:store(db,plan,row))
         finally:
@@ -338,6 +420,9 @@ def execute(db, parent, storage, plan):
             directory = Path(row["folder"])
             row["save_receipt_present"] = (directory/"saved.json").is_file()
             row["worker_logs"] = [str(p) for p in directory.glob("*-error.log")]
+            if row.get("workflow_owner"):
+                from .case_revision import _failure_evidence
+                row["failure"] = _failure_evidence(row,exc)
             if (row["state"] == "FAILED" and row.get("active_at_close") == 0
                     and row.get("returned") and row.get("submissions") == 1):
                 from .corrective import terminal_checkpoint
@@ -353,6 +438,10 @@ def execute(db, parent, storage, plan):
 
 
 def run(path, status=False):
+    from .managed_job import binding
+    owner = None if status else binding.get()
+    if owner:
+        owner.in_preflight = True
     env = os.environ
     # An inherited operator name alone does not assign this work to a site.
     if not status and (env.get("PAPER2SIMU_EXECUTION_PROFILE") == STRICT
@@ -360,6 +449,9 @@ def run(path, status=False):
                        or (env.get("PAPER2SIMU_COORDINATION_DB") and env.get("PAPER2SIMU_OPERATION_ID"))):
         raise ValueError("managed tasks retain their original route")
     path = Path(path).resolve(strict=True)
+    if not status:
+        from .fyp_managed import protect
+        protect(path.parent)
     plans = selected(path)
     if not status:
         from .clinic_approval import gate
@@ -388,4 +480,6 @@ def run(path, status=False):
             return rows
         db.execute("CREATE TABLE IF NOT EXISTS cases(paper TEXT,id TEXT,op TEXT,data TEXT,"
                    "PRIMARY KEY(paper,id), UNIQUE(paper,op))")
+        if owner:
+            owner.in_preflight = False
         return [execute(db,path.parent,storage,p) for p in plans]

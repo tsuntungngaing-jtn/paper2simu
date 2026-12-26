@@ -260,6 +260,9 @@ def materialize(root, folder, doc, report, plan, base, point, contract, note, bu
         raise ValueError("changed paper")
     if any(point[k]!=v for k,v in note["locked"].items()):
         raise ValueError("incomplete paper correction")
+    if note["method"]=="PHYSICAL_DISCOVERY":
+        from .physical_models import rebuild
+        return rebuild(root,folder,doc,report,plan,base,point,contract,note,build)
     numeric = note["method"]=="NUMERICAL_REBUILD"
     field = "iterations" if numeric else note["field"]
     item = dict(origin="NEW_FROM_PAPER", parent_sha256=base["input_sha256"],

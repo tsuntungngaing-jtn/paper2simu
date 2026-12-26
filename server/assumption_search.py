@@ -24,6 +24,9 @@ def loss(scores):
 
 
 def retain(best, trial):
+    from .numerical_verification import supported
+    if not supported(trial):
+        return False
     if best is None:
         return True
     old, new = best["residuals"], trial["residuals"]

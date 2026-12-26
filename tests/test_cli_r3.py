@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 from server import codex_location as c
 
+@patch.dict("os.environ", SystemRoot=os.environ.get("SystemRoot", "/nonexistent/windows"))
 class Priority(unittest.TestCase):
     def test_pin_does_not_switch(self):
         with tempfile.TemporaryDirectory() as d:

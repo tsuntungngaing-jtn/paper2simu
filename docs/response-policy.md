@@ -63,3 +63,25 @@ correction_entry 只表示是否进入纠偏函数。最终以 improvement.json 
 ## 9. 研究依据
 
 参考用户提供的 2026 年综述 DOI 10.3390/s26082504、10.1007/s11831-026-10552-4，以及对比实验 10.1016/j.conengprac.2026.106914。多保真方法的收益依赖成本和响应关系，因此本次未强制增加低保真求解。借鉴 Karpathy autoresearch 的固定评价、保留和回退。工程阈值为本项目启发式设定，三篇论文均未验证本项目阈值。
+
+
+## Read-only review and shorter trials
+
+A raw task requests response-v1 under `autonomy.trial_policy`. The top-level `trial_policy` is also recognized. The compiled ordinary task needs an existing grant, `revision.authorized`, the improvement plan and the frozen policy digest. Use the effective task returned by the build. A policy name alone grants nothing. Never backfill a missing snapshot.
+
+For a prepared correction pool only, the optional `improvement.trial_costs` maps an existing candidate SHA-256 to `elapsed_s` from a comparable full run including save and reopen, its `source`, a `prediction` and a `falsifier`. Freeze this before first submission. These are declared estimates, not independent runtime verification. Without complete evidence use the historical conservative estimate. An eligible distinct domain is preferred after a rejection. The cost plus reserve must fit strictly within the remaining budget. No candidate, permission, model or budget is created by estimating cost.
+
+When time or valid changes run out, inspect `next_review` and the immutable next-review request. Compare signed deviations and conditional physical scales, then verify selections from saved results. Unconfirmed convergence precludes fitting the affected result. A read-only request can be dispatched to two separate research calls when the frozen policy, original grant, agent settings and clocks allow. The second call challenges the first. Neither call can submit a job or change a target. A pending or unavailable agent leaves the evidence request for follow-up. No automatic new project round is authorized.
+
+For a case directory with a sealed original ledger and independently verified results, run `python -m server.next_review TASK_JSON` on the original task. This reads frozen metrics, parent and revision receipts and stored quantities. It prints a diagnostic summary without creating workflow records or opening a solver. It does not recover missing fields from native files or prove the identity of pressure selections. Unverified or incompatible history must be reconciled separately.
+
+
+## After the last prepared correction
+
+For an authorized ordinary response-v1 case, an improvement.corrections list supplies initial experiments. Keep max_revisions at until_deadline unless the original authorization expressly limits attempts. Do not infer a cap from list length. Prepare the paper, declared assumptions and supported reconstruction route before first submission. No new grant or time allowance is created. Existing explicit limits, stop evidence, signing and ownership still apply.
+
+After the last prepared observation the ordinary correction loop asks the read-only research agent to compare the paper, original scope, signed errors, hypothesis records, decisions, retained result and costs. It requests ranked single-input hypotheses with a frozen evidence identifier, prediction and falsifier. The agent may instead identify a missing check. The controller rejects unbound fields, locked changes, repeats, values outside the frozen range and candidates below a declared resolution. After rejection the next proposal must use another eligible field. The controller retains a score from an opaque prepared asset without inventing its parameter coordinates. It avoids changing its unmapped domain and reconstructs new points from a known baseline or measured coordinate.
+
+The existing builder records the asset and the existing case_revision transaction rechecks identity, ledger order, original clock and decision evidence before release. Independently reopened trials return to the same score and retention rules. Each new observation can trigger another research call. Replaying the same history consumes its stored decisions without new research or submission. If no field is eligible, the research output is diagnostic only. The report records research_summary, decisions, the best measured result and any blocker. RESEARCH_PENDING on preview does not launch an agent or a solve. A missing researcher or unsupported build is reported separately.
+
+Run `python -m pytest tests/test_seed_research.py -q` on Windows for isolated regression with a synthetic vendor and researcher. The fixture exercises the ordinary case and workflow entry points. No result from this fixture is a commercial solver receipt.

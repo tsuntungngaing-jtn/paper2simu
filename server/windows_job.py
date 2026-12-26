@@ -4,20 +4,31 @@ import subprocess
 import ctypes as ct
 from ctypes import wintypes as wt
 
-import win32api
-import win32con
-import win32event
-import win32file
-import win32job
-import win32process
-import pywintypes
+import os
 
-ATOMIC_JOB_ASSIGNMENT = True
+# Keep the module importable for portable validation and offline clients.
+# Windows is still the only platform allowed to own or release a solver.
+if os.name == "nt":
+    import win32api
+    import win32con
+    import win32event
+    import win32file
+    import win32job
+    import win32process
+    import pywintypes
+
+ATOMIC_JOB_ASSIGNMENT = os.name == "nt"
+
+
+def require_windows():
+    if os.name != "nt":
+        raise OSError("Native Windows Job support required")
 
 
 @contextmanager
 def lock_input(path):
     """Keep the reviewed snapshot readable while denying write and replacement."""
+    require_windows()
     handle = win32file.CreateFile(
         str(path), win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None,
         win32con.OPEN_EXISTING, win32con.FILE_ATTRIBUTE_NORMAL, None,
@@ -30,6 +41,7 @@ def lock_input(path):
 
 def create_in_job(command, cwd, job):
     """Assign at CreateProcess time; no unowned suspended-process interval."""
+    require_windows()
     class SI(ct.Structure):
         _fields_ = [('cb',wt.DWORD),('reserved',wt.LPWSTR),('desktop',wt.LPWSTR),
                     ('title',wt.LPWSTR)] + [(n,wt.DWORD) for n in
@@ -72,6 +84,7 @@ def create_in_job(command, cwd, job):
 
 def process_identity(pid):
     """Return the live process birth time, with absence distinct from probe error."""
+    require_windows()
     try:
         handle = win32api.OpenProcess(
             win32con.PROCESS_QUERY_INFORMATION | win32con.SYNCHRONIZE, False, pid,
@@ -92,6 +105,7 @@ def process_identity(pid):
 
 class OwnedJob:
     def __init__(self, command, cwd, *, before_create):
+        require_windows()
         self.job = win32job.CreateJobObject(None, "")
         self.process = self.thread = None
         try:

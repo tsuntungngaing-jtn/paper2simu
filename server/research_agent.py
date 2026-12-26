@@ -35,7 +35,7 @@ with p("prompt.txt").open("rb") as data:
     try:
         result=subprocess.run([sys.argv[1],"exec","--ignore-user-config","--ephemeral",
       "--skip-git-repo-check","--sandbox","read-only","-c","features.shell_tool=false",
-      *[arg for file in sorted(p(".").glob("page*.png")) for arg in ("-i",str(file))],"--output-schema","schema.json","-o","answer.json","-"],stdin=data,
+      *[arg for file in sorted(p(".").glob("page*.png"),key=lambda f:int(f.stem[4:])) for arg in ("-i",str(file))],"--output-schema","schema.json","-o","answer.json","-"],stdin=data,
       stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
     except OSError as err:
         p("child.error").write_text("CLI start: "+str(err),encoding="utf8")
@@ -46,9 +46,9 @@ with p("prompt.txt").open("rb") as data:
 """
 
 
-def consult(payload, until, *, prompt=PROMPT, schema=SCHEMA, images=()):
+def consult(payload, until, *, prompt=PROMPT, schema=SCHEMA, images=(), watch_end_tick=None):
     try:
-        return _consult(payload,until,prompt=prompt,schema=schema,images=images)
+        return _consult(payload,until,prompt=prompt,schema=schema,images=images,watch_end_tick=watch_end_tick)
     except Exception as exc:
         # A Windows sharing failure during TemporaryDirectory cleanup can mask the
         # original research deadline. Keep both failures; never consume a late answer.
@@ -67,8 +67,10 @@ def consult(payload, until, *, prompt=PROMPT, schema=SCHEMA, images=()):
             exc.add_note(context)
         raise
 
-def _consult(payload, until, *, prompt=PROMPT, schema=SCHEMA, images=()):
+def _consult(payload, until, *, prompt=PROMPT, schema=SCHEMA, images=(), watch_end_tick=None):
     """Keep the agent and its children separate from the native Job and inside the deadline."""
+    from .managed_job import check_open
+    check_open()
     from .windows_job import OwnedJob
     from .case_revision import RemainingWatch
     from .codex_location import locate
@@ -90,21 +92,28 @@ def _consult(payload, until, *, prompt=PROMPT, schema=SCHEMA, images=()):
             (path/("page%d.png"%i)).write_bytes(data)
         job = OwnedJob([sys.executable,"-I","-B","-c",WORKER,exe],tmp,before_create=lambda:None)
         try:
-            watch = RemainingWatch(job,dict(deadline_ns=until))
+            timer=dict(deadline_ns=until)
+            if watch_end_tick is not None:
+                timer["watch_end_tick"]=watch_end_tick
+            watch = RemainingWatch(job,timer) if until is not None else None
             try:
-                if watch.remaining()<=0:
+                check_open()
+                if watch and watch.remaining()<=0:
                     raise TimeoutError("no agent time")
                 job.resume()
-                while job.active() and watch.remaining()>0:
+                while job.active() and (not watch or watch.remaining()>0):
+                    check_open()
                     time.sleep(.05)
-                if watch.stopped or watch.remaining()<=0:
+                check_open()
+                if watch and (watch.stopped or watch.remaining()<=0):
                     raise TimeoutError("research deadline")
                 if job.exit_code()!=0:
                     diag=path/"child.error"
                     raise RuntimeError(diag.read_text("utf8") if diag.exists() else "Owned Python worker exit "+str(job.exit_code()))
                 return wf.read(path/"answer.json")
             finally:
-                watch.close()
+                if watch:
+                    watch.close()
         finally:
             job.close()
 
@@ -116,6 +125,10 @@ def validate_answer(answer):
         or not 0<len(answer["query"].strip())<=512 or not answer["reason"].strip()
         or answer["action"] not in ("default","trial")):
         raise ValueError("invalid agent response")
+
+class ConsultationFailed(RuntimeError):
+    """A required consultation did not produce a validated response."""
+
 
 def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,replay):
     latest = out["history"][-1]
@@ -184,6 +197,13 @@ def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,
         cache=folder/("agent-"+key+".json")
     else:
         note['round_review']=review
+    from .managed_job import recovery
+    clock=recovery()
+    tick=clock["end_tick"] if clock else outcome_report.get("watch_end_tick")
+    def consult_case(payload,deadline,**kwargs):
+        if tick is not None:
+            kwargs["watch_end_tick"]=tick
+        return consult(payload,deadline,**kwargs)
     if cache.exists():
         record = wf.read(cache)
         if record["request"]!=key:
@@ -197,7 +217,7 @@ def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,
         try:
             if doc["improvement"].get("research_agent",True) is not True:
                 raise OSError("offline task")
-            deadline=min(until,time.time_ns()+120_000_000_000)
+            deadline=until
             if r4.enabled():
                 ask=PROMPT+" Compare prior prediction to actual evidence and selected asset, state what changed, whether the previous hypothesis held, and the next discriminating check in reason. Do not treat a suggestion as execution. "
                 if scoped:
@@ -205,13 +225,13 @@ def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,
                     schema=dict(SCHEMA,required=SCHEMA["required"]+["controller_decision"],
                         properties=dict(SCHEMA["properties"],controller_decision=dict(type="string",enum=choices)))
                     ask+=" Explicit controller_decision overrides default. USE_PROPOSAL only for a supported suggested action which should run now. If extraction, window, units or weighting need checking first use CHECK_MEASUREMENT, otherwise HOLD when unsupported. Use ALTERNATIVE only with action trial and a supported replacement. For all others use action default. "
-                    answer=dict(consult(data,deadline,prompt=ask,schema=schema))
+                    answer=dict(consult_case(data,deadline,prompt=ask,schema=schema))
                     record["controller_decision"]=answer.pop("controller_decision","HOLD")
                 else:
-                    answer=consult(data,deadline,prompt=ask)
+                    answer=consult_case(data,deadline,prompt=ask)
                 record["iteration_review"]=data["iteration_review"]
             else:
-                answer=consult(data,deadline)
+                answer=consult_case(data,deadline)
             validate_answer(answer)
             record["answer"] = answer
         except (OSError,ValueError,RuntimeError,OverflowError) as exc:
@@ -220,7 +240,7 @@ def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,
                     out["research_failure"]=dict(kind=type(exc).__name__,
                         detail=str(exc)[:400] if isinstance(exc,(TimeoutError,PermissionError)) else type(exc).__name__,
                         deadline_ns=until)
-                raise RuntimeError("Required Codex consultation failed") from exc
+                raise ConsultationFailed("Required Codex consultation failed") from exc
             record.update(mode="LOCAL_RULES",error=str(exc)[:160],
                           answer=dict(action="default",field="",value=0,
                                       query=review["query"],
@@ -250,7 +270,7 @@ def respond(root,doc,folder,outcome_report,note,out,point,method,contract,until,
             return None,"HOLD_AGENT_REVIEW"
     if allow and "design" in note:
         from .evidence_review import reconsider
-        critique,reply = reconsider(folder,record,follow,data,until,replay,consult)
+        critique,reply = reconsider(folder,record,follow,data,until,replay,consult_case)
         note["agent"]["critique"] = critique
         note["agent"]["effective"] = reply
     if reply["action"]=="trial":

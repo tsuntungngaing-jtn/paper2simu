@@ -20,6 +20,43 @@ PC9 = _assigned("a915f298fe7342b2eb46178aea04061224ecaf744a4118dfdf47d12e6f772b1
 V231 = r"C:\ANSYS2023\ANSYS Inc\v231\fluent\ntbin\win64\fluent.exe"
 
 
+def isolated_api():
+    """Inspect the actual worker interpreter without loading a solver or user site."""
+    probe = ("from importlib.metadata import version; "
+             "print(version('ansys-fluent-core'))")
+    try:
+        result = subprocess.run([sys.executable,"-I","-B","-c",probe],
+                                capture_output=True,text=True,timeout=15)
+    except (OSError,subprocess.TimeoutExpired) as exc:
+        return dict(api=None,error=[str(exc)])
+    if result.returncode:
+        return dict(api=None, error=result.stderr.strip().splitlines()[-1:] or ["probe failed"])
+    return dict(api=result.stdout.strip())
+
+
+def inventory(root=None):
+    # Installation discovery is never a site assignment, registration or grant.
+    from . import standalone
+    data = dict(enrollment="NOT_CHECKED",license="NOT_CHECKED",candidates=[])
+    if sys.platform!="win32":
+        return data
+    try:
+        install=standalone.discover(root)
+        data["candidates"].append(dict(solver="comsol",route="java",root=str(install),
+            version=".".join(map(str,standalone.version(install)))))
+    except (OSError,ValueError,ImportError) as exc:
+        data["java_error"]=str(exc)
+    for code,version in (("252","25.2"),("242","24.2"),("231","23.1.0")):
+        folder=os.getenv("AWP_ROOT"+code)
+        if folder and Path(folder).is_absolute() and (Path(folder)/"fluent/ntbin/win64/fluent.exe").is_file():
+            from .clinic_urf import PROFILES
+            data["candidates"].append(dict(solver="fluent",root=folder,version=version,
+                                            required_api=PROFILES[version][1]))
+    if any(c["solver"]=="fluent" for c in data["candidates"]):
+        data["isolated_worker"]=isolated_api()
+    return data
+
+
 def describe(root=None):
     host = socket.gethostname().upper()
     detail = dict(host=host, python=sys.executable, project=str(Path(__file__).resolve().parents[1]),
@@ -45,7 +82,9 @@ def describe(root=None):
                           selection="EXPLICIT_ROOT" if root else
                                     "COMSOL_ROOT" if selected else "AUTO_DISCOVERED")
     else:
-        detail["route"] = "UNMAPPED"
+        detail.update(inventory(root))
+        detail["route"] = "DISCOVERED" if detail["candidates"] else "UNMAPPED"
+        detail["next_action"]="verify host enrollment and use managed_stdio workflow_run"
     return detail
 
 
@@ -156,7 +195,7 @@ def main(args):
     if not args.open:
         print(json.dumps(route,indent=2))
         return 0
-    if route["route"] == "UNMAPPED" or (route["route"] == "java" and not route["root"]):
+    if route["route"] in ("UNMAPPED","DISCOVERED") or (route["route"] == "java" and not route["root"]):
         print(json.dumps(route),file=sys.stderr)
         return 2
     from .windows_job import OwnedJob

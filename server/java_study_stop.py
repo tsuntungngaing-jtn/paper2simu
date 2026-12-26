@@ -7,6 +7,7 @@ import socket
 import time
 import uuid
 
+from . import managed_job
 from . import local_cases as lc
 from .case_revision import RemainingWatch
 from .improve_case import history
@@ -45,16 +46,30 @@ class _FixtureWatch(RemainingWatch):
             raise ValueError("insufficient time or unowned test")
         row["members"] = members
         row["deadline_ns"] = min(row["deadline_ns"], time.time_ns()+14*10**9)
-        # Keep original monotonic ceiling. Watch polls both deadlines.
+        self.end = min(self.end, time.perf_counter_ns()+14*10**9)
         super().arm()
 
 
 def _observe(folder, row):
     ready = row["ready"]
     directory = Path(ready["folder"]).resolve(strict=True)
+    guard=row.get("guard",{})
+    receipt=guard.get("receipt",{})
+    cutoff=row["deadline_ns"]
+    if guard.get("state")=="DEADLINE":
+        if (receipt.get("reason")!="DEADLINE" or receipt.get("terminated") is not True
+                or guard["job_root_pid"]!=row["job_root_pid"]
+                or receipt["request_ns"]!=row["stop_requested_ns"]
+                or guard["deadline_ns"]!=cutoff or not 0<=guard["margin_ns"]<=2*10**9
+                or any(receipt[k]!=guard[k] for k in ("token","pid","deadline_ns","end_tick","margin_ns"))
+                or read(folder/("guard-"+guard["token"]+".json"))!=receipt):
+            raise ValueError("unverified guard stop")
+        cutoff-=guard["margin_ns"]
+    elif guard and guard.get("state")!="DISARMED":
+        raise ValueError("unexpected stop cause")
     if (directory.parent != folder or row["submissions"] != 1
             or row.get("exit_code") != 124 or row.get("active_at_close") != 0
-            or row.get("stop_requested_ns", 0) < row["deadline_ns"]
+            or row.get("stop_requested_ns", 0) < cutoff
             or ready["java_pid"] not in row["members"] or ready["pid"] not in row["members"]
             or (folder/"returned.json").exists() or "returned" in row):
         raise ValueError("unconfirmed Java stop")
@@ -66,6 +81,29 @@ def _observe(folder, row):
     if len(steps)<2 or not 0 < int(steps[0]) < int(steps[-1]):
         raise ValueError("no advancing native transient steps")
     return int(steps[-1]), hashlib.sha256(data).hexdigest()
+
+
+def _approval(path,source,plan,base,recovery):
+    from . import clinic_approval as approvals, uncertainty_plan as r4
+    fixture = _fixture()
+    root=path.parent
+    if r4.enabled() or base.get("authorization_sha256"):
+        from .science_workflow import digest
+        directory = root/".paper2simu-science"/digest(list(lc.identity(plan)[:2]))[:24]
+        pin = directory/"submitted.json"
+        original = read(pin)
+        if (not r4.enabled() or not original.get("approval_key")
+                or approvals.sha(path) != original.get("approved_task_sha256")
+                or approvals.sha(pin) != base.get("science_snapshot_sha256")):
+            raise ValueError("HOLD_APPROVAL signed baseline needed")
+        research = read(directory/("r4-"+original["approval_key"]+".json"))
+        def signed():
+            return approvals.authorize(path,directory,research,"STOP_DRILL",root/plan["recipe"],source,
+                dict(input=base["input_sha256"],deadline=base["deadline_ns"],snapshot=approvals.sha(pin),
+                     fixture_sha256=hashlib.sha256(fixture.encode()).hexdigest(),
+                     **({"recovery_clock":recovery} if recovery else {})))
+        return signed
+    return None
 
 
 def ensure(path):
@@ -84,10 +122,16 @@ def ensure(path):
     if source.parent != root or lc.identity(plan) != lc.identity(doc) or plan["solver"] != "comsol":
         raise ValueError("expected matching COMSOL study")
     with revision_owner(root, plan, True):
-        if (root/req["stop_receipt"]).is_file():
+        if managed_job.stop_path(root,req["stop_receipt"]).is_file():
             return  # case_revision.request independently validates at each submission
         base, children = history(root, plan)
-        if (not base or base["state"]!="CLOSED" or base["submissions"] != 1 or children
+        from .managed_job import check_drill
+        check_drill(path, base)
+        recovery=managed_job.recovery()
+        if recovery:
+            for child in children:
+                managed_job.binding.get().check(child,base)
+        if (not base or base["state"]!="CLOSED" or base["submissions"] != 1 or (children and not recovery)
                 or base["active_at_close"] != 0 or base["exit_code"] != 0
                 or base["plan_sha256"] != lc.fr.content_digest(plan)
                 or base["input_sha256"] != lc.fr._hash(root/plan["recipe"])
@@ -98,21 +142,35 @@ def ensure(path):
             raise TimeoutError("insufficient remaining study time")
         from .windows_job import OwnedJob
         parent = {k:base[k] for k in KEYS}
-        folder = root/"stop-drill"
+        folder = managed_job.stop_path(root,req["stop_receipt"]).parent
+        if recovery:
+            parent["recovery_clock"]=recovery
+        from contextlib import nullcontext
+        permit=nullcontext()
+        fixture = _fixture()
+        signed=_approval(path,source,plan,base,recovery)
+        if signed:
+            from . import clinic_approval as approvals
+            permit=approvals.permit(source,signed(),signed)
         folder.mkdir()
         tag = "test-only-"+uuid.uuid4().hex
         lc.fr.publish(folder/"parent.json", dict(parent, fixture=tag, started=time.time_ns()))
-        (folder/"fixture.java").write_text(_fixture(), encoding="utf8")
+        (folder/"fixture.java").write_text(fixture,newline="", encoding="utf8")
         test = dict(solver="comsol", paper="fixture-only", case_id=tag, operation_id=tag,
                     recipe="fixture.java", root=plan.get("root"))
         stamp = lc.stage(folder, folder, test)
-        row = dict(operation_id=tag, solver="comsol", case_sha256=stamp,
+        if stamp != hashlib.sha256(fixture.encode()).hexdigest():
+            raise ValueError("changed Java stop fixture")
+        row = dict(operation_id=tag, solver="comsol", case_sha256=stamp, folder=str(folder),
                    submissions=0, deadline_ns=limit)
+        if "watch_end_tick" in base:
+            row["watch_end_tick"] = managed_job.ceiling(base)
         job = OwnedJob(lc.command("solve"), str(folder), before_create=lambda:None)
         try:
             row.update(job_root_pid=job.pid, job_created=job.created_at)
             try:
-                lc.supervise(job, folder, row, lambda:None, watch_factory=_FixtureWatch)
+                with permit:
+                    lc.supervise(job, folder, row, lambda:None, watch_factory=_FixtureWatch)
             except TimeoutError as exc:
                 if not row.get("stop_requested_ns") or not row.get("submissions"):
                     raise ValueError("no independent iteration stop") from exc
@@ -130,3 +188,31 @@ def ensure(path):
         log = folder/"observed-stop.json"
         lc.fr.publish(log,audit)
         lc.fr.publish(folder/"stop.json",dict(audit,log=log.name,log_sha256=lc.fr._hash(log)))
+
+def verify_recovery_stop(ref,proof,base):
+    """Only an observed, current-boot drill can precede a recovered revision."""
+    clock=managed_job.recovery()
+    folder=ref.parent
+    row=read(folder/"capability.json")
+    start=read(folder/"parent.json")
+    owner=managed_job.binding.get()
+    source=owner.root/read(owner.task)["plan"]
+    signed=_approval(owner.task,source,owner.plan,base,clock)
+    if signed and signed()!=row.get("authorization_sha256"):
+        raise ValueError("changed stop authorization")
+    stamp=hashlib.sha256(_fixture().encode()).hexdigest()
+    if (row["case_sha256"]!=stamp or not all(lc.fr._hash(folder/name)==stamp
+            for name in ("fixture.java","NativeRecipe.java"))
+            or read(folder/"ready.json")!=row["ready"]
+            or read(folder/"release.json")!=dict(operation_id=row["operation_id"],deadline_ns=row["deadline_ns"])):
+        raise ValueError("changed drill evidence")
+    expected=dict({key:base[key] for key in KEYS},recovery_clock=clock)
+    if (not clock or ref.resolve()!=ref or proof.get("recovery_clock")!=clock
+            or start!=dict(expected,fixture=proof["job_id"],started=start["started"])
+            or not clock["utc_ns"]<=start["started"]<=row["release_published_ns"]<=row["stop_requested_ns"]<clock["deadline_ns"]
+            or row["operation_id"]!=proof["job_id"] or row["folder"]!=str(folder)
+            or row["watch_end_tick"]!=clock["end_tick"] or row!=proof["fixture"]
+            or row["guard"]["state"]!="DEADLINE" or row["guard"]["end_tick"]>clock["end_tick"]
+            or read(folder/"observed-stop.json")!={k:v for k,v in proof.items() if k not in ("log","log_sha256")}
+            or _observe(folder,row)!=(proof["iteration"],proof["progress_sha256"])):
+        raise ValueError("unverified reboot stop")

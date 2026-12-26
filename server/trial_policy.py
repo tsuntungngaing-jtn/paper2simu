@@ -4,8 +4,19 @@ from math import isfinite
 VERSION = "response-v1"
 
 
+def local_pivot(cfg):
+    return (cfg.get("trial_policy")==VERSION and cfg.get("evidence_pivot") is True
+            and cfg.get("pivot_strategy")=="source-response-v1" and "research_agent" not in cfg
+            and not cfg.get("corrections"))
+
+
 def enabled(doc):
     return doc.get("improvement", {}).get("trial_policy") == VERSION
+
+
+def requested(doc):
+    return (doc.get("autonomy",{}).get("trial_policy")==VERSION
+            or doc.get("trial_policy")==VERSION or enabled(doc))
 
 
 def continuation(doc, report, execute):
@@ -47,8 +58,16 @@ def route(valid, best, bounds, history, config):
     flat = span <= .005 * scale
     volatile = span >= .25 * scale
     info.update(relative_span=span/scale, stalled=stalled)
+    if (local_pivot(config) and history[-1].get("axis")
+            and history[-1].get("decision")=="REVERT"):
+        return None, dict(info,route="review_definition",trigger="rejected_axis",
+                          rejected_axis=history[-1]["axis"],
+                          next_check="Restore incumbent and test a different supported axis")
     if not stalled:
         return None, dict(info, route="continue_improving")
+    if flat and local_pivot(config):
+        return None, dict(info, route="review_definition", trigger="flat_stalled",
+                          next_check="Recheck saved scores and identify an independent source-backed response")
     center = best["point"]
     # A signed bracket on one comparable axis is more informative than a wide gap.
     if len(bounds)==1 and "property_case" not in bounds:

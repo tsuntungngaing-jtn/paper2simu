@@ -44,6 +44,15 @@ def native_artifact(path):
                 native_interval="UNVERIFIED")
 
 
+def license_sources(root):
+    """Report only source hints inherited by the Java runner. Never open license files."""
+    from scripts.check_comsol_java import java_environment
+    env=java_environment(root)
+    hints=[name for name in ("LMCOMSOL_LICENSE_FILE","LM_LICENSE_FILE") if env.get(name)]
+    return dict(environment_names=hints,default_file_present=(Path(root)/"license"/"license.dat").is_file(),
+                license_type="UNVERIFIED",resource_admission="UNVERIFIED",query_performed=False)
+
+
 def license_status(root, expected_sha, target, *, runner=subprocess.run):
     """Fixed documented lmstat query, only for an actual authorized FlexNet target."""
     root = Path(root)
@@ -73,7 +82,10 @@ def license_status(root, expected_sha, target, *, runner=subprocess.run):
                 "resource_admission": "UNVERIFIED"}
     # Preserve raw response locally; do not parse a zero exit or an empty
     # usage list into an allocation, exclusive seat, or released remote job.
-    return {"status": "QUERY_RETURNED" if result.returncode == 0 else "QUERY_FAILED",
+    no_server=bool(re.search(rb"(?i)no SERVER lines|(?:licensing error|FlexNet error)\s*:\s*-13\b",
+                             result.stdout+b"\n"+result.stderr))
+    return {"status": "QUERY_RETURNED" if result.returncode == 0 and not no_server else "QUERY_FAILED",
+            "diagnostic":"NO_SERVER_IN_QUERIED_TARGET" if no_server else "UNVERIFIED",
             "utility": observed, "exit_code": result.returncode,
             "stdout_sha256": hashlib.sha256(result.stdout).hexdigest(),
             "stderr_sha256": hashlib.sha256(result.stderr).hexdigest(),

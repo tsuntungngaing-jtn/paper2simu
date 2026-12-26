@@ -9,16 +9,26 @@ from .science_report import replace
 
 
 def compile_task(path, policy=None):
-    path=path.resolve(strict=True)
+    from .score_binding import compile_scores
+    path=compile_scores(path)
     doc=wf.read(path)
     if not doc.get("plan") or doc.get("environment_block"):
         return path
     if policy is None and not (doc.get("revision",{}).get("authorized") is True
                                or doc.get("autonomy",{}).get("authorized") is True):
         return path
-    from .trial_policy import VERSION
-    adaptive = (doc.get("autonomy", {}).get("trial_policy") == VERSION
+    from .trial_policy import VERSION, requested
+    adaptive = (requested(doc)
                 and not doc.get("prepared_study") and not doc.get("calibration_plan"))
+    if adaptive:
+        # Resolve a split build back to its frozen task. Never retrofit a submitted case.
+        folder=path.parent/".paper2simu-science"/wf.digest(list(local_cases.identity(doc)[:2]))[:24]
+        if (folder/"submitted.json").exists() and not wf.read(folder/"submitted.json").get("trial_policy_sha256"):
+            return path
+        if doc.get("ordinary_recovery") and doc.get("improvement",{}).get("trial_policy")==VERSION:
+            return path
+        if doc.get("improvement") and not doc.get("autonomy",{}).get("trial_policy") and not doc.get("trial_policy"):
+            return path
     if not adaptive and not policy and not doc.get("prepared_study") and doc.get("improvement") and not doc.get("controls"):
         return path
     root=path.parent
@@ -70,8 +80,10 @@ def entries(path,spec):
 
 def one(path,execute,built,policy=None):
     # Split build / execute uses the same derived task as a combined first run.
-    from .trial_policy import VERSION
-    split = (execute or built) and wf.read(path).get("autonomy", {}).get("trial_policy") == VERSION
+    from .trial_policy import requested
+    from .score_binding import compile_scores
+    path=compile_scores(path)
+    split = (execute or built) and requested(wf.read(path))
     if (execute and built) or split:
         from .paper_study import bootstrap
         path=compile_task(bootstrap(path) if execute and built else path,policy)
@@ -85,6 +97,8 @@ def one(path,execute,built,policy=None):
         from .trial_policy import continuation
         follow=dict(state="DIAGNOSE",reason=continuation(wf.read(path),result,execute),
                     actions=result.get("next",[]))
+        from .next_review import attach
+        attach(folder,wf.read(path),result,follow,execute)
     return result,folder,follow,path
 
 
@@ -117,18 +131,32 @@ def ledger_rows(path):
             raise ValueError("case identity changed")
         rows = [base]
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_revisions'").fetchone():
-            for paper, case, data in db.execute("SELECT paper,case_id,data FROM case_revisions ORDER BY rowid"):
+            # Legacy campaign tables have no separate asset key. They can be
+            # observed but cannot establish the managed pre-create barrier.
+            keyed=any(col[1]=="input_sha256" for col in db.execute("PRAGMA table_info(case_revisions)"))
+            query=("SELECT paper,case_id,input_sha256,data FROM case_revisions ORDER BY rowid" if keyed else
+                   "SELECT paper,case_id,NULL,data FROM case_revisions ORDER BY rowid")
+            for paper, case, asset, data in db.execute(query):
                 child = json.loads(data)
-                if (paper, case) != key[:2] or local_cases.identity(child)[:2] != key[:2]:
+                if ((paper, case) != key[:2] or local_cases.identity(child)[:2] != key[:2]
+                        or (keyed and (not asset or child.get("input_sha256")!=asset))
+                        or (not keyed and "launch_phase" in child)):
                     raise ValueError("revision identity changed")
                 rows.append(child)
         return rows
 
 
-def clear_to_advance(path,*,reconciled_source=None):
+def clear_to_advance(path,*,reconciled_source=None,comparison=None):
     import sqlite3
     try:
-        for row in ledger_rows(path):
+        rows = ledger_rows(path)
+        if len(rows)==1 and rows[0].get("state")=="SUBMITTED" and path.parent.parent.name==".paper2simu-comparisons":
+            from .comparison_audit import for_task
+            receipt = for_task(path)
+            if comparison is not None:
+                comparison.update(receipt)
+            return True
+        for row in rows:
             if row.get("state")=="RECONCILED_CONTINUATION":
                 from .recovery import digest
                 proof=row.get("continuation") or {}
@@ -146,7 +174,9 @@ def clear_to_advance(path,*,reconciled_source=None):
                 if type(active) is not int or active != 0:
                     return False
         return True
-    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+        if comparison is not None:
+            comparison.update(reason=type(exc).__name__+": "+str(exc))
         return False
 
 
@@ -226,14 +256,27 @@ def run(path,spec,execute,built):
             key=str(item.relative_to(root))
             pending_here = key in holds
             missing = pending_here and not (item.parent/".paper2simu-local/cases.sqlite3").is_file()
-            if missing or not clear_to_advance(item):
+            comparison = {}
+            prior_proof = report.get("nonoverlap",{}).get(key)
+            if (missing or not clear_to_advance(item,comparison=comparison)
+                    or (prior_proof and prior_proof != comparison)):
                 report["current"]=key
                 report["pending"]=holds.setdefault(key, dict(state="LEDGER_UNCERTAIN",task=key))
+                if comparison.get("reason"):
+                    report["pending"]["reason"] = comparison["reason"]
+                elif prior_proof and prior_proof != comparison:
+                    report["pending"]["reason"] = "comparison proof changed"
                 save("RECONCILE_ACTIVE")
                 return 2
             if pending_here:
                 holds.pop(key)
                 report.pop("pending",None)
+            if comparison:
+                # An already consumed sibling can never be submitted by campaign.one.
+                report.setdefault("nonoverlap",{})[key] = comparison
+                report["results"][key]=dict(**comparison,acceptable=False,task=key)
+                save("ADVANCING")
+                continue
             if key in report["results"]:
                 continue
             report["current"]=key

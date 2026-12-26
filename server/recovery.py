@@ -70,7 +70,7 @@ def checkpoint(session,plan,root,step):
     d=parent/('pending-%010d'%step)
     d.mkdir()
     case=d/PAIR[0]
-    if plan['version']=='24.2':session.settings.file.write_case_data(file_name=str(case))
+    if plan['version'] in ('24.2','25.2'):session.settings.file.write_case_data(file_name=str(case))
     else:save231(session,case)
     hashes={}
     for name in PAIR:
