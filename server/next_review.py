@@ -15,6 +15,31 @@ STOPS={"NO_BOUND_TRIAL","NO_BOUNDED_ASSUMPTIONS","DIAGNOSE","INSUFFICIENT_TIME",
        "EXTRACTION_REVIEW","REVISION_SCOPE_UNSPECIFIED","HOLD_AGENT_REVIEW","REVISION_REVIEW"}
 
 
+def documented_cost(evidence,reserve):
+    seconds=evidence.get("elapsed_s")
+    if "cost" in evidence:
+        # Measured phase costs from a reviewed comparable regime. No mesh
+        # count power law or extrapolation from a cheaper parent by default.
+        cost=evidence["cost"]
+        if not isinstance(cost,dict) or not all(isinstance(cost.get(k),str) and cost[k].strip()
+                for k in ("source","comparability")):
+            raise ValueError("unbound cost evidence")
+        values=[cost.get(k) for k in ("build_s","iteration_s","iterations","save_reopen_s","score_s")]
+        lower=cost.get("comparable_timeout_s",0)
+        if (not all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in (*values,lower))
+                or type(values[2]) is not int or not values[1] or not values[2]):
+            raise ValueError("invalid native phase cost")
+        build,step,count,save,score=values
+        seconds=max(build+step*count,lower)+save+score
+        if not math.isfinite(seconds*1e9):
+            raise ValueError("invalid duration")
+        return math.ceil(seconds*1e9)+reserve
+    if (type(seconds) in (int,float) and math.isfinite(seconds) and seconds>0
+            and all(isinstance(evidence.get(k),str) and evidence[k].strip()
+                    for k in ("source","prediction","falsifier"))):
+        return math.ceil(seconds*1e9)+reserve
+
+
 def rank_prepared(cfg,pool,seen,history,issues,left,default,reserve):
     """Rank only the existing, hash-checked candidate pool. Costs never grant a release."""
     choices=[]
@@ -23,13 +48,11 @@ def rank_prepared(cfg,pool,seen,history,issues,left,default,reserve):
     for stamp,(index,item,_) in pool.items():
         if stamp in seen:
             continue
-        cost=default
         evidence=cfg.get("trial_costs",{}).get(stamp,{})
-        seconds=evidence.get("elapsed_s")
-        if (type(seconds) in (int,float) and math.isfinite(seconds) and seconds>0
-                and all(isinstance(evidence.get(k),str) and evidence[k].strip()
-                        for k in ("source","prediction","falsifier"))):
-            cost=math.ceil(seconds*1e9)+reserve
+        try:
+            cost=documented_cost(evidence,reserve) or default
+        except (ValueError,OverflowError):
+            continue
         if cost>=left:
             continue
         repeated=rejected and item["domain"]==last["method"]
@@ -180,7 +203,8 @@ def attach(folder,doc,report,out,execute):
     answer=folder/("next-review-answer-"+key+".json")
     if out.get("research_summary") and not ((series or (doc.get("controls") and
             cfg.get("pivot_strategy")=="physics-discovery-v1")) and out["state"]=="NO_BOUND_TRIAL"):
-        packet["research"]=dict(state="REVIEWED",**out["research_summary"])
+        summary=out["research_summary"]
+        packet["research"]=dict(state="NO_SUPPORTED_CHANGE" if summary.get("reviewed") is False else "REVIEWED",**summary)
     elif (execute and packet["state"]!="EXPIRED" and packet["remaining_s"]>0 and trial_policy.enabled(doc)
             and doc.get("revision",{}).get("authorized") is True
             and report.get("binding",{}).get("trial_policy_sha256")==wf.digest(cfg)
@@ -198,7 +222,7 @@ def attach(folder,doc,report,out,execute):
     packet["record"]=request.name
     out["next_review"]=packet
 
-def archive(task):
+def sealed_history(task):
     """Read sealed ordinary results only. No workflow writes, agent, drill or new budget."""
     from . import campaign, local_cases, improve_case, round_events, assumption_search
     from .managed_workflow import audit
@@ -216,6 +240,10 @@ def archive(task):
             or frozen["asset_sha256"]!=base["input_sha256"]
             or base["deadline_ns"]-base["first_submit_ns"]!=local_cases.FOUR_HOURS_NS):
         raise ValueError("unbound parent or metrics")
+    from . import numerical_verification as nv
+    if ("verification_sha256" in frozen and
+            frozen["verification_sha256"]!=wf.digest(doc.get("numerical_verification",{}))):
+        raise ValueError("changed numerical plan")
     best=None
     history=[]
     for row in rows:
@@ -223,24 +251,109 @@ def archive(task):
         terminal=folder/"terminal-c2.json"
         if (folder.parent!=task.parent/".paper2simu-local" or sha(terminal)!=row["terminal_sha256"]
                 or any(row.get(k)!=v for k,v in wf.read(terminal).items())
-                or local_cases.identity(row)!=key or row["submissions"]!=1 or row["state"]!="CLOSED"
-                or row["exit_code"]!=0 or row["active_at_close"]!=0 or round_events.checkpoint_changed(row)
+                or local_cases.identity(row)!=key or row["submissions"]!=1
+                or row["active_at_close"]!=0 or round_events.checkpoint_changed(row)
                 or row["deadline_ns"]!=base["deadline_ns"] or row["first_submit_ns"]!=base["first_submit_ns"]
                 or (row is not base and (row["revision_of"]!=base["input_sha256"] or row["metrics"]!=frozen["metrics"]))):
+            raise ValueError("unverified history")
+        if row["state"]=="TIMEOUT" and row is rows[-1] and row is not base:
+            from .fyp_legacy import terminal as verify_terminal
+            verify_terminal(row,task.parent/".paper2simu-local",None,time.time_ns(),managed_failure=True)
+            history.append(dict(asset=row["input_sha256"],decision="INVALID",reason="DEADLINE_NO_REOPEN",
+                method="recorded revision",events=round_events.describe(row),scores={},point={},
+                finished_ns=row["finished_ns"],elapsed_s=(row["finished_ns"]-row["revision_submit_ns"])/1e9,
+                selected_after=best["asset"] if best else None))
+            continue
+        if row["state"]!="CLOSED" or row["exit_code"]!=0:
             raise ValueError("unverified history")
         audit(row,task.parent)
         trial,error=improve_case.assess(dict(doc,diagnostic_readbacks=frozen.get("diagnostic_readbacks",{})),row,{})
         trial["elapsed_s"]=(row["finished_ns"]-row.get("started_ns",row["first_submit_ns"]))/1e9
         trial["method"]="baseline" if row is base else "recorded revision"
+        trial["finished_ns"]=row["finished_ns"]
+        nv.record(doc,dict(binding=frozen),row,trial,dict(history=history,best=best))
         if error:
             trial.update(decision="INVALID",reason=error)
         elif assumption_search.retain(best,trial):
             best=trial
             trial["decision"]="KEEP"
-        else:
+        elif "decision" not in trial:
             trial["decision"]="REVERT"
+        trial["selected_after"]=best["asset"] if best else None
         history.append(trial)
-    report=dict(deadline_ns=base["deadline_ns"],native_asset=base["input_sha256"],binding=frozen)
+    report=dict(deadline_ns=base["deadline_ns"],native_asset=base["input_sha256"],binding=frozen,
+                metrics=history[0]["scores"])
+    return doc,rows,history,best,report
+
+
+def expired_revision(task,rows,follow=None):
+    """Describe only audited releases. A timeout has no measured scientific response."""
+    doc,actual,history,best,report=sealed_history(task)
+    if rows!=actual or rows[-1]["state"]!="TIMEOUT" or len(rows)<2:
+        raise ValueError("changed timeout ledger")
+    return _timeout_report(doc,rows,history,best,report,follow)
+
+
+def marker_changes(previous,current):
+    """Recover only literal changes in two bound recipes, never a causal interpretation."""
+    from .revision_assets import MARKER
+    import hashlib
+    if previous.get("solver")!="comsol" or current.get("solver")!="comsol":
+        return None
+    def extract(row):
+        path=Path(row["folder"])/"NativeRecipe.java"
+        if path.resolve(strict=True)!=path:
+            return None
+        data=path.read_bytes()
+        if hashlib.sha256(data).hexdigest()!=row["input_sha256"]:
+            return None
+        values={}
+        for m in MARKER.finditer(data):
+            name=m[1].decode("ascii")
+            value=float(m[2])
+            if not math.isfinite(value) or values.setdefault(name,value)!=value:
+                return None
+        return MARKER.sub(lambda m:m[0][:-len(m[2])],data),values
+    try:
+        a,b=extract(previous),extract(current)
+        if a and b and a[0]==b[0] and a[1].keys()==b[1].keys():
+            return {k:[v,b[1][k]] for k,v in a[1].items() if v!=b[1][k]}
+    except (OSError,ValueError,RuntimeError):
+        return None
+
+
+def _timeout_report(doc,rows,history,best,report,follow=None):
+    last=history[-1]
+    prior=history[-2]
+    plan=(follow or {}).get("trial_basis")
+    if plan and (follow.get("proposal") or {}).get("sha256")==last["asset"]:
+        last["trial_plan"]=plan
+    row=rows[-1]
+    summary=dict(state="NO_REOPENED_RESPONSE",asset=last["asset"],job=row["job_root_pid"],
+                 job_created=row["job_created"],operation=row["operation_id"],case=row["case_id"],
+                 parent_job=[rows[0]["job_root_pid"],rows[0]["job_created"]],
+                 recipe_marker_changes=marker_changes(rows[-2],row),
+                 exit_code=rows[-1]["exit_code"],terminal=rows[-1]["terminal_sha256"],
+                 submissions=len(rows),reopened=sum(t["events"]["reopen"]=="VERIFIED" for t in history),
+                 previous_asset=prior["asset"],previous_scores=prior["scores"],
+                 hypothesis_result="UNTESTED",numerical_status="NOT_RUN",
+                 implementation=(last.get("trial_plan") or {}).get("implementation"),
+                 prior_review=(last.get("trial_plan") or {}).get("research"),
+                 calls=(last.get("trial_plan") or {}).get("calls",[]),
+                 attribution="No independent result. No change in accuracy or mechanism established.")
+    missing=dict(asset=last["asset"],status="NOT_RUN",gaps=["No independently reopened revision"])
+    packet=brief(doc,report,dict(state="EXPIRED",history=history,best=best))
+    packet["research"]=summary
+    return dict(follow or {},state="EXPIRED_UNMET",history=history,best=best,verification=missing,
+                next_review=packet,research_summary=summary,deadline_ns=report["deadline_ns"],
+                remaining_s=0,new_submissions=(follow or {}).get("new_submissions",0))
+
+
+def archive(task):
+    doc,rows,history,best,report=sealed_history(task)
+    if rows[-1]["state"]=="TIMEOUT":
+        result=_timeout_report(doc,rows,history,best,report)["next_review"]
+        return dict(result,jobs=[r["job_root_pid"] for r in rows],clock="NOT_REAUTHORIZED")
     result=brief(doc,report,dict(state="ARCHIVE_ONLY",best=best,history=history,
                                 comparable_trial_s=max(t["elapsed_s"] for t in history)))
     result.update(remaining_s=None,clock="NOT_REAUTHORIZED",jobs=[r["job_root_pid"] for r in rows])

@@ -201,6 +201,10 @@ def accuracy(out,spec,qoi,unit,samples):
         raise ValueError("unknown verification method")
     out["assets"]=[p["asset"] for p in points]
     out.update(trend(points,axis))
+    if (any(p["fixed"]!=points[0]["fixed"] for p in points)
+            or (axis not in ("space","local_mesh","wall_mesh")
+                and any(p["mesh"]!=points[0]["mesh"] for p in points))):
+        out["classification"]="CONFOUNDED"
     require(all(p["comparable"] for p in points),"unverified operating conditions or balance")
     if any(p["binding"] for p in points):
         for key in ("terminal","job"):
@@ -512,16 +516,26 @@ def permitted(plan,stamp,item,verification):
         return True
     if not text_fields(proposal,"hypothesis","alternative","prediction","falsifier","review","source"):
         return False
+    if (proposal["prediction"].strip().startswith("Resolve observed discrepancy:")
+            or proposal["falsifier"].strip()=="Unresolved discrepancy or invalid reopened result"
+            or proposal["hypothesis"].strip()==proposal["alternative"].strip()):
+        return False
     if proposal.get("veto") is not False:
         return False
+    if item["domain"]=="numerics" and proposal.get("axis")=="geometry" and not text_fields(proposal,"fixed_contour"):
+        return False
     if verification["status"]==SUPPORTED:
-        return True
+        return proposal.get("axis") in AXES
     if proposal.get("addresses") not in verification["checks"]:
         return False
     if verification["checks"][proposal["addresses"]]["status"] not in (UNKNOWN,CONFLICT):
         return False
     if item["domain"]=="numerics" and proposal.get("axis") in NUMERICAL:
-        return True
+        test=verification["checks"][proposal["addresses"]]
+        return (test.get("axis") or test.get("basis",{}).get("axis") or proposal["axis"])==proposal["axis"]
+    if item["domain"]=="numerics" and proposal.get("axis")=="geometry":
+        return (text_fields(proposal,"fixed_contour") and
+                verification["checks"][proposal["addresses"]].get("axis") not in NUMERICAL)
     defect=verification["checks"].get(proposal.get("defect"),{})
     return (item["domain"] in ("geometry","flow","thermal","metric","material")
             and defect.get("status")==CONFLICT and defect.get("role")=="input"

@@ -41,6 +41,8 @@ def decide(base, rows, result, now, *, doc=None):
             if recorded["state"] == state:
                 follow = recorded
     trials = follow.get("history", [])
+    if follow.get("research_summary"):
+        out["research_summary"]=follow["research_summary"]
     verification=follow.get("verification") or result.get("verification")
     if verification:
         out["verification"]=verification
@@ -185,7 +187,7 @@ def dispatch(run, mode, path, execute, observations, *, owner=None):
                 if base and owner is not None:
                     from .fyp_managed import observe
                     status=observe(owner,[base,*rows])
-                    if status:
+                    if status and not (status=="EXPIRED_UNMET" and result["state"]==status):
                         verdict=dict(verdict=status)
                 if not base:
                     return dict(save(dict(action="HOLD_PREPARATION",complete=False,

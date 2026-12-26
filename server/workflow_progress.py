@@ -241,6 +241,42 @@ def action(result, native):
                 deadline_ns=native.get("deadline_ns"))
 
 
+def live_progress(row):
+    """Read the released worker's own log. Silence alone cannot prove stagnation."""
+    import hashlib
+    import re
+    info=dict(asset=row.get("input_sha256"),job=row["job_root_pid"],job_created=row.get("job_created"),
+              operation=row.get("operation_id"),case=row.get("case_id"),state="NO_NATIVE_PROGRESS",
+              elapsed_s=max(0,time.time_ns()-row.get("revision_submit_ns",row["first_submit_ns"]))/1e9,
+              remaining_s=max(0,min(row["deadline_ns"]-time.time_ns(),
+                                 row["watch_end_tick"]-time.perf_counter_ns()))/1e9,
+              retry_authorized=False)
+    if row.get("solver")!="comsol" or row["state"]!="SUBMITTED":
+        return info
+    try:
+        directory=Path(row["ready"]["folder"])
+        path=directory/"progress.log"
+        if directory.parent!=Path(row["folder"]) or path.resolve(strict=True)!=path or not path.is_file():
+            return info
+        with path.open("rb") as stream:
+            size=stream.seek(0,2)
+            stream.seek(max(0,size-8192))
+            tail=stream.read(8192)
+        if not tail:
+            return info
+        # Expose a change token instead of raw solver text or a guessed ETA.
+        message=tail.decode("utf8","ignore")
+        issue=re.search(r"failed to find a solution|maximum number of .*iterations reached|"
+                        r"did not converge|divergence detected|未能找到解|达到最大迭代次数|没有收敛",message,re.I)
+        memory=re.search(r"out of memory|insufficient memory|内存不足",message,re.I)
+        state="CHECK_MEMORY" if memory else "CHECK_NONCONVERGENCE" if issue else "LOG_OBSERVED"
+        info.update(state=state,bytes=size,
+                    tail_sha256=hashlib.sha256(tail).hexdigest(),last_write_ns=path.stat().st_mtime_ns)
+    except (OSError,TypeError,KeyError,ValueError,RuntimeError):
+        pass
+    return info
+
+
 def status(owner):
     rows = campaign.ledger_rows(owner.task)
     record = receipt(owner)
@@ -251,6 +287,8 @@ def status(owner):
     if phase=="HOLD_RECONCILE":
         return dict(data,state=phase,reason=native["reconciliation"]["reason"],next_action="RECONCILE_ORIGINAL")
     if phase in ("RUNNING","PREPARING"):
+        if phase=="RUNNING" and rows and rows[-1].get("submissions")==1:
+            data["progress"]=live_progress(rows[-1])
         return dict(data, state=phase, next_action="OBSERVE_ORIGINAL")
     if not record:
         return dict(data, state="NO_MANAGED_REQUEST" if not rows else "RECONCILE_ORIGINAL",

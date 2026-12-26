@@ -270,6 +270,11 @@ session.transcript.register_callback.side_effect=register""",
                 self.assertEqual(last["verification"]["status"],"SUPPORTED")
                 self.assertEqual(last["asset"],pool[0]["sha256"])
                 self.assertEqual(first["decision"],"REVERT")
+                from server.next_review import archive
+                replay=archive(self.task)
+                self.assertEqual(replay["retained"],last["asset"])
+                self.assertEqual([t["decision"] for t in replay["attempts"]],["REVERT","KEEP"])
+                self.assertFalse(replay["execution_authorized"])
                 from server.numerical_verification import archive_matches
                 base,child=m.campaign.ledger_rows(self.task)
                 self.assertFalse(archive_matches(doc,base,[],dict(first["verification"],status="SUPPORTED")))

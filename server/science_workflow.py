@@ -696,8 +696,10 @@ def continue_authorized(path, report, execute):
     result = improve(path, True)
     fields=("state","new_submissions","best","reason","deadline_ns","agent_request","decisions","agent_calls","research_failure","research_summary","next_review","estimated_with_reserve_s","trial_basis",
             "control_review","read_only_recheck","actions","policy_calls")
-    if result.get("verification"):
+    if result.get("verification") or result.get("state")=="TIMEOUT":
         fields+=("verification","verification_progress","history")
+    if result.get("state")=="TIMEOUT":
+        fields+=("proposal",)
     return {key: result.get(key) for key in fields}
 
 

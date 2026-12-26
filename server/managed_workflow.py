@@ -294,6 +294,10 @@ def run(owner):
                 if time.time_ns()>=rows[0]["deadline_ns"]:
                     from .fyp_legacy import terminal
                     terminal(row,owner.root/".paper2simu-local",None,time.time_ns(),managed_failure=True)
+                    if len(rows)>1 and row["state"]=="TIMEOUT":
+                        from .next_review import expired_revision
+                        return dict(state="EXPIRED_UNMET",deadline_ns=row["deadline_ns"],
+                                    correction=expired_revision(task,rows))
                     return dict(state="EXPIRED_UNMET",deadline_ns=row["deadline_ns"])
                 return dict(state="HOLD_RECONCILE",reason=row.get("error") or row["state"])
             owner.check(row,rows[0])
@@ -408,9 +412,15 @@ def run(owner):
                 drill.ensure(task)
         managed_job.check_open()
         follow=wf.continue_authorized(task,report,True)
-        for row in campaign.ledger_rows(task):
+        completed=campaign.ledger_rows(task)
+        for row in completed:
             if row["terminal_sha256"]!=owner.parent:
-                owner.check(row,base)
+                if row is completed[-1] and row["state"]=="TIMEOUT" and len(completed)>1:
+                    from .next_review import expired_revision
+                    owner.check_binding(row,base)
+                    follow=expired_revision(task,completed,follow)
+                else:
+                    owner.check(row,base)
         if follow.get("verification"):
             result["verification"]=follow["verification"]
         return dict(result,state=follow["state"],correction=follow)

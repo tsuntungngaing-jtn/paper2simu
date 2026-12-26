@@ -219,7 +219,9 @@ def series_evidence(cases,done,current):
         trials=event.get("rounds") or []
         evidence.append(dict(case_id=case["case_id"],metrics_sha256=case["reference"]["metrics_sha256"],
             terminal_chain=event["terminal_chain"],outcome=event["action"],
-            observations=[{k:t.get(k) for k in ("asset","decision","scores","selected_after")}
+            observations=[dict({k:t.get(k) for k in ("asset","decision","scores","selected_after")},
+                               **({k:t.get(k) for k in ("elapsed_s","reason","trial_plan")}
+                                  if t.get("reason")=="DEADLINE_NO_REOPEN" else {}))
                           for t in trials]))
     return evidence
 
@@ -288,13 +290,20 @@ def dispatch(owner, run):
             if status in ("HOLD_RECONCILE","OBSERVE_ORIGINAL"):
                 return dict(state=status,case_complete=False,workflow_complete=False,scientific_pass=False)
             if status or (rows and not retry_preparation and time.time_ns()>=rows[0]["deadline_ns"]):
-                event=decide(rows[0],rows[1:],{"verdict":status or "EXPIRED"},time.time_ns())
-                if previous.get("rounds"):
+                verdict={"verdict":status or "EXPIRED"}
+                if len(rows)>1 and rows[-1]["state"]=="TIMEOUT":
+                    from .next_review import expired_revision
+                    verdict["improvement"]=expired_revision(owner.task,rows)
+                event=decide(rows[0],rows[1:],verdict,time.time_ns())
+                if previous.get("rounds") and not event.get("rounds"):
                     event["rounds"]=previous["rounds"]
-                if previous.get("verification"):
+                if previous.get("verification") and not event.get("verification"):
                     event["verification"]=previous["verification"]
                 event["previous_reason"]=previous.get("reason")
-                return save(dict(event,reserved=True))
+                result=save(dict(event,reserved=True))
+                if verdict.get("improvement"):
+                    result["native"]=dict(correction=verdict["improvement"])
+                return result
             if not rows:
                 save(dict(action="RESERVED",complete=False,reserved=True))
                 db.execute("BEGIN IMMEDIATE")
@@ -328,7 +337,7 @@ def dispatch(owner, run):
             status = observe(owner,rows)
             verdict = dict(verdict=result["state"],improvement=result.get("correction"),verification=result.get("verification"),
                            report=str(owner.folder/"report.md"))
-            if status:
+            if status and not (status=="EXPIRED_UNMET" and result["state"]==status):
                 verdict = {"verdict":status}
             event = decide(rows[0],rows[1:],verdict,time.time_ns(),doc=wf.read(owner.task))
             return dict(save(dict(event,reserved=True)),native=result)

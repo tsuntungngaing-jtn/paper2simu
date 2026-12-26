@@ -240,7 +240,7 @@ def run(path, report, folder, doc, out, finish, execute):
             error="REOPEN_NOT_VERIFIED"
         trial["elapsed_s"]=max(0,row["finished_ns"]-row.get("started_ns",first))/1e9
         trial["method"] = "baseline" if row is base else pool[stamp][1]["domain"]
-        if physics or seeded or cfg.get("evidence_pivot") is True:
+        if physics or seeded or cfg.get("evidence_pivot") is True or controls:
             trial["finished_ns"]=row["finished_ns"]
         if seeded and stamp in seeds:
             trial["trial_plan"] = dict(cfg.get("trial_costs",{}).get(stamp,{}),
@@ -248,6 +248,9 @@ def run(path, report, folder, doc, out, finish, execute):
         if stamp in generated_plans:
             trial["trial_plan"] = generated_plans[stamp]
             trial["axis"] = generated_plans[stamp]["field"]
+        elif controls and row is not base and (out.get("trial_basis") or {}).get("implementation"):
+            trial["trial_plan"]=out["trial_basis"]
+            trial["axis"]=trial["trial_plan"]["implementation"]["key"]
         trial["decision"] = "INVALID" if error else "REVERT"
         from .numerical_verification import record as verify_trial, supported, permitted
         verify_trial(science,report,row,trial,out)
@@ -304,7 +307,8 @@ def run(path, report, folder, doc, out, finish, execute):
             return finish("BUDGET_EXHAUSTED")
         budget = estimate+int(reserve*10**9)
         out["comparable_trial_s"]=estimate/1e9
-        if not replay and left<=budget and (auto or not enabled(doc)):
+        if (not replay and left<=budget and (auto or not enabled(doc))
+                and not (controls and trial.get("verification"))):
             return finish("INSUFFICIENT_TIME")
         issues = [v["domain"] for v in trial.get("diagnosis",[])]
         if needs_verification:
@@ -402,16 +406,27 @@ def run(path, report, folder, doc, out, finish, execute):
             if controls:
                 impl.enrich(root,doc,note)
                 physical_trial = stamp in generated_plans
-                point,method=impl.choose(doc,out,note,physical_trial=physical_trial)
+                point,method=impl.choose(doc,out,note,physical_trial=physical_trial,
+                    remaining_ns=end-row["finished_ns"],default_ns=budget,reserve_ns=int(reserve*10**9))
+                if method=="INSUFFICIENT_TIME":
+                    return finish(method,reason="No applicable reviewed control fits the original clock")
+                if (discover and point and trial.get("verification") and (execute or replay)):
+                    try:
+                        point,method=impl.investigate(folder,doc,out,note,base,contract,replay,budget,int(reserve*10**9))
+                    except (OSError,RuntimeError,ValueError,KeyError,TypeError,OverflowError) as exc:
+                        return finish("REVISION_MISMATCH" if replay else "DIAGNOSE",reason=str(exc)[:240])
+                    if not point:
+                        return finish(method,reason=out["research_summary"]["next_check"])
                 if trial.get("verification") and point:
-                    changed=[k for k,v in (point or {}).items() if trial["point"].get(k)!=v]
-                    if len(changed)!=1 or not permitted(verification_plan,changed[0],
-                            dict(domain="numerics" if method=="RESOLUTION_CHECK" else "flow"),trial["verification"]):
-                        return finish("DIAGNOSE",reason=trial["verification"]["next_action"])
                     from .numerical_verification import experiment
-                    note["numerical_experiment"]=experiment(verification_plan,changed[0])
+                    note["numerical_experiment"]=experiment(verification_plan,note["field"])
+                    from .next_review import documented_cost
+                    budget=documented_cost(note["numerical_experiment"],int(reserve*10**9)) or budget
+                    out["estimated_with_reserve_s"]=budget/1e9
                 elif needs_verification:
                     return finish("DIAGNOSE",reason=trial["verification"]["next_action"])
+                if not replay and left<=budget:
+                    return finish("INSUFFICIENT_TIME")
                 exhausted_control=(enabled(doc) and not error and not point and not note["unresolved"]
                     and not trial.get("diagnosis") and out["best"] and
                     (method in ("NO_FURTHER_SUPPORTED_CONTROL","CONTROL_ALREADY_TRIED")
@@ -558,6 +573,16 @@ def run(path, report, folder, doc, out, finish, execute):
                     prediction=routing.get("prediction", "Resolve observed discrepancy: "+method),
                     falsifier=routing.get("falsifier", "Unresolved discrepancy or invalid reopened result"),
                     next_check=routing.get("next_check"))
+            if selected_control and point and note.get("implementation"):
+                proposal=note.get("numerical_experiment") or {}
+                out["trial_basis"]=dict(proposal,implementation=note["implementation"],
+                                        prior_asset=stamp,deadline_ns=end)
+                if proposal and enabled(doc):
+                    out["trial_basis"]["next_check"]=proposal.get("next_check") or proposal.get("addresses") or proposal["falsifier"]
+                    if note.get("research"):
+                        out["trial_basis"].update(research=note["research"],calls=note["calls"],
+                                                 next_check=note["research"]["next_check"])
+                    note["trial_plan"].update(out["trial_basis"])
             note.update(contract=contract,point=point,method=method)
             record = folder/("decision-"+wf.digest(note)+".json")
             if replay and not record.is_file():

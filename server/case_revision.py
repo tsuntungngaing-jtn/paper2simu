@@ -325,6 +325,14 @@ def run(path, execute=False, task=None, *, correction=None, contract=None):
                         or result["events"]["termination"] == "CONVERGED"
                     )
                 )
+                if result["scientific_pass"] and base.get("science_snapshot_sha256"):
+                    pin=parent/".paper2simu-science"/digest(list(key))[:24]/"submitted.json"
+                    if local.fr._hash(pin)!=base["science_snapshot_sha256"]:
+                        raise ValueError("original science snapshot changed")
+                    if "verification_sha256" in read(pin):
+                        # This receipt has no verification series. Only the
+                        # caller can evaluate this trial against its predecessors.
+                        result.update(scientific_pass=False,numerical_status="PENDING_WORKFLOW_REVIEW")
             return result
 
         if stamp == base["input_sha256"]:
