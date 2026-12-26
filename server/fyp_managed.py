@@ -29,6 +29,11 @@ def validate(file, frozen, owner=None):
             and frozen["round_id"].strip() and (owner is None or owner.cfg["action"]=="RUN_AND_REVIEW"),
             "unbound new round")
     cases = frozen["cases"]
+    if frozen.get("governance")=="personal-v1" or (owner and owner.cfg.get("governance")=="personal-v1"):
+        from . import uncertainty_plan
+        require(frozen.get("governance")=="personal-v1" and not uncertainty_plan.enabled() and
+                (owner is None or (owner.cfg.get("governance")=="personal-v1" and owner.cfg["r4"] is False
+                 and owner.cfg["fyp_sha256"]==sha(file))),"unbound personal selection or R4")
     require(cases and len({k.casefold() for k in cases}) == len(cases), "duplicate selection")
     ids, operations, jobs = set(), set(), set()
     legacy_jobs = []

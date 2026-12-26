@@ -57,18 +57,23 @@ def head(file,pin,cases,entries,archived=None):
     return current
 
 
-async def invoke(profile,digest,operation,*,history_output=None,status_only=False,incident=None):
+async def invoke(profile,digest,operation,*,history_output=None,status_only=False,incident=None,personal=None):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     env = dict(os.environ,P2S_ENROLLMENT=str(profile),P2S_ENROLLMENT_SHA256=digest)
+    env.pop("P2S_INCIDENT_ACTION",None)
     if incident:
         env["P2S_INCIDENT_ACTION"]=incident
+    extra=[]
+    if personal is not None:
+        require(incident=="personal" and history_output is None and not status_only,"wrong archive route")
+        extra=["--personal-archive",*personal]
     script="managed_stdio.py"
     if history_output is not None:
         script="history_stdio.py"
         env["P2S_HISTORY_OUTPUT"]=str(history_output)
     params = StdioServerParameters(command=sys.executable,
-             args=[str(Path(__file__).with_name(script).resolve())],env=env)
+             args=[str(Path(__file__).with_name(script).resolve()),*extra],env=env)
     args = dict(operation_id=operation,enrollment_sha256=digest)
     async with stdio_client(params) as (reader,writer), ClientSession(reader,writer) as session:
         await session.initialize()
@@ -165,14 +170,18 @@ if __name__ == "__main__":
     incident=cli.add_mutually_exclusive_group()
     incident.add_argument("--incident-review",metavar="CASE_DIRECTORY")
     incident.add_argument("--incident-accept",metavar="CASE_DIRECTORY")
+    incident.add_argument("--personal-archive",nargs=3,metavar=("CASE_DIRECTORY","REQUEST_SHA256","USER_DECISION_REF"),
+                          help="Host-authorized, single ordinary incident only. Never launches a solver.")
     options = cli.parse_args()
-    if options.incident_review is not None or options.incident_accept is not None:
+    if options.incident_review is not None or options.incident_accept is not None or options.personal_archive:
         if not options.profile or options.once or options.status_only:
             cli.error("incident review requires only the full original profile set")
         file,pin,cases,entries=selection(options.profile)
-        name=options.incident_review or options.incident_accept
+        name=options.personal_archive[0] if options.personal_archive else options.incident_review or options.incident_accept
         require(name in entries,"unknown incident case")
-        result=asyncio.run(invoke(*entries[name],incident="accept" if options.incident_accept else "review"))
+        action="personal" if options.personal_archive else "accept" if options.incident_accept else "review"
+        result=asyncio.run(invoke(*entries[name],incident=action,
+                                  personal=options.personal_archive[1:] if options.personal_archive else None))
         print(wf.encode(result))
         raise SystemExit(0 if result["state"]=="ADMIN_ARCHIVED_UNMET" else 3)
     if options.status_only:

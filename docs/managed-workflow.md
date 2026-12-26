@@ -254,6 +254,35 @@ Inspect the journal and native terminal evidence for the original release, exit,
 reopen, scoring and KEEP/REVERT decisions. An outstanding review, active Job or missing
 evidence keeps the point pending. The next selected experiment retains its own grant.
 
+## Personal research workstations
+
+The host can register new ordinary FYP selections with `governance` set to `personal-v1`.
+Review the selection digest and user authorization scope. Pass `--personal` when preparing
+each corresponding server.managed_workflow profile and register the exact output pins.
+Use the existing independent physics review, ownership, solver resource checks and hard clocks.
+Ordinary progress, KEEP, REVERT and a next unsubmitted case require no incident decision.
+
+For an expired interrupted revision, use the original host checks below. After
+`--incident-review DIRECTORY`, compare the returned request_sha256 with the exact
+user-authorized incident. The original host operator can invoke
+`--personal-archive DIRECTORY REQUEST_SHA256 USER_DECISION_REF` with the complete profile set.
+Use a nonsecret reference to the actual user decision. Only the host launches this scope.
+No task field, MCP tool parameter, missing key or trust diagnostic grants that action.
+Protect access to the host command as for registration. The reference is an audit label.
+An existing ordinary non-R4 enrollment can migrate this one incident without changing its
+profile or granting a new study. Any signed decision, strict enrollment or R4 evidence
+retains the signed path. Never convert a contract requiring independent administrative approval.
+
+Acceptance checks the current evidence again under exclusive ownership. It atomically adds
+one account-protected decision alongside the original request. Windows user data protection
+requires no operator-managed key or second account. It cannot defend against hostile code
+running with the same user's privileges. Keep the original Windows profile and enrollment.
+Later reads check the original decision, account, pinned history and files. A later boot
+does not replace the observed boot. Missing or conflicting proof blocks progress.
+Use `--status-only` and check ADMIN_ARCHIVED_UNMET and the next head. The raw record can
+still show HOLD_RECONCILE. The archive never authorizes a retry, solver use or scientific
+pass. Keep all receipts when reverting versions. Older readers must remain on hold.
+
 ## Signed incident review
 
 Use the original host and all original --profile PATH SHA256 pairs with scripts/managed_queue.py.
@@ -264,7 +293,7 @@ A live or reused PID, partial Guard data, changed recipe or conflicting release 
 Require the matching inherited Guard termination and zero-member receipt or an independently
 verified later Windows kernel start after expiry with corroborating uptime. Never force a restart.
 
-The host administrator must explicitly delegate IncidentReviewerSID to the distinct ClinicC2
+For signed disposition the host administrator must explicitly delegate IncidentReviewerSID to the distinct ClinicC2
 ReviewerSID in the same machine trust key. The executor cannot sign. Have that reviewer verify
 the original evidence, scope, missing facts and resource proof locally. Sign the clinic_approval
 canonical {request, expires_ns} bytes with the delegated Ed25519 key. Store request, expires_ns

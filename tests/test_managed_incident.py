@@ -169,6 +169,135 @@ def test_signed_disposition(scene,monkeypatch):
         head()
 
 
+@pytest.fixture
+def ordinary(scene,monkeypatch):
+    s=scene
+    monkeypatch.setattr(managed,"account",lambda:"fixture-user")
+    s.owner.cfg.update(s.identity,action="RUN_AND_REVIEW",r4=False,sid="fixture-user",
+                       host=socket.gethostname(),root=str(s.case))
+    s.owner.profile=s.root.parent/"fixture-profile.json"
+    s.record["owner"]=s.owner.key=write(s.owner.profile,s.owner.cfg)
+    for row in s.rows:
+        row["workflow_owner"]=s.owner.key
+    with closing(sqlite3.connect(s.ledger)) as db,db:
+        db.execute("UPDATE journal SET event=?",(json.dumps(s.record),))
+    science=s.case/".paper2simu-science"/inc.wf.digest(list(inc.local.identity(s.base)[:2]))[:24]
+    science.mkdir(parents=True)
+    s.snapshot=science/"submitted.json"
+    s.base["science_snapshot_sha256"]=write(s.snapshot,{"asset_sha256":"parent"})
+    s.base["terminal_sha256"]=write(s.parent/"terminal-c2.json",
+        {k:v for k,v in s.base.items() if k!="terminal_sha256"})
+    report=inc.review(s.owner,False)
+    s.request=Path(report["request_file"])
+    s.grant=[report["request_sha256"],"host-user-decision-1"]
+    return s
+
+
+@pytest.mark.parametrize("fault",["wrong-request","missing-ref","r4","r4-snapshot","signed","new-boot",
+                                  "lost-proof","release","changed-files","owner","different-host","enterprise"])
+def test_personal_refusal(ordinary,monkeypatch,fault):
+    s=ordinary
+    if fault=="wrong-request": s.grant[0]=inc.wf.digest(inc.wf.read(s.request))
+    if fault=="missing-ref": s.grant[1]=" "
+    if fault=="r4": s.owner.cfg["r4"]=True
+    if fault=="r4-snapshot": s.base["science_snapshot_sha256"]=write(s.snapshot,{"approval_key":"old"})
+    if fault=="signed": (s.request.parent/"approval-previous.json").touch()
+    if fault=="new-boot": monkeypatch.setattr(managed,"boot_marker",lambda:dict(s.new,record=14))
+    if fault=="lost-proof": monkeypatch.setattr(managed,"boot_marker",lambda:s.boot)
+    if fault=="release": (s.child/"release.json").touch()
+    if fault=="changed-files": (s.child/"progress.log").write_text("changed")
+    if fault=="owner": s.owner.key="foreign"
+    if fault=="different-host": monkeypatch.setattr(inc.socket,"gethostname",lambda:"other-host")
+    if fault=="enterprise": s.owner.cfg["governance"]="enterprise"
+    before=s.ledger.read_bytes()
+    with pytest.raises((ValueError,FileNotFoundError)):
+        inc.review(s.owner,True,personal=s.grant)
+    assert not list(s.request.parent.glob("accepted-*.json")) and s.ledger.read_bytes()==before
+
+
+def test_personal_mcp_and_reconnect(ordinary,monkeypatch):
+    from contextlib import nullcontext
+    pytest.importorskip("win32crypt")
+    pytest.importorskip("mcp")
+    s=ordinary
+    before=inc.inventory(s.case),s.ledger.read_bytes()
+    entries={s.name:(None,s.owner.key,None),"re1000":(None,"later",None)}
+    def head():
+        return managed_queue.head(s.root/"fyp.json",s.pin,s.cases,entries)
+    assert head()==s.name
+    monkeypatch.setattr(managed,"enrolled",lambda *a:nullcontext(s.owner))
+    monkeypatch.setattr(managed.standalone,"exclusive",nullcontext)
+    def reconcile(grant):
+        service=managed.Service(s.task,s.owner.key)
+        try:
+            api=managed.create(service,incident="personal",personal=grant)
+            tool,=asyncio.run(api.list_tools())
+            assert tool.name=="workflow_reconcile"
+            args=dict(operation_id="op800",enrollment_sha256=s.owner.key)
+            return json.loads(asyncio.run(api.call_tool(tool.name,args))[0].text)
+        finally:
+            service.close()
+    assert reconcile(["0"*64,s.grant[1]])["state"]=="HOLD_RECONCILE"
+    accepted=reconcile(s.grant)
+    assert accepted["state"]=="ADMIN_ARCHIVED_UNMET"
+    assert accepted["execution_performed"] is accepted["scientific_pass"] is accepted["retry_authorized"] is False
+    assert head()=="re1000"
+    monkeypatch.setattr(managed,"boot_marker",lambda:dict(s.new,record=14))
+    assert reconcile(s.grant)==accepted and head()=="re1000"
+    with monkeypatch.context() as other:
+        other.setattr(managed,"account",lambda:"foreign")
+        with pytest.raises(ValueError,match="wrong original"):
+            head()
+    assert reconcile([s.grant[0],"different"])["state"]=="HOLD_RECONCILE"
+    path,=s.request.parent.glob("accepted-*.json")
+    request=inc.wf.read(path)["request"]
+    assert request["resource_evidence"]["current"]==s.new
+    assert request["release"]==request["exit_code"]==request["hard_stop"]=="UNKNOWN"
+    assert (inc.inventory(s.case),s.ledger.read_bytes())==before
+    assert not (s.root/"re1000"/".paper2simu-local").exists()
+    extra=s.request.parent/("accepted-"+inc.hashlib.sha256(b"{}").hexdigest()+".json")
+    extra.write_bytes(b"{}")
+    with pytest.raises(ValueError,match="conflicting"):
+        head()
+    extra.unlink()
+    with pytest.raises(ValueError,match="no skip"):
+        queue.dispatch(s.owner,lambda _:pytest.fail("must not relaunch"))
+    assert (inc.inventory(s.case),s.ledger.read_bytes())==before
+    (s.child/"progress.log").write_text("changed")
+    with pytest.raises(ValueError):
+        head()
+    (s.child/"progress.log").write_text("70% Boolean operation")
+    assert head()=="re1000"
+    altered=inc.wf.read(path)
+    path.unlink()
+    for proof in (altered["user_proof"],None):
+        raw=inc.approval.encode(dict(altered,authorization_ref="other",user_proof=proof))
+        fake=path.parent/("accepted-"+inc.hashlib.sha256(raw).hexdigest()+".json")
+        fake.write_bytes(raw)
+        with pytest.raises(ValueError):
+            head()
+        fake.unlink()
+
+
+def test_personal_cli_rejects_wrong_host(tmp_path):
+    import subprocess,sys
+    pytest.importorskip("mcp")
+    root=tmp_path/"round"
+    (root/"re800").mkdir(parents=True)
+    pin=write(root/"fyp.json",dict(cases={"re800":dict(operation_id="test")}))
+    profile=tmp_path/"host.json"
+    stamp=write(profile,dict(host="other-"+socket.gethostname(),root=str(root/"re800"),
+                             operation_id="test",fyp_sha256=pin))
+    before=inc.inventory(tmp_path)
+    result=subprocess.run([sys.executable,"-B",managed_queue.__file__,"--personal-archive","re800",
+                           "0"*64,"fixture","--profile",str(profile),stamp],capture_output=True,timeout=60)
+    assert result.returncode==3,result.stderr
+    observation=json.loads(result.stdout)
+    reason="WRONG_SCOPE" if sys.platform=="win32" else "Native Windows Job support required"
+    assert observation["state"]=="HOLD_RECONCILE" and reason in observation["reason"]
+    assert inc.inventory(tmp_path)==before
+
+
 def test_reconciliation_service_has_no_launch_tool(tmp_path):
     pytest.importorskip("mcp")
     service=managed.Service(tmp_path/"not-loaded","test")
@@ -219,7 +348,8 @@ def test_single_successor(tmp_path):
         queue.claim_round(root,frozen,"two")
 
 
-def test_five_then_successor(tmp_path,monkeypatch):
+@pytest.mark.parametrize("mode",["signed","personal","r4-predecessor"])
+def test_five_then_successor(tmp_path,monkeypatch,mode):
     root=tmp_path/"original"
     root.mkdir()
     names=["re300","re100","re500","re800","re1000"]
@@ -227,8 +357,9 @@ def test_five_then_successor(tmp_path,monkeypatch):
     monkeypatch.setattr(inc.campaign,"ledger_rows",lambda task:records.get(task,[]))
     monkeypatch.setattr(inc.windows_job,"process_identity",lambda pid:None)
     monkeypatch.setattr(managed,"audit",lambda *args:None)
-    key=pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519").Ed25519PrivateKey.generate()
-    monkeypatch.setattr(inc,"authority",lambda:key.public_key().public_bytes_raw())
+    if mode=="signed":
+        key=pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519").Ed25519PrivateKey.generate()
+        monkeypatch.setattr(inc,"authority",lambda:key.public_key().public_bytes_raw())
     metrics={"f":dict(reference=0.01,unit="1")}
     def selection(folder,subset):
         selected=[]
@@ -261,6 +392,11 @@ def test_five_then_successor(tmp_path,monkeypatch):
         row=dict(inc.wf.read(owner.task),solver="comsol",state="CLOSED",input_sha256="old",
                  first_submit_ns=start,deadline_ns=end,submissions=1,workflow_owner=owner.key,job_created=1,
                  job_root_pid=10,active_at_close=0,empty_observed_ns=end-2,finished_ns=end-1,exit_code=0,folder=str(folder))
+        science=owner.root/".paper2simu-science"/inc.wf.digest(list(owner.identity[:2]))[:24]
+        science.mkdir(parents=True)
+        row["science_snapshot_sha256"]=write(science/"submitted.json",dict(asset_sha256=row["input_sha256"]))
+        if mode=="r4-predecessor" and owner.root.name==names[0]:
+            row["authorization_sha256"]="a"*64
         row["terminal_sha256"]=write(folder/"terminal-c2.json",row)
         records[owner.task]=[row]
         return dict(state="EXPIRED_UNMET")
@@ -277,16 +413,40 @@ def test_five_then_successor(tmp_path,monkeypatch):
     for entry in spec["selected"]:
         entry["previous_sha256"]=pin
     file=folder/"selection.json"
-    stamp=write(file,spec)
-    for name in names[:4]:
-        with pytest.raises(ValueError,match="pending"):
-            queue.prepare(file,stamp)
-        path,=[p for p in folder.glob("request-*.json") if not p.with_name(p.name.replace("request-","approval-")).exists()]
-        proof=dict(request=inc.wf.read(path),expires_ns=time.time_ns()+10**11)
-        write(path.with_name(path.name.replace("request-","approval-")),dict(proof,signature=key.sign(inc.approval.encode(proof)).hex()))
+    if mode=="signed":
+        stamp=write(file,spec)
+        for name in names[:4]:
+            with pytest.raises(ValueError,match="pending"):
+                queue.prepare(file,stamp)
+            path,=[p for p in folder.glob("request-*.json") if not p.with_name(p.name.replace("request-","approval-")).exists()]
+            proof=dict(request=inc.wf.read(path),expires_ns=time.time_ns()+10**11)
+            write(path.with_name(path.name.replace("request-","approval-")),dict(proof,signature=key.sign(inc.approval.encode(proof)).hex()))
+    else:
+        spec["governance"]="personal-v1"
+        with pytest.raises(ValueError):
+            queue.prepare(file,write(file,spec))  # inherited grant
+        spec["authorization_ref"]="independent-new-study"
+        stamp=write(file,spec)
+        if mode=="r4-predecessor":
+            with pytest.raises(ValueError):
+                queue.prepare(file,stamp)
+            assert not (folder/"fyp.json").exists() and old==inc.inventory(root)
+            return
     newpin=queue.prepare(file,stamp)
     new=inc.wf.read(folder/"fyp.json")
-    queue.validate(folder/"fyp.json",new,SimpleNamespace(root=folder/name,identity=inc.local.identity(inc.wf.read(folder/name/"task.json")),
-                  task=folder/name/"task.json",cfg=cfg))
+    task=folder/names[3]/"task.json"
+    owner=SimpleNamespace(root=task.parent,identity=inc.local.identity(inc.wf.read(task)),task=task,
+                          cfg=dict(cfg,fyp_sha256=newpin,r4=False))
+    if mode=="personal":
+        assert not list(folder.glob("request-*.json")) and not list(folder.glob("approval-*.json"))
+        with pytest.raises(ValueError):
+            queue.validate(folder/"fyp.json",new,owner)
+        owner.cfg["governance"]="personal-v1"
+    queue.validate(folder/"fyp.json",new,owner)
     queue.claim_round(folder,new,newpin)
+    if mode=="personal":
+        plan=task.parent/"plan.json"
+        plan.write_bytes(plan.read_bytes()+b" ")
+        with pytest.raises(ValueError):
+            queue.validate(folder/"fyp.json",new,owner)
     assert old==inc.inventory(root) and not (folder/".fyp.sqlite3").exists()

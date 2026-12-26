@@ -24,8 +24,9 @@ If evidence is irretrievable, request an administrative incident record outside 
 ledger from the authorized host administrator. Preserve the original ledger and artifact digests,
 paper, round, operation, enrollment, original clock, last verified results, missing facts, risks,
 independent host clearance evidence, approver, decision, scope and UTC time. Use append-only
-superseding decisions with the prior record digest. Only the [signed incident procedure](managed-workflow.md#signed-incident-review)
-can advance this queue without a complete historical terminal. It cannot certify exit or success.
+superseding decisions with the prior record digest. Follow the [signed incident procedure](managed-workflow.md#signed-incident-review)
+or the specifically authorized [personal procedure](managed-workflow.md#personal-research-workstations).
+Neither certifies exit or success. The next unsubmitted case remains in its original round.
 
 ## Independent managed successor
 
@@ -36,7 +37,13 @@ no old submissions. Set admission to managed-successor-v1, previous_register to 
 original fyp.json and previous_sha256 to its original pin on each selected entry. Only expired
 unmet or administratively archived unmet predecessors qualify. Do not mark them never_submitted.
 Run `python -B -m server.fyp_managed ABSOLUTE_SELECTION_JSON REVIEWED_SHA256`.
-For each pending INDEPENDENT_MANAGED_STUDY_V1 request obtain a separate signed approval
+For a personal study use a separately authorized selection with top-level
+`"governance": "personal-v1"` and a distinct authorization_ref. Register the reviewed output
+with `--personal` in each new managed profile. The register binds each study to its original
+history, new case, build and plan. No incident reviewer is needed. Retain signed treatment
+for signed predecessors, R4 and strict profiles.
+
+For each pending signed INDEPENDENT_MANAGED_STUDY_V1 request obtain a separate signed approval
 in the new root and repeat with unchanged arguments. Register the resulting pin in fresh
 managed profiles before execution. The shared owner registry permits one successor per
 predecessor and case. No clock starts during selection or approval.

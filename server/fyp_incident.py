@@ -1,9 +1,12 @@
 """Original-host administrative clearance. Never edits a native or FYP ledger."""
 from contextlib import closing
+import hashlib
+import os
 from pathlib import Path
 import re
 import socket
 import sqlite3
+import tempfile
 import time
 
 from . import campaign, clinic_approval as approval, local_cases as local
@@ -79,7 +82,7 @@ def clearance(row,folder):
     return dict(method="POST_DEADLINE_BOOT",original=old,current=boot)
 
 
-def evidence(parent,frozen,pin,name,event):
+def evidence(parent,frozen,pin,name,event,*,accepted_proof=None):
     from . import managed_workflow as managed
     root=parent/name
     case=frozen["cases"][name]
@@ -123,7 +126,9 @@ def evidence(parent,frozen,pin,name,event):
          "reader-member.json","saved.json","readback.json")) and
         not any(Path(n).name in ("model.mph","independent.tsv","post-time.json") for n in files),
         "release evidence conflict or different recipe")
-    proof=clearance(last,folder)
+    # Only a verified historical decision can supply its original boot or empty
+    # Job observation. The ledger and complete file inventory remain live checks.
+    proof=clearance(last,folder) if accepted_proof is None else accepted_proof
     return dict(purpose="FYP_ARCHIVE_INTERRUPTED_REVISION_ONLY_V1",host=frozen["host"],
                 root=str(root),register_sha256=pin,round_id=frozen["round_id"],identity=list(identity),
                 owner=event["owner"],reservation_sha256=wf.digest(event),ledger_rows_sha256=wf.digest(rows),
@@ -136,25 +141,89 @@ def evidence(parent,frozen,pin,name,event):
                 scientific_pass=False,original_budget="EXPIRED",scope="advance frozen queue only; no solver permit")
 
 
-def apply(parent,frozen,pin,done):
-    """Overlay a signed incident only on the original, unchanged reservation."""
+def ordinary_history(frozen,root,rows):
+    """A personal action cannot migrate a signed study, R4, or a strict successor."""
+    case=frozen["cases"][root.name]
+    require(frozen.get("governance") in (None,"personal-v1")
+            and (case.get("admission")!="managed-successor-v1" or frozen.get("governance")=="personal-v1")
+            and not any("authorization_sha256" in row for row in rows),"signed history required")
+    folder=root/".paper2simu-science"/wf.digest(list(local.identity(rows[0])[:2]))[:24]
+    snapshot=direct(folder/"submitted.json")
+    require(sha(snapshot)==rows[0]["science_snapshot_sha256"] and "approval_key" not in wf.read(snapshot),
+            "R4 or changed science snapshot")
+
+
+def personal_stamp(decision,protected=None):
+    # Bind the historical fact to the original Windows user without maintaining
+    # an application signing key. This does not separate malicious same-user code.
+    import win32crypt
+    digest=hashlib.sha256(approval.encode(decision)).digest()
+    if protected is None:
+        return win32crypt.CryptProtectData(digest,None,None,None,None,1).hex()
+    try:
+        original=win32crypt.CryptUnprotectData(bytes.fromhex(protected),None,None,None,1)[1]
+    except Exception as exc:
+        raise ValueError("unreadable personal archive") from exc
+    require(original==digest,"changed personal archive")
+
+
+def historical(parent,frozen,pin,name,entry,record):
+    """Recheck immutable scope. A later kernel start does not undo an accepted event."""
+    from . import managed_workflow as managed
+    folder=directory(parent,name)
+    require(not any(folder.glob("approval-*.json")),"conflicting signed decision")
+    body=dict(record)
+    proof=body.pop("user_proof")
+    require(isinstance(proof,str) and proof and body["authorization_ref"].strip(),"missing personal proof")
+    personal_stamp(body,proof)
+    request=body["request"]
+    profile=Path(body["profile"])
+    require(profile.drive.endswith(":") and not profile.is_relative_to(parent/name),"invalid host profile")
+    raw=direct(profile).read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==entry["owner"],"changed original profile")
+    cfg=wf.decode(raw.decode("utf-8-sig"))
+    require(cfg["sid"]==managed.account() and cfg["r4"] is False and cfg["action"]=="RUN_AND_REVIEW"
+            and cfg["fyp_sha256"]==pin and cfg.get("governance")==frozen.get("governance")
+            and cfg["host"].casefold()==socket.gethostname().casefold() and Path(cfg["root"])==parent/name
+            and list(local.identity(cfg))==request["identity"],"wrong original host or account")
+    ordinary_history(frozen,parent/name,campaign.ledger_rows(parent/name/frozen["cases"][name]["task"]))
+    path=direct(folder/("request-"+wf.digest(request)+".json"))
+    require(path.read_bytes()==approval.encode(request) and sha(path)==body["request_sha256"]
+            and request["deadline_ns"]<=body["accepted_ns"]<=time.time_ns()
+            and request["resource_evidence"]["method"] in ("POST_DEADLINE_BOOT","BOUND_JOB_EMPTY")
+            and approval.encode(request)==approval.encode(evidence(parent,frozen,pin,name,entry,
+                accepted_proof=request["resource_evidence"])),"personal incident evidence changed")
+    return request
+
+
+def apply(parent,frozen,pin,done,*,before=None):
+    """Overlay a verified incident only on the original, unchanged reservation."""
     for name in frozen["cases"]:
+        if name==before:
+            break
         entry=done.get(name,{})
         require("incident" not in entry,"incident cannot be supplied by journal")
         folder=directory(parent,name)
         records=list(folder.glob("accepted-*.json"))
         if not records:
             continue
-        request=evidence(parent,frozen,pin,name,entry)
-        key=authority()
+        decisions=[]
         for path in records:
-            signed=wf.read(direct(path))
-            require(path.name=="accepted-"+sha(path)+".json","changed incident record")
-            if signed.get("request")==request and signed["expires_ns"]>time.time_ns():
-                approval.verify(request,signed,key)
-                break
+            raw=direct(path).read_bytes()
+            require(path.name=="accepted-"+hashlib.sha256(raw).hexdigest()+".json","changed incident record")
+            decisions.append(wf.decode(raw.decode("utf8")))
+        if any(d.get("protocol")=="personal-v1" for d in decisions):
+            require(len(decisions)==1,"conflicting incident records")
+            request=historical(parent,frozen,pin,name,entry,decisions[0])
         else:
-            raise ValueError("HOLD_APPROVAL renew incident decision against current evidence")
+            request=evidence(parent,frozen,pin,name,entry)
+            key=authority()
+            for signed in decisions:
+                if signed.get("request")==request and signed["expires_ns"]>time.time_ns():
+                    approval.verify(request,signed,key)
+                    break
+            else:
+                raise ValueError("HOLD_APPROVAL renew incident decision against current evidence")
         done[name]=dict(entry,complete=True,physical_pass=False,action="ADMIN_ARCHIVED_UNMET",
                         incident=request,terminal_chain=request["parent_terminals"])
 
@@ -219,16 +288,34 @@ def managed_predecessor(parent,frozen,name,case,task,propose):
                  previous_register=pin,previous_rows=wf.digest(rows),previous_event=wf.digest(event),
                  previous_operation=previous["operation_id"],case=case,build=plan["case_sha256"],
                  plan_sha256=sha(direct(task.parent/wf.read(task)["plan"])))
+    if frozen.get("governance")=="personal-v1":
+        require(frozen["authorization_ref"].strip()!=prior["authorization_ref"].strip()
+                and not any(parent.glob("approval-*.json")),"new personal study grant required")
+        ordinary_history(prior,old/name,rows)
+        for prior_name,prior_event in done.items():
+            if "incident" in prior_event:
+                record,=directory(old,prior_name).glob("accepted-*.json")
+                archived=wf.read(direct(record))
+                require(archived.get("protocol")=="personal-v1" and
+                        archived["authorization_ref"].strip()!=frozen["authorization_ref"].strip(),
+                        "signed predecessor or reused archive decision")
+        # The reviewed selection and new enrolled profile pin the independent
+        # grant, including the previous evidence and the exact fresh build.
+        request["case"]={k:v for k,v in case.items() if k!="study_sha256"}
+        stamp=wf.digest(request)
+        if propose:
+            case.setdefault("study_sha256",stamp)
+        require(case.get("study_sha256")==stamp,"changed personal study")
+        return
     key=authority()
     if propose:
         approval.issue(parent,request,key)
     else:
-        import hashlib
         stamp=hashlib.sha256(approval.encode(request)).hexdigest()
         approval.verify(request,wf.read(direct(parent/("approval-"+stamp+".json"))),key)
 
 
-def review(owner,commit):
+def review(owner,commit,*,personal=None):
     from . import fyp_managed as queue
     parent=owner.root.parent
     name=owner.root.name
@@ -245,6 +332,7 @@ def review(owner,commit):
         for digest,k,data in db.execute("SELECT * FROM journal ORDER BY rowid"):
             require(digest==pin and k in frozen["cases"],"foreign journal")
             done[k]=wf.decode(data)
+        apply(parent,frozen,pin,done,before=name)
         event=done[name]
         require(event["owner"]==owner.key,"foreign reservation")
         first=next(k for k in frozen["cases"] if not done.get(k,{}).get("complete"))
@@ -253,10 +341,49 @@ def review(owner,commit):
         for row in rows:
             owner.check_binding(row,rows[0])
         owner.check(rows[0],rows[0])
-        request=evidence(parent,frozen,pin,name,event)
         folder=directory(parent,name)
-        if not list(folder.glob("accepted-*.json")):
+        records=list(folder.glob("accepted-*.json"))
+        if personal is not None:
+            digest,ref=personal
+            require(commit and owner.cfg["r4"] is False and owner.cfg.get("governance")==frozen.get("governance")
+                    and re.fullmatch("[a-fA-F0-9]{64}",digest) and ref.strip()
+                    and not any(folder.glob("approval-*.json")),"invalid personal scope or signed decision")
+            ordinary_history(frozen,owner.root,rows)
+        if records:
+            personal_records=[p for p in records if wf.read(direct(p)).get("protocol")=="personal-v1"]
+            if personal_records:
+                apply(parent,dict(frozen,cases={name:frozen["cases"][name]}),pin,done)
+                prior=wf.read(direct(personal_records[0]))
+                require(personal is None or (prior["request_sha256"]==digest.lower()
+                        and prior["authorization_ref"]==ref),"different personal decision")
+                return dict(state="ADMIN_ARCHIVED_UNMET",decision_sha256=sha(personal_records[0]),
+                            scientific_pass=False,retry_authorized=False,execution_performed=False)
+            require(personal is None,"signed decision already exists")
+        else:
             queue.neighbors(parent,frozen["cases"],name,done)
+        request=evidence(parent,frozen,pin,name,event)
+        if personal is not None:
+            path=direct(folder/("request-"+wf.digest(request)+".json"))
+            require(path.read_bytes()==approval.encode(request) and sha(path)==digest.lower(),
+                    "review the exact current incident request")
+            record=dict(protocol="personal-v1",request=request,request_sha256=digest.lower(),profile=str(owner.profile),
+                        authorization_ref=ref,accepted_ns=time.time_ns())
+            record["user_proof"]=personal_stamp(record)
+            raw=approval.encode(record)
+            target=folder/("accepted-"+hashlib.sha256(raw).hexdigest()+".json")
+            with tempfile.NamedTemporaryFile(dir=folder,delete=False) as tmp:
+                tmp.write(raw)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            try:
+                require(request==evidence(parent,frozen,pin,name,event) and not any(folder.glob("accepted-*.json")),
+                        "incident changed during review")
+                historical(parent,frozen,pin,name,event,record)
+                os.rename(tmp.name,target)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+            return dict(state="ADMIN_ARCHIVED_UNMET",decision_sha256=sha(target),
+                        scientific_pass=False,retry_authorized=False,execution_performed=False)
         folder.mkdir(parents=True,exist_ok=True)
         stem=wf.digest(request)
         path=folder/("request-"+stem+".json")
@@ -281,7 +408,6 @@ def review(owner,commit):
         raw=signed.read_bytes()
         approval.verify(request,wf.decode(raw.decode("utf8")),key)
         require(request==evidence(parent,frozen,pin,name,event),"incident changed during review")
-        import hashlib
         target=folder/("accepted-"+hashlib.sha256(raw).hexdigest()+".json")
         if not target.exists():
             with target.open("xb") as f:

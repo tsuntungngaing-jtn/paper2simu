@@ -151,9 +151,13 @@ Older references describe optional validation/RSI workflows and historical polic
 For a managed FYP interruption, start with [status-only inspection](../docs/managed-workflow.md#interrupted-revisions).
 Keep the original enrollment, Job, owner and absolute deadline. Never clear PREPARING from absent PIDs,
 missing files or elapsed time. Check the journal head before any authorized workflow_run.
-For an expired, already created COMSOL revision use [signed incident review](../docs/managed-workflow.md#signed-incident-review).
-Preserve UNKNOWN release and exit. Advance only after original-host clearance and separate approval.
-Use [independent successor enrollment](../docs/fyp-managed-migration.md#independent-managed-successor) for new work.
+For an expired, already created COMSOL revision require original-host clearance. Preserve UNKNOWN
+release and exit. Use [personal disposition](../docs/managed-workflow.md#personal-research-workstations)
+only for an expressly authorized ordinary workstation decision. Keep [signed review](../docs/managed-workflow.md#signed-incident-review)
+for strict grants. Missing trust never changes the mode. An archive records an unmet outcome only.
+Resume the next frozen, unsubmitted case under its original grant. Use
+[successor enrollment](../docs/fyp-managed-migration.md#independent-managed-successor) only for a distinct
+authorized new study. Preserve independent scientific review in both modes.
 When controls are exhausted, retain the accepted anchor, inspect source figures and review
 other authorized physical hypotheses. Record missing evidence or exhausted authority explicitly.
 For a newly approved series freeze response-v1, physics-discovery-v1, series_review=true and

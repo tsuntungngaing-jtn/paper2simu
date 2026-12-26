@@ -238,6 +238,7 @@ def enrolled(file, key, operation):
         plan,=lc.selected(plan_path)
         require(("experiment_id" in plan)==("comparison_fyp_sha256" in cfg), "WRONG_COMPARISON_ROUTE")
         owner=Enrollment(cfg,key,root,task,plan)
+        owner.profile=file
         require(owner.identity==lc.identity(doc)==lc.identity(cfg) and plan["solver"] in ("comsol","fluent"),
                 "IDENTITY")
         asset=root/plan["recipe" if plan["solver"]=="comsol" else "case"]
@@ -593,11 +594,12 @@ class Service:
             return dict(state="QUEUED_ONLY",**({"stop_token":self.token} if self.token else {}))
 
 
-def create(service,*,incident=None):
+def create(service,*,incident=None,personal=None):
     from mcp.server.fastmcp import FastMCP
     api=FastMCP("Paper2Simu ordinary workflow")
+    require((incident=="personal")==(personal is not None),"missing or misplaced host decision")
     if incident is not None:
-        require(incident in ("review","accept"),"invalid incident action")
+        require(incident in ("review","accept","personal"),"invalid incident action")
 
         @api.tool()
         def workflow_reconcile(operation_id:str,enrollment_sha256:str)->dict:
@@ -606,7 +608,7 @@ def create(service,*,incident=None):
             try:
                 require(enrollment_sha256==service.key,"WRONG_IDENTITY")
                 with enrolled(service.file,service.key,operation_id) as owner, standalone.exclusive():
-                    result=fyp_incident.review(owner,incident=="accept")
+                    result=fyp_incident.review(owner,incident!="review",personal=personal)
                     if incident=="review":
                         from .comsol_native_observe import license_sources
                         result["license_sources"]=license_sources(owner.cfg["solver_root"])
@@ -635,7 +637,7 @@ def create(service,*,incident=None):
     return api
 
 
-def prepare(task, output, *, peer=None, original=None, drill=False):
+def prepare(task, output, *, peer=None, original=None, drill=False, personal=False):
     """Create a proposed enrollment only. Host approval and registration remain separate."""
     from .score_binding import prepare_task
     task=prepare_task(task)
@@ -660,6 +662,10 @@ def prepare(task, output, *, peer=None, original=None, drill=False):
         cfg["comparison_fyp_sha256"]=sha(root/"fyp.json")
     elif register(root).exists():
         cfg["fyp_sha256"]=sha(register(root))
+    if personal:
+        require("fyp_sha256" in cfg and not original and not cfg["r4"] and
+                wf.read(register(root)).get("governance")=="personal-v1","personal FYP selection required")
+        cfg["governance"]="personal-v1"
     if "paired_nu" in doc:
         paths.append(root/"nu-setup.json")
     if peer:
@@ -698,4 +704,5 @@ if __name__=="__main__":
     cli.add_argument("--peer")
     cli.add_argument("--original")
     cli.add_argument("--drill",action="store_true")
+    cli.add_argument("--personal",action="store_true",help="Bind a reviewed personal-v1 FYP selection")
     print(prepare(**vars(cli.parse_args())))
