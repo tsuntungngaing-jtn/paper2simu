@@ -114,6 +114,16 @@ Use adoption plan without receipts for ordinary resource planning. An unprivileg
 
 For development of this Skill or its runtime (not a per-simulation prerequisite), apply [architecture integrity](../docs/architecture-integrity.md): preserve legitimate resource and review controls, test allowed progress and denied operations, keep metadata diagnostics separate from native admission, and compare the last observed working route. Trellis and visualization are development-only observers.
 
+## Paper figures and model consistency
+
+When a new case depends on a diagram, chart or field, use the [visual review procedure](../docs/paper-visual-review.md)
+before freezing the model. Include improvement.visual_review=true in new authorized PDF studies
+that require this review. Respect page scope. Check full pages, panel labels, dimension endpoints,
+legend and table definitions against the selected case. Preserve uncertainty and distinguish
+reported values, digitized estimates, model settings and actual independently reopened observations.
+Use saved fields to test competing explanations before any authorized repeat. Do not retrofit
+old submissions or turn visual diagnostics into numerical targets or new approval gates.
+
 ## Route by deliverable
 
 - For an article knowledge base, use the [paper knowledge workflow](../docs/paper-knowledge-and-solidworks.md#article-knowledge-packs) with `textbook-to-skill` (repository `textbook2skill`). Extract reusable, source-linked facts, formulas and methods. Ordinary paper input reconstruction can use its existing ledger without creating a separate knowledge pack.

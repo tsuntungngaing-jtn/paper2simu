@@ -45,21 +45,28 @@ def source(root,doc):
     if not selected or any(type(i)!=int or i<1 for i in selected):
         raise ValueError("provide 1-based source pages")
     images=[]
+    visual={}
     if path.suffix.lower()==".pdf":
         import pymupdf
         with pymupdf.open(stream=raw,filetype="pdf") as pdf:
             text={str(i):pdf[i-1].get_text() for i in selected}
-            for i in spec.get("figures",[]):
-                if i not in selected:
-                    raise ValueError("figure page outside source scope")
-                images.append(pdf[i-1].get_pixmap(matrix=pymupdf.Matrix(2,2)).tobytes("png"))
+            if doc.get("improvement",{}).get("visual_review") is True:
+                from .paper_visual import collect, GUIDE
+                pages,images=collect(pdf,selected,spec.get("figures"))
+                visual=dict(visual_index=pages,visual_guide=GUIDE)
+            else:
+                for i in spec.get("figures",[]):
+                    if i not in selected:
+                        raise ValueError("figure page outside source scope")
+                    images.append(pdf[i-1].get_pixmap(matrix=pymupdf.Matrix(2,2)).tobytes("png"))
     else:
         pages=raw.decode("utf-8-sig").split("\f")
         text={str(i):pages[i-1] for i in selected}
     question=spec["intent"]+" hydraulic diameter wetted perimeter mass flow control volume heat transfer"
     refs=science_inputs.lookup(root,doc,question,"geometry",4)
     return dict(paper_sha256=hashlib.sha256(raw).hexdigest(),pages=text,
-                references=refs,figure_pages=spec.get("figures",[])),images
+                references=refs,figure_pages=[p["page"] for p in visual["visual_index"]]
+                if visual else spec.get("figures",[]),**visual),images
 
 
 def generate(payload,images,deadline):

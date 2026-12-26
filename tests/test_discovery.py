@@ -36,7 +36,7 @@ def hypothesis(material):
 
 
 @pytest.mark.skipif(os.name!="nt",reason="real Windows Jobs")
-@pytest.mark.parametrize("scenario",["profile","seeded","unbound","convection","veto","redirect","viscosity"])
+@pytest.mark.parametrize("scenario",["profile","seeded","unbound","convection","veto","redirect","viscosity","visual"])
 def test_discover(scenario):
     seeded=scenario in ("seeded","unbound")
     material=scenario=="profile" or seeded
@@ -103,7 +103,16 @@ with patch(""")
                 t.doc.pop("template")
             cmd=[s.replace("else 80)","else (82 if "+m+"['cells'][0]==12 else 80))") for s in cmd]
         t.f.write(plan)
-        paper=local_cases.fr._hash(root/"paper.txt")
+        if scenario=="visual":
+            pdf=pytest.importorskip("pymupdf")
+            with pdf.open() as article:
+                article.new_page(width=900,height=400).insert_text((24,50),WALL)
+                article.new_page().draw_rect((40,60,300,150))
+                article.new_page().insert_text((24,50),"Fig. 1. Heated surface geometry.")
+                article.save(root/"paper.pdf")
+            t.doc.update(paper_file="paper.pdf")
+            t.doc["improvement"]["visual_review"]=True
+        paper=local_cases.fr._hash(root/t.doc["paper_file"])
         (root/"selection.json").write_text(wf.encode(dict(round_id="synthetic",
             authorized=True,paper_sha256=paper,cases=[plan])))
         t.doc.update(ordinary_recovery=True,round_evidence=dict(round_id="synthetic",
@@ -117,6 +126,9 @@ with patch(""")
             base,=local_cases.run(t.f.path,status=True)
             synthetic_stop(root,base,t.proof)
         def decide(ctx,end,**opts):
+            if scenario=="visual":
+                assert [p["page"] for p in ctx["visual_review"]["pages"]]==[2,3]
+                assert len(opts["images"])==3
             assert ctx["declared"]=={} and ctx["readback"]
             assert ctx["anchor"]=={} and ctx["inventory"]
             if opts["schema"]==discovery.REVIEW:
@@ -156,6 +168,9 @@ with patch(""")
                 assert solve.call_count==1 and not build.called
                 return
             assert code==0,output.getvalue()[:1600]
+            if scenario=="visual":
+                report,_=wf.run(t.task)
+                assert report["visual_review"]["phase"]=="REOPENED"
             assert data["case"]["action"]=="CONDITIONAL_PASS"
             replay=improve_case.run(t.task,True)
             assert replay["state"]=="CONDITIONAL_PASS",replay

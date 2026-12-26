@@ -87,6 +87,10 @@ def brief(doc,report,out):
     if re.search("thermal|heat|temperature|热阻|温度",text):
         check("thermal","Check heated area, power, wall and fluid temperature aggregation against the frozen definition.",
               "Power and averaging reproduce the reported thermal quantity.")
+    if doc.get("improvement",{}).get("visual_review") is True:
+        from .paper_visual import domain_checks
+        for axis,action,falsifier in domain_checks(doc):
+            check(axis,action,falsifier)
     if not checks:
         check("measurement","Compare units, statistic, source location and selection with the saved readback.",
               "The independent extraction reproduces the original measurement.")
@@ -158,6 +162,7 @@ def attach(folder,doc,report,out,execute):
     series=cfg.get("series_review") is True and hasattr(managed_job.binding.get(),"series_evidence")
     if series:
         packet["prior_cases"]=managed_job.binding.get().series_evidence
+    if series or cfg.get("visual_review") is True:
         packet["discovery"]=out.get("research_summary")
     key=wf.digest({k:v for k,v in packet.items() if k!="remaining_s"})
     request=folder/("next-review-"+key+".json")

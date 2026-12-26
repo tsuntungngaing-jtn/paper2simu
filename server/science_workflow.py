@@ -607,6 +607,19 @@ def run(path, execute=False, built=False, *, supplement=None):
     if supplement is not None:
         folder=supplement.folder
     from .trial_policy import continuation
+    if (ready and not changed and not posthoc and doc.get("improvement",{}).get("visual_review") is True
+            and doc.get("paper_file","").lower().endswith(".pdf") and "repair_source" in binding
+            and plan["solver"]=="comsol" and (not native.get("first_submit_ns")
+                or (closed and events.get("reopen")=="VERIFIED"))):
+        from .paper_visual import context
+        try:
+            if native.get("first_submit_ns"):
+                evidence,_=context(root,doc,report,plan,native,render=False)
+            else:
+                evidence,_=context(root,doc,report,plan,dict(input_sha256=asset_hash),build_asset=asset,render=False)
+            report["visual_review"]=evidence
+        except (ImportError,OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+            report["visual_review"]=dict(status="UNRESOLVED",reason=str(exc))
     report["correction_entry"] = continuation(doc,report,execute)
     from .review_handoff import review
     report["review_handoff"] = review(doc, report, native, execute)

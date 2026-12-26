@@ -35,7 +35,7 @@ with p("prompt.txt").open("rb") as data:
     try:
         result=subprocess.run([sys.argv[1],"exec","--ignore-user-config","--ephemeral",
       "--skip-git-repo-check","--sandbox","read-only","-c","features.shell_tool=false",
-      *[arg for file in sorted(p(".").glob("page*.png")) for arg in ("-i",str(file))],"--output-schema","schema.json","-o","answer.json","-"],stdin=data,
+      *[arg for file in sorted(p(".").glob("page*.png"),key=lambda f:int(f.stem[4:])) for arg in ("-i",str(file))],"--output-schema","schema.json","-o","answer.json","-"],stdin=data,
       stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
     except OSError as err:
         p("child.error").write_text("CLI start: "+str(err),encoding="utf8")

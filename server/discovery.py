@@ -192,6 +192,13 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
             raise ValueError("; ".join(review["issues"]))
         ctx["triad"]=review
     images=()
+    visual=(doc["improvement"].get("visual_review") is True and doc["paper_file"].lower().endswith(".pdf"))
+    if visual:
+        from .paper_visual import context
+        ctx["visual_review"],images=context(root,doc,report,plan,row)
+        if not series:
+            from .next_review import brief
+            ctx["source_checks"]=brief(doc,report,dict(out,state="DIAGNOSE"))["checks"]
     if supplement:
         pages,images,previous=supplement
         ctx.update(figure_pages=pages,previous_review=previous,
@@ -207,6 +214,8 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
         raise ValueError("missing discovery diagnosis")
     rejected=[]
     out["research_summary"]=dict(diagnosis=answer["diagnosis"],next_check=answer["next_check"],rejected=rejected)
+    if visual:
+        out["research_summary"]["visual_review"]=ctx["visual_review"]
     if supplement:
         out["research_summary"].update(previous_review=previous,figure_pages=pages)
     for t in answer["trials"]:
@@ -244,7 +253,9 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
         revision_assets.immutable(record,wf.encode(note).encode())
         out.setdefault("decisions",[]).append(str(record))
         return note
-    if (not supplement and plan["solver"]=="comsol" and doc.get("controls")
+    if visual:
+        out["research_summary"]["blocker"]="No supported trial after visual review. Record missing definitions or native bindings."
+    if (not visual and not supplement and plan["solver"]=="comsol" and doc.get("controls")
             and doc["improvement"].get("research_agent") is not False):
         if not replay and managed_job.remaining(base["deadline_ns"])<=budget:
             out["research_summary"]["blocker"]="Insufficient budget for figure review and trial"
