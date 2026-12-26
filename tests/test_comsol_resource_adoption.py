@@ -11,6 +11,18 @@ from server.pc10_adoption import assemble_receipt
 
 
 class NativeObservation(unittest.TestCase):
+    def test_runner_hints_never_claim_a_license(self):
+        from unittest.mock import patch
+        with TemporaryDirectory() as tmp, patch.dict("os.environ",{"LMCOMSOL_LICENSE_FILE":"private-target"}):
+            root=Path(tmp).resolve()
+            (root/"license").mkdir()
+            (root/"license"/"other.dat").touch()
+            hints=native.license_sources(root)
+            self.assertIn("LMCOMSOL_LICENSE_FILE",hints["environment_names"])
+            self.assertNotIn("private-target",str(hints))
+            self.assertFalse(hints["default_file_present"] or hints["query_performed"])
+            self.assertEqual(hints["license_type"],"UNVERIFIED")
+
     def test_native_status_is_only_evidence(self):
         with TemporaryDirectory() as tmp:
             p = Path(tmp).resolve() / "job.status"
@@ -36,6 +48,11 @@ class NativeObservation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 native.license_status(root, "a"*64, "1718@licensehost", runner=runner)
             self.assertEqual(runner.call_count, 1)
+            runner.return_value=SimpleNamespace(returncode=0,stdout=b"",stderr=b"FlexNet Licensing error: -13,66")
+            result=native.license_status(root,sha,"1718@licensehost",runner=runner)
+            self.assertEqual(result["diagnostic"],"NO_SERVER_IN_QUERIED_TARGET")
+            self.assertEqual(result["status"],"QUERY_FAILED")
+            self.assertEqual(result["resource_admission"],"UNVERIFIED")
 
 
 class AdoptionShape(unittest.TestCase):

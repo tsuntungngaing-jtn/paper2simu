@@ -606,7 +606,11 @@ def create(service,*,incident=None):
             try:
                 require(enrollment_sha256==service.key,"WRONG_IDENTITY")
                 with enrolled(service.file,service.key,operation_id) as owner, standalone.exclusive():
-                    return fyp_incident.review(owner,incident=="accept")
+                    result=fyp_incident.review(owner,incident=="accept")
+                    if incident=="review":
+                        from .comsol_native_observe import license_sources
+                        result["license_sources"]=license_sources(owner.cfg["solver_root"])
+                    return result
             except Exception as exc:
                 return dict(state="HOLD_RECONCILE",reason=str(exc),retry_authorized=False,
                             execution_performed=False)

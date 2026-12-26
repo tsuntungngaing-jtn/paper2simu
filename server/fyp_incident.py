@@ -13,11 +13,13 @@ from .fyp_legacy import direct, require, sha
 
 def authority():
     # The machine administrator must expressly delegate this additional role.
-    import winreg
-    key,reviewer,_=approval.trust()
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,r"SOFTWARE\Paper2Simu\ClinicC2",0,
-                        winreg.KEY_READ|winreg.KEY_WOW64_64KEY) as registry:
-        delegate=winreg.QueryValueEx(registry,"IncidentReviewerSID")[0]
+    try:
+        key,reviewer,_=approval.trust()
+        delegate,=approval.machine_values("IncidentReviewerSID")
+    except (ImportError,OSError) as exc:
+        raise ValueError("HOLD_TRUST ClinicC2 "+type(exc).__name__) from exc
+    except ValueError as exc:
+        raise ValueError("HOLD_TRUST "+str(exc)) from exc
     require(delegate==reviewer,"HOLD_APPROVAL incident reviewer not delegated")
     return key
 
@@ -262,10 +264,20 @@ def review(owner,commit):
             with path.open("xb") as f:
                 f.write(approval.encode(request))
         require(direct(path).read_bytes()==approval.encode(request),"changed administrative request")
+        signed=folder/("approval-"+stem+".json")
         if not commit:
-            return dict(state="REVIEW_REQUIRED",request_file=str(path),request=request)
+            try:
+                authority()
+                trust="CONFIGURED"
+            except ValueError as exc:
+                trust=str(exc)
+            return dict(state="REVIEW_REQUIRED",request_file=str(path),request=request,
+                        request_sha256=sha(path),approval_file=str(signed),trust=trust,
+                        approval="PRESENT_UNVERIFIED" if signed.exists() else "MISSING",
+                        retry_authorized=False,execution_performed=False)
         key=authority()
-        signed=direct(folder/("approval-"+stem+".json"))
+        require(signed.is_file(),"HOLD_APPROVAL missing "+signed.name)
+        signed=direct(signed)
         raw=signed.read_bytes()
         approval.verify(request,wf.decode(raw.decode("utf8")),key)
         require(request==evidence(parent,frozen,pin,name,event),"incident changed during review")

@@ -104,6 +104,33 @@ def test_refuse(scene,monkeypatch,fault):
     assert s.ledger.read_bytes()==before
 
 
+@pytest.mark.parametrize("missing",["HKLM64","PublicKeyHex","ReviewerSID","ExecutorSID","IncidentReviewerSID"])
+def test_missing_host_trust(scene,monkeypatch,missing):
+    import sys
+    from contextlib import nullcontext
+    def open_key(*args):
+        if missing=="HKLM64":
+            raise FileNotFoundError
+        return nullcontext("fixture")
+    def query(key,name):
+        if name==missing:
+            raise FileNotFoundError
+        return "private-value",1
+    registry=SimpleNamespace(OpenKey=open_key,QueryValueEx=query,REG_SZ=1,
+                             KEY_READ=1,KEY_WOW64_64KEY=2,HKEY_LOCAL_MACHINE=0)
+    monkeypatch.setitem(sys.modules,"winreg",registry)
+    monkeypatch.setattr(inc.approval,"trust",lambda:inc.approval.machine_values(
+        "PublicKeyHex","ReviewerSID","ExecutorSID"))
+    result=inc.review(scene.owner,False)
+    assert result["state"]=="REVIEW_REQUIRED" and result["approval"]=="MISSING"
+    assert missing in result["trust"] and "private-value" not in result["trust"]
+    assert result["request_sha256"]==inc.sha(Path(result["request_file"]))
+    assert Path(result["approval_file"]).name=="approval-"+inc.wf.digest(result["request"])+".json"
+    with pytest.raises(ValueError,match="HOLD_TRUST"):
+        inc.review(scene.owner,True)
+    assert not list(Path(result["request_file"]).parent.glob("accepted-*"))
+
+
 def test_signed_disposition(scene,monkeypatch):
     s=scene
     keys=pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")

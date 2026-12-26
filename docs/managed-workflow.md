@@ -274,3 +274,22 @@ Recheck --status-only. Only ADMIN_ARCHIVED_UNMET with the verified next head per
 queue operation under existing grants. Original status remains visible. Changed evidence or stale
 authority blocks advancement. Renew review if required. Never edit the old journal, infer release,
 reuse the clock or submit a replacement. Missing phase observations remain unknown.
+
+Repeat --incident-review to check trust and the expected approval filename without accepting.
+REVIEW_REQUIRED can coexist with HOLD_TRUST. On the original host the 64-bit HKLM key
+SOFTWARE\Paper2Simu\ClinicC2 must be administrator-controlled. Use REG_SZ PublicKeyHex
+(the independent reviewer's raw 32-byte Ed25519 public key as 64 hex digits), ReviewerSID,
+ExecutorSID and IncidentReviewerSID. Resolve identities locally. Never copy machine-local
+identities from another host. CONFIGURED checks the executor and delegation only.
+PRESENT_UNVERIFIED still requires --incident-accept. Use approval_file exactly as returned.
+request_sha256 hashes the canonical request bytes. The filename stem hashes an indented
+serialization. Neither value replaces the signed request.
+
+license_sources reports only inherited variable names and default license/license.dat presence.
+It does not identify the effective license or check out a seat. Confirm the installation and
+license mode with its administrator. For a served configuration use the installed pinned
+license/win64/lmutil.exe with lmstat -a -c and the actual approved server target.
+Never select the first .dat. FlexNet -13 means the queried file lacks SERVER lines.
+For an unserved license omit lmstat. Confirm the local entitlement through vendor records
+and retain the actual authorized worker's checkout result or first vendor error.
+No probe grants resource admission or substitutes for the host mutex.
