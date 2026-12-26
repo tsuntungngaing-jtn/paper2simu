@@ -27,7 +27,8 @@ def review(doc, report, row, execute):
         return dict(result, action="DIAGNOSE_CONVERGENCE")
     if entry != "ENTER_CORRECTION":
         return dict(result, action=entry)
-    if not failed or any(v["status"] not in ("PASS","FAIL") for v in report["metrics"].values()):
+    from .numerical_verification import supported
+    if (not failed and supported(report)) or any(v["status"] not in ("PASS","FAIL") for v in report["metrics"].values()):
         return dict(result, action="DIAGNOSE_READBACK")
     if not all(row.get(k) for k in PARENT_KEYS):
         return dict(result, action="UNBOUND_PARENT")

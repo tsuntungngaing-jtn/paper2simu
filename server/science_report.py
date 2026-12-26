@@ -56,6 +56,8 @@ def markdown(r, doc):
         f"# {text(r['paper'])} · {text(r['case'])} 复刻报告",
         f"**指标结论 {r['verdict']}**　原生状态 {r['native_state']}　累计提交 {r['submitted']}",
         "科研跟进 " + text(r.get("review_handoff", {}).get("action")),
+        *(["数值验证 " + text(r["verification"]["status"])] +
+          ["- " + text(g) for g in r["verification"]["gaps"]] if r.get("verification") else []),
         "条件输入 " + text(r["conditional"]) + "　模型输入 " + text(r["model"]),
         "## 下一步",
         "\n".join("- " + text(x) for x in r["next"]),

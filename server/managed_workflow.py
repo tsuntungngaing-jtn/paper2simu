@@ -337,6 +337,8 @@ def run(owner):
         current=campaign.ledger_rows(task)
         result=dict(state=report["verdict"],native_state=report["native_state"],
                     baseline_verdict=report["verdict"],deadline_ns=report.get("deadline_ns"))
+        if report.get("verification"):
+            result["verification"]=report["verification"]
         if not current or report["native_state"]!="CLOSED":
             return dict(result,reason=(current[-1].get("error") if current else None)
                         or report.get("native_error") or report["native_state"],missing=report["next"])
@@ -409,6 +411,8 @@ def run(owner):
         for row in campaign.ledger_rows(task):
             if row["terminal_sha256"]!=owner.parent:
                 owner.check(row,base)
+        if follow.get("verification"):
+            result["verification"]=follow["verification"]
         return dict(result,state=follow["state"],correction=follow)
     finally:
         managed_job.binding.reset(token)
@@ -521,6 +525,7 @@ class Service:
                         original_error=result.get("reason"),original_failure=result.get("failure"))
         control=progress.action(result,native)
         record=progress.checkpoint(owner,control["step"],state=result["state"],control=control,
+                                   verification=(result.get("case") or {}).get("verification") or result.get("native",result).get("verification"),
                                    ledger=wf.digest(rows),observation=native,failure=result.get("failure"),
                                    remaining=result.get("remaining"),workflow_complete=result.get("workflow_complete"),
                                    conditional_cases=result.get("conditional_cases"),

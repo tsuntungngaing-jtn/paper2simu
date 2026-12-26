@@ -136,6 +136,7 @@ def run(path, execute=False, *, supplement=None):
     else:
         report, folder = wf.run(path, False)
     out = {
+        **({"verification":report["verification"]} if report.get("verification") else {}),
         "state": report["verdict"],
         "history": [],
         "best": None,
@@ -200,7 +201,9 @@ def run(path, execute=False, *, supplement=None):
         return finish(report["verdict"])
     if report["queue"] and report["queue"][0].get("read_only"):
         return finish("DIAGNOSE", actions=report["queue"])
-    if not report["queue"] or report["queue"][0]["domain"] != "calibration":
+    numerical_study=(cfg.get("resolution_axis")=="mesh_cells" and doc.get("prepared_study") is True
+                     and report.get("verification") and report["queue"] and report["queue"][0]["domain"]=="numerics")
+    if not numerical_study and (not report["queue"] or report["queue"][0]["domain"] != "calibration"):
         return finish("DIAGNOSE", actions=report["queue"])
     variables = {
         k: i["variable"] for k, i in report["inputs"].items() if i.get("variable")
@@ -324,6 +327,8 @@ def run(path, execute=False, *, supplement=None):
             if round_events.checkpoint_changed(row):
                 return finish("REVISION_MISMATCH")
         trial, error = assess(doc, row, point)
+        from .numerical_verification import record, supported
+        record(doc,report,row,trial,out)
         trial["method"] = method
         trial["elapsed_s"]=max(0,row["finished_ns"]-row.get("started_ns",first))/1e9
         out["history"].append(trial)
@@ -348,14 +353,14 @@ def run(path, execute=False, *, supplement=None):
             trial["observed"]=ac.compare(trial,expected)
             out.pop("next_analysis",None)
         better = not error and search.retain(out["best"], trial)
-        trial["decision"] = "INVALID" if error else "KEEP" if better else "REVERT"
+        trial["decision"] = "INVALID" if error else "KEEP" if better else trial.get("decision","REVERT")
         if error:
             trial["reason"] = error
         if better:
             out["best"] = trial
         estimate = max(estimate, row["finished_ns"] - row.get("started_ns", first))
-        trial["selected_after"] = out["best"]["asset"]
-        if not error and all(s["status"] == "PASS" for s in trial["scores"].values()):
+        trial["selected_after"] = out["best"]["asset"] if out["best"] else None
+        if len(out["history"])>len(rows) and supported(trial) and not error and all(s["status"] == "PASS" for s in trial["scores"].values()):
             return finish("CONDITIONAL_PASS" if row is not base else "PASS")
         index = len(out["history"]) - 1
         if index < len(rows):
@@ -370,10 +375,16 @@ def run(path, execute=False, *, supplement=None):
             return finish("BUDGET_EXHAUSTED")
         if remaining <= estimate + int(reserve * 10**9):
             return finish("INSUFFICIENT_TIME")
+        if not supported(trial) and not numerical_study:
+            return finish("DIAGNOSE",reason=trial["verification"]["next_action"])
         if cfg.get("resolution_axis") is not None:
             from .attended_revision import candidates
             if not pool or pool!=candidates(path,doc,plan):return finish("REVISION_MISMATCH")
             if len(rows)==len(pool):return finish("PREPARED_EXHAUSTED")
+            from .numerical_verification import permitted
+            if not permitted(doc.get("numerical_verification") or {},list(pool)[len(rows)],
+                             dict(domain="numerics"),trial.get("verification")):
+                return finish("DIAGNOSE",reason="Review the next mesh experiment against observed evidence")
             point,method=list(pool.values())[len(rows)]["point"],"ORDERED_RESOLUTION"
         else:
             point, method = (ac.propose(doc,bounds,out["history"],out["best"]) if dynamic

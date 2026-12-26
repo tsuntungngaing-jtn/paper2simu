@@ -28,6 +28,11 @@ def file_hash(path):
     return h.hexdigest()
 
 
+def consistent(a,b):
+    """Existing CSV round-trip check, unrelated to solution accuracy."""
+    return math.isfinite(a) and math.isfinite(b) and abs(a-b) <= 1e-10 * max(1,abs(a))
+
+
 def read_results(folder):
     mph = folder / "model.mph"
     csv_path = folder / "results.csv"
@@ -42,8 +47,7 @@ def read_results(folder):
         for name, computed, reopened in rows:
             a, b = float(computed), float(reopened)
             if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", name) or name in values
-                    or not math.isfinite(a) or not math.isfinite(b)
-                    or abs(a-b) > 1e-10 * max(1,abs(a))):
+                    or not consistent(a,b)):
                 raise ValueError("invalid or inconsistent result")
             values[name] = {"computed":a,"reopened":b}
     if not values:

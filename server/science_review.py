@@ -144,6 +144,13 @@ def validate_routes(metrics,reports):
                 raise ValueError('unbound derived metric '+k)
             study_value([{n:[2 if n in ('pin','tbase','tmax') else 1,0] for n in needed[formula]}],dict(spec,formula=formula))
 
+def score_limit(spec):
+    ref=number(spec["reference"])
+    if not ref or spec.get("near_zero") is True:
+        return number(spec["abs_tol"])
+    return abs(ref)*Decimal("0.15")
+
+
 def evaluate(metrics, row):
     results = {}
     rb = row.get("readback") or {}
@@ -194,7 +201,7 @@ def evaluate(metrics, row):
             else:
                 delta = abs(number(value) - ref)
             absolute = not ref or spec.get("near_zero") is True
-            scale = number(spec["abs_tol"]) if absolute else abs(ref) * Decimal("0.15")
+            scale = score_limit(spec)
             if scale <= 0:
                 raise ValueError("绝对容差须大于零")
             out.update(

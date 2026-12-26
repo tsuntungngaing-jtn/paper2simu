@@ -249,6 +249,12 @@ def run(path, report, folder, doc, out, finish, execute):
             trial["trial_plan"] = generated_plans[stamp]
             trial["axis"] = generated_plans[stamp]["field"]
         trial["decision"] = "INVALID" if error else "REVERT"
+        from .numerical_verification import record as verify_trial, supported, permitted
+        verify_trial(science,report,row,trial,out)
+        needs_verification=not supported(trial)
+        verification_plan=doc.get("numerical_verification") or {}
+        if trial.get("verification"):
+            trial["finished_ns"]=row["finished_ns"]
         out["history"].append(trial)
         if error:
             trial["reason"] = error
@@ -288,7 +294,7 @@ def run(path, report, folder, doc, out, finish, execute):
             point = {}
             row = rows[len(seen)]
             continue
-        if out["best"] and all(v["status"]=="PASS" for v in out["best"]["scores"].values()):
+        if not replay and not needs_verification and out["best"] and all(v["status"]=="PASS" for v in out["best"]["scores"].values()):
             return finish("CONDITIONAL_PASS")
         left = managed_job.remaining(end)
         out["remaining_s"] = max(left,0)/1e9
@@ -301,12 +307,16 @@ def run(path, report, folder, doc, out, finish, execute):
         if not replay and left<=budget and (auto or not enabled(doc)):
             return finish("INSUFFICIENT_TIME")
         issues = [v["domain"] for v in trial.get("diagnosis",[])]
+        if needs_verification:
+            issues.insert(0,"numerics")
+            if auto and not controls:
+                return finish("DIAGNOSE",reason=trial["verification"]["next_action"])
         if trial["events"]["termination"]=="LIMIT_UNCONFIRMED":
             issues.insert(0,"numerics")
         if error=="EXTRACTION_REVIEW" or (trial["events"].get("checkpoint_diagnostic") or {}).get("invalid"):
             issues.insert(0,"metric")
         guard = (path,wf.digest(doc),binding,list(seen))
-        extending = seeded and seeds.issubset(seen)
+        extending = seeded and seeds.issubset(seen) and not needs_verification
         if extending:
             if report["binding"].get("trial_policy_sha256") != wf.digest(cfg):
                 return finish("REVISION_MISMATCH", reason="Changed seed policy")
@@ -393,6 +403,15 @@ def run(path, report, folder, doc, out, finish, execute):
                 impl.enrich(root,doc,note)
                 physical_trial = stamp in generated_plans
                 point,method=impl.choose(doc,out,note,physical_trial=physical_trial)
+                if trial.get("verification") and point:
+                    changed=[k for k,v in (point or {}).items() if trial["point"].get(k)!=v]
+                    if len(changed)!=1 or not permitted(verification_plan,changed[0],
+                            dict(domain="numerics" if method=="RESOLUTION_CHECK" else "flow"),trial["verification"]):
+                        return finish("DIAGNOSE",reason=trial["verification"]["next_action"])
+                    from .numerical_verification import experiment
+                    note["numerical_experiment"]=experiment(verification_plan,changed[0])
+                elif needs_verification:
+                    return finish("DIAGNOSE",reason=trial["verification"]["next_action"])
                 exhausted_control=(enabled(doc) and not error and not point and not note["unresolved"]
                     and not trial.get("diagnosis") and out["best"] and
                     (method in ("NO_FURTHER_SUPPORTED_CONTROL","CONTROL_ALREADY_TRIED")
@@ -478,6 +497,8 @@ def run(path, report, folder, doc, out, finish, execute):
                 local_response=pivot=True
                 selected_control=False
                 routing=dict(route="review_definition",trigger=method)
+            if needs_verification:
+                pivot=agent_route=False
             if pivot:
                 agent_route=False
                 if not replay and not execute:
@@ -580,15 +601,19 @@ def run(path, report, folder, doc, out, finish, execute):
                     return finish("REVISION_MISMATCH")
                 continue
             guard += (folder,report,point,contract,note)
-        options = [(item["domain"] not in issues, i, h) for h,(i,item,_) in pool.items() if h not in seen]
+        eligible={h:entry for h,entry in pool.items() if auto or extending or
+                  permitted(verification_plan,h,entry[1],trial.get("verification"))}
+        options = [(item["domain"] not in issues, i, h) for h,(i,item,_) in eligible.items() if h not in seen]
         if not options:
+            if needs_verification:
+                return finish("DIAGNOSE",reason=trial["verification"]["next_action"])
             return finish("EXHAUSTED")
         if extending:
             out["trial_basis"]=generated_plans[target]
             out["estimated_with_reserve_s"]=budget/1e9
         elif not auto and enabled(doc):
             from .next_review import rank_prepared
-            ranked=rank_prepared(cfg,pool,seen,out["history"],issues,left,budget,int(reserve*10**9))
+            ranked=rank_prepared(cfg,eligible,seen,out["history"],issues,left,budget,int(reserve*10**9))
             if ranked is None:
                 return finish("INSUFFICIENT_TIME",reason="No remaining verified candidate fits the original clock")
             _,_,budget,_,target=ranked

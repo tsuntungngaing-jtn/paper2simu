@@ -20,7 +20,8 @@ class Compare(unittest.TestCase):
         r = self.r = fx.Revisions()
         r.setUp()
         self.addCleanup(r.doCleanups)
-        self.fluent=self._testMethodName in ("test_legacy_sibling","test_fyp_compare","test_fyp_compare_mcp")
+        self.fluent=self._testMethodName.startswith("test_numerical_") or self._testMethodName in (
+            "test_legacy_sibling","test_fyp_compare","test_fyp_compare_mcp")
         if self.fluent:
             r.f.write(dict(r.f.plan,case_id="P008"))
         r.baseline(not self.fluent)
@@ -154,6 +155,24 @@ class Compare(unittest.TestCase):
             launch.assert_called_once()
 
     def test_fyp_compare_mcp(self):
+        self.managed_comparison(False)
+
+    def test_numerical_mcp(self):
+        self.managed_comparison(True)
+
+    def test_numerical_veto(self):
+        self.managed_comparison("veto")
+
+    def test_numerical_no_axis(self):
+        self.managed_comparison("no-axis")
+
+    def test_numerical_budget(self):
+        self.managed_comparison("budget")
+
+    def test_numerical_omitted_plan(self):
+        self.managed_comparison("omitted")
+
+    def managed_comparison(self,verify):
         import asyncio
         from server import managed_workflow as m, study_stop
         from test_improve_case import Loop
@@ -173,6 +192,27 @@ class Compare(unittest.TestCase):
             candidate.write_bytes(b"new" if index==0 else b"other")
             pool.append(dict(point={"r":point},case=candidate.name,sha256=local.fr._hash(candidate),
                              source="fixture",origin="NEW_FROM_PAPER",parent_sha256=local.fr._hash(self.asset)))
+        if verify:
+            from test_numerical_verification import slab
+            cfg=doc["improvement"]
+            cfg["corrections"]=[dict({k:v for k,v in c.items() if k!="point"},domain="numerics")
+                                for c in reversed(cfg.pop("prepared"))]
+            p=doc["numerical_verification"]=slab(local.fr._hash(self.asset),*[c["sha256"] for c in pool])
+            self.plan.write_text(json.dumps(dict(wf.read(self.plan),reports=["bulk",*p["signals"]])))
+            p["experiments"]={c["sha256"]:dict(hypothesis="coarse grid",alternative="wall report",
+                prediction="signed residual falls",falsifier="residual unchanged or larger",
+                review="synthetic review",source="synthetic grid study",axis="space",veto=i!=0,addresses="balance/power")
+                for i,c in enumerate(pool)}
+            if verify=="veto":
+                p["veto"]=True
+            if verify=="no-axis":
+                cfg["max_revisions"]=0
+            if verify=="omitted":
+                doc.pop("numerical_verification")
+                doc["trial_policy"]="response-v1"
+            if verify=="budget":
+                cfg["trial_costs"]={c["sha256"]:dict(elapsed_s=14400,source="synthetic cost",
+                    prediction="recover signed balance",falsifier="residual unchanged") for c in pool}
         self.task.write_text(json.dumps(doc))
         self.auth.write_text(json.dumps(dict(wf.read(self.auth),metrics_sha256=wf.digest(doc["metrics"]))))
         self.frozen()
@@ -193,6 +233,9 @@ session.transcript.register_callback.side_effect=register""",
             '{"bulk":[298]}',
             '{"bulk":[100 if Path("current.cas.h5").read_bytes()==b"new" else 150]}',
         )
+        if verify:
+            script=script.replace('{"bulk":[100 if Path("current.cas.h5").read_bytes()==b"new" else 150]}',
+                '{"bulk":[100.02 if Path("current.cas.h5").read_bytes()==b"new" else 100],"setpoint":[90],"wall":[90],"left":[10 if Path("current.cas.h5").read_bytes()==b"new" else 12],"right":[-10]}')
         cmd=[sys.executable,"-I","-B","-c",script,str(fx.fixtures.ROOT),"solve",script]
         with (patch.object(m,"boot_marker",return_value=dict(record=1,started_ns=1)),
               patch.object(study_stop,"ensure",drill),
@@ -206,6 +249,32 @@ session.transcript.register_callback.side_effect=register""",
             args=dict(operation_id="p008",enrollment_sha256=key)
             self.assertIn("QUEUED_ONLY",str(asyncio.run(api.call_tool("workflow_run",args))))
             result=service.future.result(timeout=80)
+            if isinstance(verify,str):
+                rows=m.campaign.ledger_rows(self.task)
+                self.assertEqual(len(rows),1,str(result)[:800])
+                self.assertFalse(result["scientific_pass"])
+                self.assertFalse(result["case"]["complete"])
+                self.assertEqual(result["case"]["verification"]["paper_scores"]["bulk"]["status"],"PASS")
+                self.assertEqual(result["native"]["state"],{"veto":"DIAGNOSE","budget":"INSUFFICIENT_TIME","omitted":"DIAGNOSE",
+                    "no-axis":"DIAGNOSE_ONLY"}[verify])
+                calls=launch.call_count
+                asyncio.run(api.call_tool("workflow_status",args))
+                self.assertEqual(launch.call_count,calls)
+                self.assertEqual(rows,m.campaign.ledger_rows(self.task))
+                return
+            if verify:
+                self.assertEqual(result["state"],"CONDITIONAL_PASS",str(result)[-2500:])
+                first,last=result["case"]["rounds"]
+                self.assertEqual(first["scores"]["bulk"]["status"],"PASS")
+                self.assertEqual(first["verification"]["status"],"CONFLICT")
+                self.assertEqual(last["verification"]["status"],"SUPPORTED")
+                self.assertEqual(last["asset"],pool[0]["sha256"])
+                self.assertEqual(first["decision"],"REVERT")
+                from server.numerical_verification import archive_matches
+                base,child=m.campaign.ledger_rows(self.task)
+                self.assertFalse(archive_matches(doc,base,[],dict(first["verification"],status="SUPPORTED")))
+                p["balances"]["power"]["budget"]["absolute"]=5
+                self.assertFalse(archive_matches(doc,base,[child],last["verification"]))
             self.assertEqual(result["state"],"CONDITIONAL_PASS",str(result)[:1200])
             rows=m.campaign.ledger_rows(self.task)
             self.assertGreater(len(rows),1)

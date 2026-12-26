@@ -46,6 +46,8 @@ def brief(doc,report,out):
     rejected=last.get("reason") or last.get("decision") or out["state"]
     if events.get("termination") in ("LIMIT_UNCONFIRMED","UNKNOWN"):
         rejected="UNCONFIRMED_CONVERGENCE"
+    elif last.get("verification",{}).get("gaps"):
+        rejected=last["verification"]["next_action"]
     elif last.get("decision")=="REVERT":
         old=best.get("scores",{})
         lost=[key for key,v in last.get("scores",{}).items()
@@ -65,6 +67,9 @@ def brief(doc,report,out):
     checks=[]
     def check(axis,action,falsifier):
         checks.append(dict(axis=axis,action=action,falsifier=falsifier))
+    verification=last.get("verification") or report.get("verification") or {}
+    for gap in verification.get("gaps",[]):
+        check("numerics",gap,"Independent reopened evidence resolves this specific gap under the frozen budget.")
     text=str(doc.get("metrics",{})).casefold()
     if re.search(r"pressure|delta_p|\bdp\b|压降|压差|darcy|friction|摩擦",text):
         check("flow","Compare signed inlet flux with whole-device flow times the documented domain fraction. Check symmetry before scaling.",
@@ -158,6 +163,8 @@ def attach(folder,doc,report,out,execute):
             or not trial_policy.requested(doc) or out.get("next_review")):
         return
     packet=brief(doc,report,out)
+    if out.get("verification") or report.get("verification"):
+        packet["verification"]=out.get("verification") or report["verification"]
     cfg=doc.get("improvement",{})
     series=cfg.get("series_review") is True and hasattr(managed_job.binding.get(),"series_evidence")
     if series:

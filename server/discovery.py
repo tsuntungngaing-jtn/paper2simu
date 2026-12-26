@@ -147,6 +147,8 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
                            state=t.get("trial_plan",{}).get("state",{}),
                            prior_test=t.get("trial_plan")) for t in history],
              remaining_at_observation_ns=base["deadline_ns"]-row["finished_ns"],estimated_ns=budget)
+    if out.get("verification"):
+        ctx["verification"]=out["verification"]
     physics_agent.context(root,doc,report,out,ctx,row)
     series=doc["improvement"].get("series_review") is True
     if series:

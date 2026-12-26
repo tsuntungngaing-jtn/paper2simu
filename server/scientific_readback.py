@@ -11,7 +11,7 @@ def number(x, positive=False):
     return x
 
 
-def inlet(*, area_m2, volume_in_m3_s, rho_kg_m3, mu_pa_s, target_re,
+def bulk(*, area_m2, volume_in_m3_s, rho_kg_m3, mu_pa_s,
           length_m=None, wetted_perimeter_m=None):
     """Bulk inlet velocity. Use the paper's explicit length when specified."""
     area = number(area_m2,True)
@@ -20,8 +20,12 @@ def inlet(*, area_m2, volume_in_m3_s, rho_kg_m3, mu_pa_s, target_re,
     length = number(length_m,True) if length_m is not None else 4*area/number(wetted_perimeter_m,True)
     velocity = number(volume_in_m3_s,True)/area
     re = number(rho_kg_m3,True)*velocity*length/number(mu_pa_s,True)
-    return dict(length_m=length,bulk_m_s=velocity,measured_re=re,
-                relative_error=abs(re-number(target_re,True))/target_re)
+    return dict(length_m=length,bulk_m_s=velocity,measured_re=number(re))
+
+
+def inlet(*, target_re, **measurements):
+    result=bulk(**measurements)
+    return dict(result,relative_error=abs(result["measured_re"]-number(target_re,True))/target_re)
 
 
 def balance(*, expected_faces, outward, source, accumulation):

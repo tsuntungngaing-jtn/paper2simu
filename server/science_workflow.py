@@ -267,7 +267,18 @@ def run(path, execute=False, built=False, *, supplement=None):
         for field in ("approval_key","approved_task","approved_task_sha256","build_authorization"):
             if field in prior:binding[field]=prior[field]
     build_file = folder / "build.json"
+    if "numerical_verification" in doc:
+        from .numerical_verification import requirements
+        binding["verification_sha256"]=digest(doc["numerical_verification"])
+        binding["verification_inventory"]=requirements(doc)
     build = {k: v for k, v in binding.items() if k != "metrics"}
+    # A new autonomous request still needs an evidence review if the reports
+    # were omitted. Do not retrofit already compiled legacy recovery grants.
+    if "verification_sha256" not in binding and (
+            ("verification_sha256" in read(pin)) if pin.exists() else
+            bool(owner and requested(doc) and (doc.get("trial_policy") or doc.get("autonomy"))
+                 and not native.get("first_submit_ns"))):
+        binding["verification_sha256"]=digest({})
     # Immutable eligibility and diagnostic definitions belong to the first submission.
     # Replayed labels cannot expand the allowed set, even if report history disappears.
     if pin.exists():
@@ -395,6 +406,14 @@ def run(path, execute=False, built=False, *, supplement=None):
             "has_limit": "iteration_limit" in native.get("returned", {}),
         }), scores, searches
     )
+    verification=None
+    if "verification_sha256" in binding and native.get("state")=="CLOSED" and not changed and not posthoc:
+        from .numerical_verification import assess, SUPPORTED
+        verification=assess(doc,native,events,scores)
+        if verification["status"]!=SUPPORTED:
+            passed=False
+            queue.insert(0,dict(domain="numerics",action=verification["next_action"],
+                                read_only=bool(queue and queue[0].get("read_only"))))
     stages = []
 
     def stage(owner, title, status, evidence, action):
@@ -518,6 +537,8 @@ def run(path, execute=False, built=False, *, supplement=None):
         ],
         "",
     )
+    if verification:
+        stages[-1]["verification"]=verification["status"]
     stage(
         "A07",
         "逐项评价",
@@ -534,6 +555,7 @@ def run(path, execute=False, built=False, *, supplement=None):
     )
     stage("A08", "决策归档", "COMPLETED", folder.name, "")
     report = {
+        **({"verification":verification} if verification else {}),
         **({"r4_plan":planning["key"],"review_sha256":review_sha} if planning else {}),
         "native_events": events,
         "deadline_ns":native.get("deadline_ns"),
@@ -583,6 +605,8 @@ def run(path, execute=False, built=False, *, supplement=None):
         ]
     if posthoc and closed and not changed:
         report["next"] = ["仅作事后对比，缺少提交前的指标快照，保留原提交"]
+    if verification and verification["gaps"]:
+        report["next"].insert(0,verification["next_action"])
     report["verdict"] = (
         "PASS"
         if passed
@@ -649,7 +673,8 @@ def continue_authorized(path, report, execute):
     from .trial_policy import continuation
     if continuation(doc,report,execute) != "ENTER_CORRECTION":
         return None
-    if (doc.get("construction") and "inlet_area_target" in doc["improvement"]
+    from .numerical_verification import supported
+    if (supported(report) and doc.get("construction") and "inlet_area_target" in doc["improvement"]
             and report["verdict"]=="REVIEW"):
         from .cad_correction import correct
         result=correct(path,True)
@@ -669,8 +694,11 @@ def continue_authorized(path, report, execute):
         ensure(path)
     from .improve_case import run as improve
     result = improve(path, True)
-    return {key: result.get(key) for key in ("state","new_submissions","best","reason","deadline_ns","agent_request","decisions","agent_calls","research_failure","research_summary","next_review","estimated_with_reserve_s","trial_basis",
-                        "control_review","read_only_recheck","actions","policy_calls")}
+    fields=("state","new_submissions","best","reason","deadline_ns","agent_request","decisions","agent_calls","research_failure","research_summary","next_review","estimated_with_reserve_s","trial_basis",
+            "control_review","read_only_recheck","actions","policy_calls")
+    if result.get("verification"):
+        fields+=("verification","verification_progress","history")
+    return {key: result.get(key) for key in fields}
 
 
 def main(argv):

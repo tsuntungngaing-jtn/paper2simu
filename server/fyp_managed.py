@@ -291,6 +291,8 @@ def dispatch(owner, run):
                 event=decide(rows[0],rows[1:],{"verdict":status or "EXPIRED"},time.time_ns())
                 if previous.get("rounds"):
                     event["rounds"]=previous["rounds"]
+                if previous.get("verification"):
+                    event["verification"]=previous["verification"]
                 event["previous_reason"]=previous.get("reason")
                 return save(dict(event,reserved=True))
             if not rows:
@@ -324,11 +326,11 @@ def dispatch(owner, run):
                 return dict(save(dict(action="HOLD_PREPARATION",complete=False,reserved=True,
                                       missing=rows[0].get("error"))),native=result)
             status = observe(owner,rows)
-            verdict = dict(verdict=result["state"],improvement=result.get("correction"),
+            verdict = dict(verdict=result["state"],improvement=result.get("correction"),verification=result.get("verification"),
                            report=str(owner.folder/"report.md"))
             if status:
                 verdict = {"verdict":status}
-            event = decide(rows[0],rows[1:],verdict,time.time_ns())
+            event = decide(rows[0],rows[1:],verdict,time.time_ns(),doc=wf.read(owner.task))
             return dict(save(dict(event,reserved=True)),native=result)
         except Exception as exc:
             save(dict(action="HOLD_RECONCILE",missing=str(exc),complete=False,

@@ -49,7 +49,13 @@ def brief(root,doc,trial,previous=None):
     refs=[{k:h.get(k) for k in ('id','book','locator','source_sha256','summary','status')} for h in result['hits'][:3]]
     mode=('REVIEW_NATIVE' if invalid else 'REVIEW_INPUT' if missing else 'VERIFY' if not failed
           else 'REVIEW_SOURCE' if not matched or not refs else 'TEST_HYPOTHESIS')
+    verification=trial.get('verification') or {}
+    if verification.get('gaps') and not invalid:
+        mode='REVIEW_NUMERICS'
+        cause=verification['gaps'][0]
+        test=verification['next_action']
     return dict(asset=trial.get('asset'),mode=mode,focus=focus.get('metric'),checks=checks,query=query,domain=domain,
+                **({'verification':verification['status'],'gaps':verification['gaps']} if verification else {}),
                 references=refs,hypothesis=cause,test=test,alternative='若重算吻合则排除此解释，复核边界条件和数值误差',
                 previous_asset=(previous or {}).get('asset'),warnings=result.get('warnings',[]))
 
@@ -77,6 +83,8 @@ def baseline(root,doc,report,native,events,findings,folder):
     if not asset:return
     row=dict(asset=asset,method='baseline',events=events,state=native.get('state'),scores=report['metrics'],
              diagnosis=findings,decision='OBSERVED',point={},reason=report['verdict'])
+    if report.get('verification'):
+        row['verification']=report['verification']
     review=brief(root,doc,row)
     record=dict(history=[row],case_id=report.get('case'),state=report['verdict'],round_reviews=[review],
                 independent_validation='NOT_ASSESSED',inputs=report.get('inputs'),next_actions=report.get('next'))

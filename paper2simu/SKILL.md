@@ -12,6 +12,8 @@ metadata:
 
 Use the 024 workflow for acceptance. Before submission record the user's requested outcomes and the paper evidence for each case, series, unit, statistic, time window and denominator. Keep inferred targets explicitly provisional and report auxiliary comparisons separately. Never turn agent-selected sample points, transformed variables or solver iteration counts into user requirements. Only frozen in-scope metrics drive scientific scoring and correction. A diagnostic discrepancy alone cannot overturn a pass or trigger another solve.
 
+For new 024 studies prepare the [numerical verification plan](../docs/numerical-verification.md) before building. Bind original inputs, effective settings, reopened fields, governing balances and error estimates to each requested output. Use the existing independent review. Keep numerical evidence separate from the frozen point scores. Resolve missing evidence from saved solutions first. While it remains unresolved, restrict revisions to reviewed discriminating numerical tests or documented implementation corrections under the original grant and deadline. Preserve all verification levels even when the paper error grows. Report unresolved checks explicitly.
+
 This is the canonical skill entrypoint. Root and ComsoFlent entries route here without additional acceptance policy. Preserve original attribution in NOTICE.md and LICENSE. This external agent harness is not an official solver product and does not install a Fluent connector.
 
 For transient studies, use the [time integration contract](../docs/transient.md)

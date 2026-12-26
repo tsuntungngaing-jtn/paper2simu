@@ -10,7 +10,7 @@ from .improve_case import history
 from .round_events import describe
 
 
-def decide(base, rows, result, now):
+def decide(base, rows, result, now, *, doc=None):
     last = rows[-1] if rows else base
     start, end = base.get("first_submit_ns"), base.get("deadline_ns")
     out = dict(first_submit_ns=start, deadline_ns=end,
@@ -41,12 +41,22 @@ def decide(base, rows, result, now):
             if recorded["state"] == state:
                 follow = recorded
     trials = follow.get("history", [])
+    verification=follow.get("verification") or result.get("verification")
+    if verification:
+        out["verification"]=verification
+    elif doc is not None:
+        out["numerical_status"]="NOT_RUN"
     if trials:
         out["rounds"] = [dict({k:t.get(k) for k in ("asset","decision","scores","trial_plan","test_result","axis","elapsed_s","reason","selected_after")},
+                              **({"verification":t["verification"]} if t.get("verification") else {}),
                               reopen=t.get("events",{}).get("reopen"),
                               remaining_ns=max(0,end-t["finished_ns"]) if t.get("finished_ns") else None)
                          for t in trials]
     if state in ("PASS","CONDITIONAL_PASS") and last["state"]=="CLOSED":
+        if verification or (doc is not None and "numerical_verification" in doc):
+            from .numerical_verification import archive_matches
+            if not archive_matches(doc,base,rows,verification):
+                return pending("BLOCKED_REDIAGNOSE","unverified numerical evidence for selected native result")
         if (last["exit_code"]==0 and last.get("finished_ns",end+1)<=end
                 and describe(last)["reopen"]=="VERIFIED"
                 and (not rows or (len(trials)==len(rows)+1 and
@@ -161,11 +171,11 @@ def dispatch(run, mode, path, execute, observations, *, owner=None):
                         return save(check)
                 if owner is not None:
                     result=run(owner)
-                    verdict=dict(verdict=result["state"],improvement=result.get("correction"),
+                    verdict=dict(verdict=result["state"],improvement=result.get("correction"),verification=result.get("verification"),
                                  report=str(owner.folder/"report.md"))
                 elif base:
                     report,folder=wf.run(path,False)
-                    result=dict(replay,verdict=report["verdict"],report=str(folder/"report.md"))
+                    result=dict(replay,verdict=report["verdict"],verification=report.get("verification"),report=str(folder/"report.md"))
                     result["improvement"]=wf.continue_authorized(path,report,time.time_ns()<base["deadline_ns"])
                     verdict=result
                 else:
@@ -180,7 +190,7 @@ def dispatch(run, mode, path, execute, observations, *, owner=None):
                 if not base:
                     return dict(save(dict(action="HOLD_PREPARATION",complete=False,
                                           missing=result.get("reason") or result["state"])),native=result)
-                return dict(save(decide(base,rows,verdict,time.time_ns())),native=result)
+                return dict(save(decide(base,rows,verdict,time.time_ns(),doc=doc)),native=result)
             if base:
                 if base.get("plan_sha256")!=local.fr.content_digest(plan):
                     raise ValueError("changed original plan")
@@ -192,14 +202,14 @@ def dispatch(run, mode, path, execute, observations, *, owner=None):
                     from .improve_case import run as improve
                     result=improve(path, time.time_ns()<base["deadline_ns"])
                     base,rows=ledger()
-                    return dict(save(decide(base,rows,{"improvement":result},time.time_ns())),native=result)
+                    return dict(save(decide(base,rows,{"improvement":result},time.time_ns(),doc=doc)),native=result)
             elif mode!="new":
                 raise ValueError("missing baseline")
             result=run(mode,path,execute,observations)
             base,rows=ledger()
             if not base:
                 raise ValueError("missing receipt")
-            event=decide(base,rows,result if mode=="new" else {"improvement":result},time.time_ns())
+            event=decide(base,rows,result if mode=="new" else {"improvement":result},time.time_ns(),doc=doc)
             return dict(save(event),native=result)
         except Exception as exc:
             save(dict(action="BLOCKED_REVIEW",missing=str(exc),complete=False))
