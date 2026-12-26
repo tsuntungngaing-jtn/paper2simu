@@ -212,7 +212,7 @@ def propose(root,folder,doc,report,out,contract,base,replay,budget,plan,row,note
     for t in answer["trials"]:
         try:
             page,state=validate(t,ctx)
-            if series and any(h["prior_test"] and h["prior_test"].get("state")==state for h in ctx["history"]):
+            if (series or supplement) and any(h["prior_test"] and h["prior_test"].get("state")==state for h in ctx["history"]):
                 raise ValueError("physical state already tested, change hypothesis")
         except (ValueError,KeyError,TypeError,OverflowError) as exc:
             rejected.append(str(exc))

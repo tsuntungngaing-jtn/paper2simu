@@ -212,6 +212,7 @@ temp="115" if "(10[W/(m^2*K)])*(T-300[K])" in source else "131" if "9500[W/m^2]"
     result=service.future.result()
     print(result.get("state"),result.get("reason"),calls)
     assert result["state"]=="CONDITIONAL_PASS",(result.get("native"),result.get("case",{}).get("missing"))
+    assert result["request"]["correction"]==result["native"]["correction"]
     assert result["remaining"]==["Re100","Re500","Re800","Re1000"] and not result["workflow_complete"]
     assert calls==([2,3] if controls else [1,2])
     assert result["request"]["entry"]=="mcp.workflow_run"

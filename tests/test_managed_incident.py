@@ -190,3 +190,76 @@ def test_single_successor(tmp_path):
     frozen["cases"]["a"]["operation_id"]="different"
     with pytest.raises(ValueError,match="already has a successor"):
         queue.claim_round(root,frozen,"two")
+
+
+def test_five_then_successor(tmp_path,monkeypatch):
+    root=tmp_path/"original"
+    root.mkdir()
+    names=["re300","re100","re500","re800","re1000"]
+    records={}
+    monkeypatch.setattr(inc.campaign,"ledger_rows",lambda task:records.get(task,[]))
+    monkeypatch.setattr(inc.windows_job,"process_identity",lambda pid:None)
+    monkeypatch.setattr(managed,"audit",lambda *args:None)
+    key=pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519").Ed25519PrivateKey.generate()
+    monkeypatch.setattr(inc,"authority",lambda:key.public_key().public_bytes_raw())
+    metrics={"f":dict(reference=0.01,unit="1")}
+    def selection(folder,subset):
+        selected=[]
+        for name in subset:
+            d=folder/name
+            d.mkdir(parents=True)
+            paper=write(d/"paper.txt","source")
+            op=folder.name+name
+            recipe=write(d/"source.java",op)
+            identity=dict(paper="paper",operation_id=op,case_id=name)
+            write(d/"plan.json",dict(identity,recipe="source.java",case_sha256=recipe))
+            task=write(d/"task.json",dict(identity,plan="plan.json",metrics=metrics,paper_file="paper.txt"))
+            admission=(dict(admission="managed-successor-v1",previous_register=str(root/"fyp.json"))
+                       if folder!=root else dict(admission="first-managed-v1",never_submitted=True))
+            selected.append(dict(directory=name,case_id=name,operation_id=op,task="task.json",task_sha256=task,
+                    reference=dict(case_id=name,source="paper",metrics_sha256=inc.wf.digest(metrics)),**admission))
+        return dict(selected=selected,round_id=folder.name,paper="paper",paper_sha256=paper,host=socket.gethostname(),
+                    root=str(folder),authorized=True,authorization_ref="fixture")
+    spec=selection(root,names)
+    file=root/"selection.json"
+    pin=queue.prepare(file,write(file,spec))
+    frozen=inc.wf.read(root/"fyp.json")
+    cfg=dict(fyp_sha256=pin,action="RUN_AND_REVIEW")
+    def run(owner):
+        assert not records.get(owner.task)
+        folder=owner.root/".paper2simu-local"/"baseline"
+        folder.mkdir(parents=True)
+        end=time.time_ns()-10000
+        start=end-inc.local.FOUR_HOURS_NS
+        row=dict(inc.wf.read(owner.task),solver="comsol",state="CLOSED",input_sha256="old",
+                 first_submit_ns=start,deadline_ns=end,submissions=1,workflow_owner=owner.key,job_created=1,
+                 job_root_pid=10,active_at_close=0,empty_observed_ns=end-2,finished_ns=end-1,exit_code=0,folder=str(folder))
+        row["terminal_sha256"]=write(folder/"terminal-c2.json",row)
+        records[owner.task]=[row]
+        return dict(state="EXPIRED_UNMET")
+    for i,name in enumerate(names):
+        task=root/name/"task.json"
+        owner=SimpleNamespace(root=root/name,key="profile"+name,task=task,identity=inc.local.identity(inc.wf.read(task)),
+                cfg=cfg,folder=root/name/"science",check=lambda *a:None)
+        result=queue.dispatch(owner,run)
+        assert result["remaining"]==names[i+1:] and not result["scientific_pass"]
+        assert result["case"]["action"]=="EXPIRED_UNMET"
+    old=inc.inventory(root)
+    folder=tmp_path/"new"
+    spec=selection(folder,names[:4])
+    for entry in spec["selected"]:
+        entry["previous_sha256"]=pin
+    file=folder/"selection.json"
+    stamp=write(file,spec)
+    for name in names[:4]:
+        with pytest.raises(ValueError,match="pending"):
+            queue.prepare(file,stamp)
+        path,=[p for p in folder.glob("request-*.json") if not p.with_name(p.name.replace("request-","approval-")).exists()]
+        proof=dict(request=inc.wf.read(path),expires_ns=time.time_ns()+10**11)
+        write(path.with_name(path.name.replace("request-","approval-")),dict(proof,signature=key.sign(inc.approval.encode(proof)).hex()))
+    newpin=queue.prepare(file,stamp)
+    new=inc.wf.read(folder/"fyp.json")
+    queue.validate(folder/"fyp.json",new,SimpleNamespace(root=folder/name,identity=inc.local.identity(inc.wf.read(folder/name/"task.json")),
+                  task=folder/name/"task.json",cfg=cfg))
+    queue.claim_round(folder,new,newpin)
+    assert old==inc.inventory(root) and not (folder/".fyp.sqlite3").exists()

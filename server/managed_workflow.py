@@ -525,7 +525,7 @@ class Service:
                                    conditional_cases=result.get("conditional_cases"),
                                    direct_reproduction_pass=result.get("direct_reproduction_pass"),
                                    scientific_pass=result.get("scientific_pass"),
-                                   correction=result.get("correction"))
+                                   correction=result.get("native",result).get("correction"))
         return dict(result,control=control,observation=native,request=record,
                     case_complete=control["case_complete"],next_action=control["step"])
 

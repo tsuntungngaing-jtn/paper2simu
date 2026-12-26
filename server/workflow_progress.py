@@ -257,11 +257,11 @@ def status(owner):
                     next_action="workflow_run")
     if record.get("ledger") == wf.digest(rows):
         control = record["control"]
+        if record.get("correction"):
+            data["correction"]=dict(record["correction"],new_submissions=0)
         if control["case_complete"]:
             require(phase in ("CLOSED","TIMEOUT","FAILED","PREPARATION_INTERRUPTED") and record["observation"]==native,
                     "CHANGED_NATIVE_OUTCOME")
-            if record.get("correction"):
-                data["correction"]=dict(record["correction"],new_submissions=0)
             return dict(data, state=record["state"], case_complete=True, next_action="READ_RESULT",
                         remaining=record["remaining"],workflow_complete=record["workflow_complete"],
                         conditional_cases=record.get("conditional_cases"),
